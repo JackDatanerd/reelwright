@@ -80,9 +80,13 @@ const NUDGE_TEXT: Record<Exclude<NudgeNote, "no_room">, string> = {
 
 /** Move one cut, named by its clip and the word before it, onto the nearer of the two beats around it that it can reach. */
 export function nudgeCut(p: Project, clipId: string, wordId: string | null, beats: readonly number[]): Nudge {
+  return nudgeIn(p, cutsOf(createTimeMap(p), p), clipId, wordId, beats);
+}
+
+/** nudgeCut with the cuts of `p` already worked out: rebuilding the time map for every cut that cannot move is slow. */
+function nudgeIn(p: Project, cuts: readonly Cut[], clipId: string, wordId: string | null, beats: readonly number[]): Nudge {
   const same = (note: Exclude<NudgeNote, "no_room">): Nudge => ({ project: p, changed: false, note, reason: NUDGE_TEXT[note] });
-  const tm = createTimeMap(p);
-  const cut = cutsOf(tm, p).find((c) => c.clipId === clipId && c.wordId === wordId);
+  const cut = cuts.find((c) => c.clipId === clipId && c.wordId === wordId);
   if (!cut) return same("no_cut");
   if (beats.length === 0) return same("no_beats");
   if (onBeat(beats, cut.at)) return same("on_beat");
@@ -143,15 +147,16 @@ export function suggestBeatCuts(p: Project, beats: readonly number[], skip: Read
   const cuts = cutsOf(createTimeMap(p), p);
   const run = (skipped: ReadonlySet<string>): BeatPlan => {
     let cur = p;
+    let now = cuts; // the cuts of `cur`
     const suggestions: BeatSuggestion[] = [];
     for (const c of cuts) {
       if (c.wordId === null) continue;
-      const r = nudgeCut(cur, c.clipId, c.wordId, beats);
+      const r = nudgeIn(cur, now, c.clipId, c.wordId, beats);
       if (!r.changed) continue;
       const id = `${c.clipId}:${c.wordId}`;
       const chosen = !skipped.has(id);
       suggestions.push({ id, clipId: c.clipId, wordId: c.wordId, word: p.tokens.find((t) => t.id === c.wordId)!.text ?? "", fromMs: r.beatMs! - r.movedMs!, toMs: r.beatMs!, chosen });
-      if (chosen) cur = r.project;
+      if (chosen) { cur = r.project; now = cutsOf(createTimeMap(cur), cur); }
     }
     // One undo step, one version step.
     const project = cur === p ? p : { ...cur, version: p.version + 1 };

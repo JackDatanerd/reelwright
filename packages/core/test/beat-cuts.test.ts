@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  BEAT_TOLERANCE_MS, beatSync, captionSyncProblems, createTimeMap, cutsOf, loopRange, nudgeCut, parseDocument, projectBeatSync, removeTokens,
+  BEAT_TOLERANCE_MS, applyCleanup, beatSync, buildExportPlan, duplicateClip, reorderClip, suggestCleanup, captionSyncProblems, createTimeMap, cutsOf, loopRange, nudgeCut, parseDocument, projectBeatSync, removeTokens,
   restoreTokens, serializeDocument, snapPoints, splitClip, suggestBeatCuts, trimClip, validateProject, type Project,
 } from "../src";
 import { speech, S } from "./speech";
@@ -158,6 +158,39 @@ describe("nudge to beat", () => {
     const p = cutProject([600], [4]);
     const doc = serializeDocument({ ...p, sequence: [{ ...p.sequence[0]!, cutAt: { x: -1 } }] });
     expect(parseDocument(JSON.parse(JSON.stringify(doc))).ok).toBe(false);
+  });
+});
+
+describe("nudge on edited timelines", () => {
+  it("property: reused, reordered lines with shortened pauses: no word is trimmed or newly heard, and the export follows", () => {
+    let moved = 0;
+    fc.assert(fc.property(arbitrary, fc.integer({ min: 1, max: 8 }), fc.boolean(), ({ pauses, cut, first, period }, splitAt, tighten) => {
+      let p = cutProject(pauses, cut);
+      const words = p.tokens.filter((t) => t.kind === "word").map((t) => t.id);
+      p = splitClip(p, "c1", words[splitAt]!, "c2").project;
+      if (tighten) p = applyCleanup(p, suggestCleanup(p));
+      p = duplicateClip(p, p.sequence[0]!.id, "c3", p.sequence.length);
+      p = reorderClip(p, p.sequence[p.sequence.length - 1]!.id, 0).project;
+      const beats = beatsOf(first, period);
+      const plan = suggestBeatCuts(p, beats);
+      if (plan.suggestions.length === 0) return;
+      moved++;
+      const q = plan.project;
+      expect(validateProject(q)).toEqual([]);
+      expect(captionSyncProblems(q)).toEqual([]);
+      for (const clip of p.sequence) {
+        const span = (x: Project, t: { start: number; end: number }) => createTimeMap(x).segments.filter((s) => s.clipId === clip.id).reduce((n, s) => n + Math.max(0, Math.min(t.end, s.srcEnd) - Math.max(t.start, s.srcStart)), 0);
+        for (const t of p.tokens) if (t.kind === "word") expect(span(q, t)).toBeLessThanOrEqual(span(p, t));
+        const a = p.tokens.findIndex((t) => t.id === clip.firstTokenId), b = p.tokens.findIndex((t) => t.id === clip.lastTokenId);
+        for (const t of p.tokens.slice(a, b + 1)) if (t.kind === "word" && !clip.removed.includes(t.id)) expect(span(q, t)).toBe(span(p, t));
+      }
+      const built = buildExportPlan(q);
+      // The plan joins pieces that play straight through, so compare the joined spans, and the total length.
+      const joined = (xs: ReadonlyArray<{ srcStart: number; srcEnd: number }>) => xs.reduce<number[][]>((out, x) => { const last = out[out.length - 1]; if (last && last[1] === x.srcStart) last[1] = x.srcEnd; else out.push([x.srcStart, x.srcEnd]); return out; }, []);
+      expect(built.ok && joined(built.plan.segments)).toEqual(joined(createTimeMap(q).segments));
+      expect(built.ok && built.plan.durationMs).toBe(createTimeMap(q).duration);
+    }), { numRuns: 300 });
+    expect(moved).toBeGreaterThan(20);
   });
 });
 

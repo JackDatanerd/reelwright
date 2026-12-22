@@ -9,7 +9,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "transcribe": "tsx --env-file-if-exists=../../.env scripts/transcribe.ts",
-    "captions": "tsx scripts/captions.ts"
+    "captions": "tsx scripts/captions.ts",
+    "beats": "tsx scripts/beats.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

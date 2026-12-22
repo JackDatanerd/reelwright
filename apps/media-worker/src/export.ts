@@ -1,0 +1,217 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EXPORT_LIMITS, MUSIC_CURVE_HZ, frameSchedule, parseExportPlan, planAssetIds, sampleMusicGain } from "@reelwright/core";
+import { TEMPLATES } from "@reelwright/templates";
+import {
+  EXPORT_BATCH_SEGMENTS, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, plainKey,
+  type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput,
+} from "@reelwright/media";
+import { captionFrames, drawFrame, registerFonts } from "@reelwright/renderer/node";
+import { run } from "./exec";
+import type { Storage } from "./storage";
+
+const fail = (error: Extract<ExportRunResult, { ok: false }>["error"]): ExportRunResult => ({ ok: false, error });
+
+/** Cheap shape check on the request. The gate is what really limits the container; this just refuses nonsense early. */
+export function checkExportRequest(r: ExportRequest): boolean {
+  if (typeof r !== "object" || r === null) return false;
+  if (!isUuid(r.exportId) || typeof r.prefix !== "string" || typeof r.planKey !== "string") return false;
+  if (!r.prefix.startsWith("u/") || !r.prefix.endsWith("/exports/" + r.exportId + "/")) return false;
+  if (r.planKey !== keys.exportPlan(r.prefix) || !keyAllowed(r.prefix, r.planKey)) return false;
+  if (!Array.isArray(r.inputs) || r.inputs.length === 0 || r.inputs.length > LIMITS.maxAssetsPerProject) return false;
+  const seen = new Set<string>();
+  for (const i of r.inputs) {
+    if (typeof i !== "object" || i === null || typeof i.assetId !== "string" || typeof i.key !== "string") return false;
+    if (seen.has(i.assetId) || !plainKey(i.key)) return false;
+    seen.add(i.assetId);
+  }
+  return true;
+}
+
+/** Feed raw RGBA caption frames to FFmpeg's stdin, one buffer per frame, waiting when the pipe is full. */
+async function feed(child: ReturnType<typeof spawn>, frames: Iterable<{ rgba: Uint8ClampedArray }>): Promise<void> {
+  const stdin = child.stdin!;
+  let broken = false;
+  stdin.on("error", () => { broken = true; }); // FFmpeg exited early: the exit code tells why
+  for (const f of frames) {
+    if (broken || stdin.destroyed) break;
+    const ok = stdin.write(Buffer.from(f.rgba.buffer, f.rgba.byteOffset, f.rgba.byteLength));
+    if (!ok) await new Promise<void>((res) => { const done = () => { stdin.off("drain", done); stdin.off("close", done); res(); }; stdin.once("drain", done); stdin.once("close", done); });
+  }
+  if (!stdin.destroyed) stdin.end();
+}
+
+type Code = number | "timeout" | "spawn";
+
+/** One FFmpeg run, killed at `deadline`. `frames`, when given, are written to its stdin. */
+function ffmpeg(args: string[], deadline: number, log: (m: string) => void, frames?: Iterable<{ rgba: Uint8ClampedArray }>): Promise<{ code: Code; stderr: string }> {
+  return new Promise((resolve) => {
+    const left = deadline - Date.now();
+    if (left <= 0) { resolve({ code: "timeout", stderr: "" }); return; }
+    const child = spawn("ffmpeg", args, { shell: false, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: [frames ? "pipe" : "ignore", "ignore", "pipe"] });
+    let err = "";
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, left);
+    child.stderr!.on("data", (d: Buffer) => { err = (err + d.toString("utf8")).slice(-8000); });
+    child.on("error", () => { clearTimeout(timer); resolve({ code: "spawn", stderr: err }); });
+    child.on("close", (c) => { clearTimeout(timer); if (c !== 0) log(err.slice(-800)); resolve({ code: timedOut ? "timeout" : (c ?? -1), stderr: err }); });
+    if (frames) feed(child, frames).catch((e) => { log(`feed error ${(e as Error).message}`); child.kill("SIGKILL"); });
+  });
+}
+
+/**
+ * Render one export: read the plan and the originals through the gate, draw the caption layer with the shared
+ * renderer, let FFmpeg cut, concatenate, overlay and encode, then upload the one video.
+ */
+export async function exportVideo(req: ExportRequest, storage: Storage, opts: { fontDir: string; log?: (m: string) => void }): Promise<ExportRunResult> {
+  const log = opts.log ?? (() => {});
+  if (!checkExportRequest(req)) return fail("plan_invalid");
+  const dir = await mkdtemp(join(tmpdir(), "rw-export-"));
+  try {
+    // 1) The plan.
+    const planFile = join(dir, "plan.json");
+    try { await storage.download(req.planKey, planFile); } catch { return fail("plan_missing"); }
+    if ((await stat(planFile)).size > EXPORT_LIMITS.maxPlanBytes) return fail("plan_invalid");
+    let raw: unknown;
+    try { raw = JSON.parse(await readFile(planFile, "utf8")); } catch { return fail("plan_invalid"); }
+    const parsed = parseExportPlan(raw);
+    if (!parsed.ok) { log(`plan rejected: ${parsed.reason}`); return fail("plan_invalid"); }
+    const plan = parsed.plan;
+    const keyOf = new Map(req.inputs.map((i) => [i.assetId, i.key]));
+    if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
+
+    // 2) The originals this plan reads, each fetched and probed once.
+    const local = new Map<string, { path: string; hasAudio: boolean }>();
+    let n = 0;
+    // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
+    const musicId = plan.music?.assetId ?? null;
+    if (musicId !== null && plan.segments.some((s) => s.assetId === musicId)) return fail("plan_invalid");
+    let musicPath: string | null = null;
+    for (const id of planAssetIds(plan)) {
+      const path = join(dir, `in-${n++}`);
+      try { await storage.download(keyOf.get(id)!, path); } catch { return fail("input_failed"); }
+      const pr = await run("ffprobe", ffprobeArgs(path), { timeoutMs: 60_000, maxStdout: 4 * 1024 * 1024 });
+      if (pr.timedOut || pr.code !== 0) return fail("input_failed");
+      let json: unknown;
+      try { json = JSON.parse(pr.stdout.toString("utf8")); } catch { return fail("input_failed"); }
+      if (id === musicId) {
+        if (!parseAudioProbe(json).ok) return fail("input_failed");
+        musicPath = path;
+        continue;
+      }
+      const info = parseProbe(json);
+      if (!info.ok) return fail("input_failed");
+      local.set(id, { path, hasAudio: info.info.hasAudio });
+    }
+
+    // 3) Fonts, then the graph.
+    try { registerFonts(opts.fontDir); } catch (e) { log((e as Error).message); return fail("font_failed"); }
+    const schedule = frameSchedule(plan);
+    const segs: ExportSegmentInput[] = plan.segments.map((s, i) => {
+      const l = local.get(s.assetId)!;
+      return { path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames: schedule.segmentFrames[i]!, ...(s.crop ? { crop: s.crop } : {}) };
+    });
+    const shape = { width: plan.width, height: plan.height, fps: plan.fps };
+    const output = join(dir, "export.mp4");
+    const deadline = Date.now() + LIMITS.ffmpegTimeoutSec * 1000;
+    const failed = (code: Code) => fail(code === "timeout" ? "timeout" : "ffmpeg_failed");
+
+    // 4) Render in batches; each gets its caption frames on stdin.
+    const videos: string[] = [];
+    const sounds: MixInput[] = [];
+    for (let at = 0; at < segs.length; at += EXPORT_BATCH_SEGMENTS) {
+      const batch = segs.slice(at, at + EXPORT_BATCH_SEGMENTS);
+      const first = schedule.segmentFirstFrame[at]!;
+      const count = batch.reduce((sum, s) => sum + s.frames, 0);
+      const name = `chunk-${videos.length}`;
+      const graphPath = join(dir, `${name}.txt`);
+      const video = join(dir, `${name}.mp4`);
+      const sound = join(dir, `${name}.wav`);
+      await writeFile(graphPath, chunkFilterGraph(batch, shape));
+      const frames = captionFrames({ captions: plan.captions, captionStyle: plan.captionStyle, size: shape, fps: plan.fps, frames: count, timeOf: (k) => schedule.planTimeMs(first + k) });
+      const r = await ffmpeg(chunkArgs(batch, graphPath, video, sound, { ...shape, frames: count }), deadline, log, frames);
+      if (r.code !== 0) return failed(r.code);
+      videos.push(video);
+      sounds.push({ path: sound, leadMs: batch[0]!.leadMs, tailMs: batch[batch.length - 1]!.tailMs });
+    }
+
+    // 5) One sound track, measured for loudness, then added to the joined pictures.
+    const totalMs = (schedule.frames * 1000) / plan.fps;
+    const mix = join(dir, "mix.wav");
+    let denoiseDelay: number | null = null;
+    if (plan.audio?.denoise === true) {
+      const probe = await run("ffmpeg", denoiseProbeArgs(), { timeoutMs: 60_000, maxStdout: 1 << 20 });
+      if (probe.code !== 0) return fail("ffmpeg_failed");
+      denoiseDelay = parseDenoiseDelay(probe.stdout);
+      if (denoiseDelay === null) return fail("ffmpeg_failed"); // never ship sound that may be out of step with the picture
+    }
+    const mixed = await ffmpeg(mixArgs(sounds, mix, { totalMs, denoiseDelay }), deadline, log);
+    if (mixed.code !== 0) return failed(mixed.code);
+    // Session 13: music goes under the finished voice (after noise reduction, which is for the voice only) and BEFORE
+    // loudness, so the measured level is that of what people hear.
+    let final = mix;
+    if (plan.music && musicPath) {
+      const curveFile = join(dir, "music-curve.f32");
+      const curve = sampleMusicGain(plan.music.blocks, plan.music, totalMs);
+      await writeFile(curveFile, Buffer.from(curve.buffer, curve.byteOffset, curve.byteLength));
+      final = join(dir, "mix-music.wav");
+      const withMusic = await ffmpeg(musicMixArgs(mix, musicPath, curveFile, final, { totalMs, curveHz: MUSIC_CURVE_HZ }), deadline, log);
+      if (withMusic.code !== 0) return failed(withMusic.code);
+    }
+    let loudness = null;
+    if (plan.audio?.loudness === true) {
+      const measured = await ffmpeg(loudnessMeasureArgs(final), deadline, log);
+      if (measured.code !== 0) return failed(measured.code);
+      loudness = parseLoudness(measured.stderr);
+    }
+    const list = join(dir, "videos.txt");
+    await writeFile(list, videos.map((v) => `file '${v}'\n`).join(""));
+    const muxed = await ffmpeg(muxArgs(list, final, output, { totalMs, loudness }), deadline, log);
+    if (muxed.code !== 0) return failed(muxed.code);
+
+    // 6) Upload the video.
+    let bytes: number;
+    try { bytes = (await stat(output)).size; } catch { return fail("ffmpeg_failed"); }
+    if (bytes === 0) return fail("ffmpeg_failed");
+    const videoKey = keys.exportVideo(req.prefix);
+    try { await storage.upload(videoKey, output, "video/mp4"); } catch (e) { log(`upload error ${(e as Error).message}`); return fail("output_failed"); }
+    // Session 16: measure the FINISHED file (not the mix before it) and keep the numbers next to it. Information only:
+    // if this cannot be measured or stored the export is still good, so it never fails the export.
+    try {
+      const m = await ffmpeg(loudnessMeasureArgs(output), deadline, log);
+      const l = m.code === 0 ? parseLoudness(m.stderr) : null;
+      const report = l === null
+        ? { v: 1, silent: true }
+        : { v: 1, silent: false, integratedLufs: l.i, truePeakDb: l.tp, lra: l.lra, targetLufs: TARGET_LUFS, targetPeakDb: TARGET_PEAK_DB };
+      await storage.uploadBytes(keys.exportLoudness(req.prefix), new TextEncoder().encode(JSON.stringify(report)), "application/json");
+    } catch (e) { log(`loudness report skipped: ${(e as Error).message}`); }
+    return { ok: true, info: { durationMs: Math.round((schedule.frames * 1000) / plan.fps), frames: schedule.frames, bytes }, outputs: { videoKey } };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * What the image must be able to do to render an export, checked without any storage: the native canvas loads, the
+ * bundled fonts register and draw, and FFmpeg has the encoder and filter we use. Served at GET /selftest so CI and a
+ * deploy can prove the built image, which cannot be built in the chat sandbox.
+ */
+export async function exportSelfTest(fontDir: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try { registerFonts(fontDir); } catch (e) { return { ok: false, reason: `fonts: ${(e as Error).message}` }; }
+  const caption = { start: 0, end: 1000, words: [{ text: "Self", start: 0, end: 500 }, { text: "test", start: 500, end: 1000 }] };
+  for (const { id: templateId } of TEMPLATES) {
+    const f = drawFrame([caption], { templateId }, 700);
+    let solid = 0;
+    for (let i = 3; i < f.rgba.length; i += 4) if (f.rgba[i]! > 128) solid++;
+    if (solid < 500) return { ok: false, reason: `canvas drew nothing for ${templateId}` };
+  }
+  const enc = await run("ffmpeg", ["-hide_banner", "-encoders"], { timeoutMs: 20_000, maxStdout: 1 << 20 });
+  const text = enc.stdout.toString("utf8");
+  if (!/libx264/.test(text) || !/\baac\b/.test(text)) return { ok: false, reason: "ffmpeg lacks libx264 or aac" };
+  const flt = await run("ffmpeg", ["-hide_banner", "-filters"], { timeoutMs: 20_000, maxStdout: 1 << 20 });
+  const ft = flt.stdout.toString("utf8");
+  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "amix", "amultiply", "pan"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
+  return { ok: true };
+}

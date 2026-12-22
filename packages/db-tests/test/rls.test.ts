@@ -1,0 +1,343 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { beforeAll, describe, expect, it } from "vitest";
+
+/**
+ * Runs the REAL migration files in an in-process Postgres (PGlite) with a minimal stand-in for
+ * Supabase's `auth` schema and roles. Not a substitute for running supabase/tests/rls.sql on your
+ * own project, but it proves the policies behave as written.
+ */
+const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const root = join(import.meta.dirname, "../../../supabase/migrations");
+let db: PGlite;
+
+async function as(user: string | null, role: "authenticated" | "anon" | "service_role", sql: string) {
+  await db.exec("begin");
+  try {
+    await db.exec(`set local role ${role}`);
+    await db.exec(`select set_config('request.jwt.claims', '${JSON.stringify(user ? { sub: user, role } : {})}', true)`);
+    const r = await db.query(sql);
+    await db.exec("commit");
+    return r;
+  } catch (e) {
+    await db.exec("rollback");
+    throw e;
+  }
+}
+const rows = async (user: string | null, role: "authenticated" | "anon" | "service_role", sql: string) => (await as(user, role, sql)).rows as Record<string, unknown>[];
+
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(`
+    create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+    create schema auth;
+    create table auth.users (id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$
+      select nullif((current_setting('request.jwt.claims', true))::jsonb ->> 'sub', '')::uuid $$;
+    grant usage on schema auth to anon, authenticated, service_role;
+    grant usage on schema public to anon, authenticated, service_role;
+  `);
+  for (const f of readdirSync(root).filter((x) => x.endsWith(".sql")).sort()) await db.exec(readFileSync(join(root, f), "utf8"));
+  await db.exec(`insert into auth.users (id) values ('${A}'), ('${B}')`);
+});
+
+describe("migration + RLS", () => {
+  it("creates a profile for each new auth user", async () => {
+    const r = await db.query("select count(*)::int as n from public.profiles");
+    expect((r.rows[0] as { n: number }).n).toBe(2);
+  });
+
+  let projA = "";
+  let assetA = "";
+  it("user A creates a project; owner defaults to A", async () => {
+    const r = await rows(A, "authenticated", "insert into public.projects (name) values ('mine') returning id, owner_id");
+    projA = r[0]!.id as string;
+    expect(r[0]!.owner_id).toBe(A);
+  });
+
+  it("user B cannot see, update, delete or hijack A's project", async () => {
+    expect(await rows(B, "authenticated", `select * from public.projects where id = '${projA}'`)).toHaveLength(0);
+    expect(await rows(B, "authenticated", `update public.projects set name = 'pwned' where id = '${projA}' returning id`)).toHaveLength(0);
+    expect(await rows(B, "authenticated", `delete from public.projects where id = '${projA}' returning id`)).toHaveLength(0);
+    await expect(as(B, "authenticated", `insert into public.projects (owner_id, name) values ('${A}', 'forged')`)).rejects.toThrow(/row-level security/);
+    // cannot hand own project to someone else either
+    const own = await rows(B, "authenticated", "insert into public.projects (name) values ('b1') returning id");
+    await expect(as(B, "authenticated", `update public.projects set owner_id = '${A}' where id = '${own[0]!.id}'`)).rejects.toThrow(/row-level security/);
+    expect(await rows(A, "authenticated", `select name from public.projects where id = '${projA}'`)).toEqual([{ name: "mine" }]);
+  });
+
+  it("anon sees nothing and cannot even query the tables", async () => {
+    for (const t of ["projects", "assets", "jobs", "profiles"]) {
+      await expect(as(null, "anon", `select * from public.${t}`)).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it("service role (Worker) can create an asset; trigger rejects a mismatched owner", async () => {
+    const ok = await rows(null, "service_role", `insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${projA}', '${A}', 'c.mp4', 'video/mp4', 100, 'mp4') returning id`);
+    assetA = ok[0]!.id as string;
+    await expect(as(null, "service_role", `insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${projA}', '${B}', 'c.mp4', 'video/mp4', 100, 'mp4')`)).rejects.toThrow(/asset owner must equal project owner/);
+  });
+
+  it("owners read their assets and jobs, others read nothing, nobody but the service role writes", async () => {
+    await rows(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind) values ('${assetA}', '${A}', 'process_media')`);
+    expect(await rows(A, "authenticated", "select id from public.assets")).toHaveLength(1);
+    expect(await rows(A, "authenticated", "select id from public.jobs")).toHaveLength(1);
+    expect(await rows(B, "authenticated", "select id from public.assets")).toHaveLength(0);
+    expect(await rows(B, "authenticated", "select id from public.jobs")).toHaveLength(0);
+    // A cannot write assets or jobs, even their own
+    await expect(as(A, "authenticated", `update public.assets set status = 'ready' where id = '${assetA}'`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${projA}', '${A}', 'x.mp4', 'video/mp4', 1, 'mp4')`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `delete from public.jobs`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `update public.jobs set status = 'done'`)).rejects.toThrow(/permission denied/);
+    // B cannot write them either
+    await expect(as(B, "authenticated", `delete from public.assets`)).rejects.toThrow(/permission denied/);
+  });
+
+  it("only one live job per asset (idempotent enqueue)", async () => {
+    await expect(as(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind) values ('${assetA}', '${A}', 'process_media')`)).rejects.toThrow(/duplicate key|unique/);
+    await as(null, "service_role", `update public.jobs set status = 'failed' where asset_id = '${assetA}'`);
+    await as(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind) values ('${assetA}', '${A}', 'process_media')`);
+  });
+
+  it("deleting a project cascades to its assets and jobs", async () => {
+    await as(A, "authenticated", `delete from public.projects where id = '${projA}'`);
+    expect((await db.query("select count(*)::int as n from public.assets")).rows[0]).toEqual({ n: 0 });
+    expect((await db.query("select count(*)::int as n from public.jobs")).rows[0]).toEqual({ n: 0 });
+  });
+
+  it("constraints: bad names, sizes, extensions and statuses are refused", async () => {
+    await expect(as(A, "authenticated", "insert into public.projects (name) values ('')")).rejects.toThrow(/check/);
+    const p = await rows(A, "authenticated", "insert into public.projects (name) values ('p') returning id");
+    for (const bad of ["size_bytes = 0", "ext = 'exe'", "status = 'weird'"]) {
+      const cols = { "size_bytes = 0": ["0", "'mp4'", "'uploading'"], "ext = 'exe'": ["5", "'exe'", "'uploading'"], "status = 'weird'": ["5", "'mp4'", "'weird'"] }[bad]!;
+      await expect(as(null, "service_role", `insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext, status) values ('${p[0]!.id}', '${A}', 'f', 'video/mp4', ${cols[0]}, ${cols[1]}, ${cols[2]})`)).rejects.toThrow(/check/);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Session 5: transcripts, project documents, transcription jobs.
+// ---------------------------------------------------------------------------------------------
+describe("Session 5 migration: transcripts and documents", () => {
+  const sa = (sql: string) => rows(null, "service_role", sql);
+  let proj = "";
+  let asset = "";
+  let projB = "";
+  let assetB = "";
+  const doc = (version: number, extra = "") => JSON.stringify({ schemaVersion: 1, project: { tokens: [], sequence: [], music: null, captionStyle: {}, version }, ...(extra ? { x: extra } : {}) }).replace(/'/g, "''");
+  const insertDoc = (p: string, owner: string, version: number) => `insert into public.project_documents (project_id, owner_id, version, document) values ('${p}', '${owner}', ${version}, '${doc(version)}')`;
+  const insertTranscript = (a: string, p: string, owner: string, tokens = "[]") => `insert into public.transcripts (asset_id, project_id, owner_id, provider, model, audio_ms, word_count, tokens) values ('${a}', '${p}', '${owner}', 'elevenlabs', 'scribe_v3', 1000, 0, '${tokens}')`;
+
+  beforeAll(async () => {
+    proj = (await rows(A, "authenticated", "insert into public.projects (name) values ('s5') returning id"))[0]!.id as string;
+    asset = (await sa(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${proj}', '${A}', 'c.mp4', 'video/mp4', 100, 'mp4') returning id`))[0]!.id as string;
+    projB = (await rows(B, "authenticated", "insert into public.projects (name) values ('b5') returning id"))[0]!.id as string;
+    assetB = (await sa(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${projB}', '${B}', 'c.mp4', 'video/mp4', 100, 'mp4') returning id`))[0]!.id as string;
+  });
+
+  it("jobs accept the transcribe kind with params, and still refuse unknown kinds", async () => {
+    await sa(`insert into public.jobs (asset_id, owner_id, kind, params) values ('${asset}', '${A}', 'transcribe', '{"mainLanguage":"en"}')`);
+    await expect(as(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind) values ('${asset}', '${A}', 'render')`)).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind, params) values ('${assetB}', '${B}', 'transcribe', '[1]')`)).rejects.toThrow(/check/);
+    // one live transcribe job per asset, independent of a live media job for the same asset
+    await expect(as(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind) values ('${asset}', '${A}', 'transcribe')`)).rejects.toThrow(/duplicate key|unique/);
+    await sa(`insert into public.jobs (asset_id, owner_id, kind) values ('${asset}', '${A}', 'process_media')`);
+  });
+
+  it("the Worker stores a transcript; owner and project must match the asset", async () => {
+    await sa(insertTranscript(asset, proj, A, '[{"id":"x-w0"}]'));
+    await expect(as(null, "service_role", insertTranscript(assetB, projB, A))).rejects.toThrow(/transcript owner and project must match/);
+    await expect(as(null, "service_role", insertTranscript(assetB, proj, B))).rejects.toThrow(/transcript owner and project must match/);
+  });
+
+  it("only one transcript per asset", async () => {
+    await expect(as(null, "service_role", insertTranscript(asset, proj, A))).rejects.toThrow(/duplicate key|unique/);
+  });
+
+  it("transcript constraints: tokens must be an array, counts non-negative", async () => {
+    await expect(as(null, "service_role", insertTranscript(assetB, projB, B, '{"a":1}'))).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `insert into public.transcripts (asset_id, project_id, owner_id, provider, model, audio_ms, word_count, tokens) values ('${assetB}', '${projB}', '${B}', 'p', 'm', -1, 0, '[]')`)).rejects.toThrow(/check/);
+  });
+
+  it("an owner reads only their own transcripts; nobody but the service role writes", async () => {
+    expect(await rows(A, "authenticated", "select id from public.transcripts")).toHaveLength(1);
+    expect(await rows(B, "authenticated", "select id from public.transcripts")).toHaveLength(0);
+    await expect(as(null, "anon", "select * from public.transcripts")).rejects.toThrow(/permission denied/);
+    for (const u of [A, B]) {
+      await expect(as(u, "authenticated", insertTranscript(asset, proj, A))).rejects.toThrow(/permission denied/);
+      await expect(as(u, "authenticated", "update public.transcripts set language = 'x'")).rejects.toThrow(/permission denied/);
+      await expect(as(u, "authenticated", "delete from public.transcripts")).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it("documents: the Worker inserts one per project, the owner reads it, others and anon cannot", async () => {
+    await sa(insertDoc(proj, A, 3));
+    expect(await rows(A, "authenticated", `select version from public.project_documents where project_id = '${proj}'`)).toEqual([{ version: 3 }]);
+    expect(await rows(B, "authenticated", "select * from public.project_documents")).toHaveLength(0);
+    await expect(as(null, "anon", "select * from public.project_documents")).rejects.toThrow(/permission denied/);
+    await expect(as(null, "service_role", insertDoc(proj, A, 4))).rejects.toThrow(/duplicate key|unique|primary/);
+  });
+
+  it("no browser can write a document, even their own project's", async () => {
+    await expect(as(A, "authenticated", insertDoc(projB, A, 1))).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `update public.project_documents set version = 9 where project_id = '${proj}'`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", "delete from public.project_documents")).rejects.toThrow(/permission denied/);
+  });
+
+  it("a document's owner must be the project's owner", async () => {
+    await expect(as(null, "service_role", insertDoc(projB, A, 1))).rejects.toThrow(/document owner must equal project owner/);
+  });
+
+  it("the version only goes up, and the compare-and-set update touches nothing when the version moved", async () => {
+    // Compare-and-set as the Worker issues it: where version = expected.
+    const ok = await sa(`update public.project_documents set version = 5, document = '${doc(5)}' where project_id = '${proj}' and version = 3 returning version`);
+    expect(ok).toEqual([{ version: 5 }]);
+    const stale = await sa(`update public.project_documents set version = 6, document = '${doc(6)}' where project_id = '${proj}' and version = 3 returning version`);
+    expect(stale).toEqual([]); // someone else saved first: zero rows, the Worker answers 409
+    // Even a buggy writer cannot go backwards or sideways.
+    await expect(as(null, "service_role", `update public.project_documents set version = 5, document = '${doc(5, "again")}' where project_id = '${proj}'`)).rejects.toThrow(/version must increase/);
+    await expect(as(null, "service_role", `update public.project_documents set version = 4, document = '${doc(4)}' where project_id = '${proj}'`)).rejects.toThrow(/version must increase/);
+    expect(await sa(`select version from public.project_documents where project_id = '${proj}'`)).toEqual([{ version: 5 }]);
+  });
+
+  it("project and owner of a document cannot be changed", async () => {
+    await expect(as(null, "service_role", `update public.project_documents set owner_id = '${B}', version = 9, document = '${doc(9)}' where project_id = '${proj}'`)).rejects.toThrow(/cannot change|owner must equal/);
+  });
+
+  it("the stored version column must equal the version inside the document", async () => {
+    await expect(as(null, "service_role", `update public.project_documents set version = 7, document = '${doc(8)}' where project_id = '${proj}'`)).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `update public.project_documents set version = 7, document = '{"schemaVersion":1,"project":{}}' where project_id = '${proj}'`)).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `update public.project_documents set version = 7, document = '{"schemaVersion":1,"project":{"version":"x7"}}' where project_id = '${proj}'`)).rejects.toThrow(/check/);
+  });
+
+  it("documents must be objects with a schemaVersion and stay under the size cap", async () => {
+    await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '[]')`)).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '{"project":{"version":1}}')`)).rejects.toThrow(/check/);
+    const big = JSON.stringify({ schemaVersion: 1, project: { version: 1, pad: "x".repeat(4_000_001) } });
+    await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '${big}')`)).rejects.toThrow(/check/);
+  });
+
+  it("deleting a project cascades to its transcripts and document", async () => {
+    await as(A, "authenticated", `delete from public.projects where id = '${proj}'`);
+    expect((await db.query("select count(*)::int as n from public.transcripts where project_id = $1", [proj])).rows[0]).toEqual({ n: 0 });
+    expect((await db.query("select count(*)::int as n from public.project_documents where project_id = $1", [proj])).rows[0]).toEqual({ n: 0 });
+  });
+});
+
+describe("exports (Session 8)", () => {
+  const doc = (v: number) => JSON.stringify({ schemaVersion: 1, project: { version: v } });
+  const sa = async (sql: string) => (await as(null, "service_role", sql)).rows as Record<string, unknown>[];
+  const insertExport = (proj: string, owner: string, extra = "") =>
+    `insert into public.exports (project_id, owner_id, doc_version, document${extra ? ", " + extra.split("=")[0] : ""}) values ('${proj}', '${owner}', 1, '${doc(1)}'${extra ? ", " + extra.split("=")[1] : ""}) returning id`;
+  let pa = "";
+  let pb = "";
+  let ex = "";
+
+  it("set up: one project each", async () => {
+    pa = (await rows(A, "authenticated", "insert into public.projects (name) values ('ea') returning id"))[0]!.id as string;
+    pb = (await rows(B, "authenticated", "insert into public.projects (name) values ('eb') returning id"))[0]!.id as string;
+  });
+
+  it("the Worker creates an export; the owner reads its status, others and anon cannot", async () => {
+    ex = (await sa(insertExport(pa, A)))[0]!.id as string;
+    expect(await rows(A, "authenticated", `select status, attempts, error from public.exports where id = '${ex}'`)).toEqual([{ status: "queued", attempts: 0, error: null }]);
+    expect(await rows(B, "authenticated", "select id from public.exports")).toHaveLength(0);
+    await expect(as(null, "anon", "select id from public.exports")).rejects.toThrow(/permission denied/);
+  });
+
+  it("the document snapshot is not readable from the browser, only the status columns", async () => {
+    await expect(as(A, "authenticated", `select document from public.exports where id = '${ex}'`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `select * from public.exports where id = '${ex}'`)).rejects.toThrow(/permission denied/);
+  });
+
+  it("no browser can create, change or delete an export, not even its own", async () => {
+    await expect(as(A, "authenticated", insertExport(pa, A))).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `update public.exports set status = 'done' where id = '${ex}'`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", `delete from public.exports where id = '${ex}'`)).rejects.toThrow(/permission denied/);
+    await expect(as(B, "authenticated", insertExport(pa, A))).rejects.toThrow(/permission denied/);
+  });
+
+  it("an export has a shape: 9:16 unless said, only the three, readable by its owner (Session 17)", async () => {
+    expect(await rows(A, "authenticated", `select ratio from public.exports where id = '${ex}'`)).toEqual([{ ratio: "9:16" }]);
+    await expect(as(null, "service_role", `update public.exports set ratio = '16:9' where id = '${ex}'`)).rejects.toThrow(/check constraint/);
+    for (const r of ["4:5", "1:1"]) {
+      await sa(`update public.exports set ratio = '${r}' where id = '${ex}'`);
+      expect(await rows(A, "authenticated", `select ratio from public.exports where id = '${ex}'`)).toEqual([{ ratio: r }]);
+    }
+    await expect(as(A, "authenticated", `update public.exports set ratio = '9:16' where id = '${ex}'`)).rejects.toThrow(/permission denied/);
+  });
+
+  it("an export's owner must be the project's owner", async () => {
+    await expect(as(null, "service_role", insertExport(pb, A))).rejects.toThrow(/export owner must equal project owner/);
+  });
+
+  it("only one live export per project; a finished or failed one does not block the next", async () => {
+    await expect(as(null, "service_role", insertExport(pa, A))).rejects.toThrow(/duplicate key|unique/);
+    await sa(`update public.exports set status = 'running' where id = '${ex}'`);
+    await expect(as(null, "service_role", insertExport(pa, A))).rejects.toThrow(/duplicate key|unique/);
+    await sa(`update public.exports set status = 'failed', error = 'ffmpeg_failed' where id = '${ex}'`);
+    const second = (await sa(insertExport(pa, A)))[0]!.id as string;
+    await expect(as(null, "service_role", insertExport(pa, A))).rejects.toThrow(/duplicate key|unique/);
+    // Retrying the failed one while another is live is refused by the same index.
+    await expect(as(null, "service_role", `update public.exports set status = 'queued', error = null where id = '${ex}'`)).rejects.toThrow(/duplicate key|unique/);
+    await sa(`update public.exports set status = 'done', duration_ms = 1000, video_bytes = 5 where id = '${second}'`);
+    await sa(`update public.exports set status = 'queued', error = null, attempts = 0 where id = '${ex}'`); // now the retry is allowed
+  });
+
+  it("status and sizes are constrained", async () => {
+    await expect(as(null, "service_role", `update public.exports set status = 'weird' where id = '${ex}'`)).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `update public.exports set video_bytes = -1 where id = '${ex}'`)).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", `insert into public.exports (project_id, owner_id, doc_version, document) values ('${pb}', '${B}', 1, '[]')`)).rejects.toThrow(/check/);
+  });
+
+  it("deleting a project removes its exports", async () => {
+    await as(A, "authenticated", `delete from public.projects where id = '${pa}'`);
+    expect((await db.query("select count(*)::int as n from public.exports where project_id = $1", [pa])).rows[0]).toEqual({ n: 0 });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Session 13: music files are assets of kind 'audio'.
+// ---------------------------------------------------------------------------------------------
+describe("Session 13 migration: audio assets", () => {
+  const sa = (sql: string) => rows(null, "service_role", sql);
+  let proj = "";
+  const insert = (kindCol: string, ext: string, owner = A) =>
+    `insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext${kindCol ? ", kind" : ""}) values ('${proj}', '${owner}', 'f.${ext}', 'x/y', 100, '${ext}'${kindCol ? `, '${kindCol}'` : ""}) returning id, kind, ext`;
+
+  beforeAll(async () => {
+    proj = (await rows(A, "authenticated", "insert into public.projects (name) values ('music') returning id"))[0]!.id as string;
+  });
+
+  it("rows written without a kind are video (every existing row, and an old Worker)", async () => {
+    expect((await sa(insert("", "mp4")))[0]).toMatchObject({ kind: "video", ext: "mp4" });
+  });
+
+  it("a music file is accepted for each audio extension, and each video extension still is", async () => {
+    for (const ext of ["mp3", "m4a", "wav", "ogg"]) expect((await sa(insert("audio", ext)))[0]).toMatchObject({ kind: "audio", ext });
+    for (const ext of ["mp4", "mov", "webm"]) expect((await sa(insert("video", ext)))[0]).toMatchObject({ kind: "video", ext });
+  });
+
+  it("the kind and the extension must agree, and nothing else is allowed", async () => {
+    await expect(as(null, "service_role", insert("audio", "mp4"))).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", insert("video", "mp3"))).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", insert("", "mp3"))).rejects.toThrow(/check/); // no kind means video: an .mp3 video is refused
+    await expect(as(null, "service_role", insert("audio", "flac"))).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", insert("movie", "mp4"))).rejects.toThrow(/check/);
+    await expect(as(null, "service_role", insert("audio", "exe"))).rejects.toThrow(/check/);
+  });
+
+  it("an audio asset follows the same rules as a clip: the owner reads it, others do not, nobody but the Worker writes it", async () => {
+    const id = (await sa(insert("audio", "mp3")))[0]!.id as string;
+    expect(await rows(A, "authenticated", `select id from public.assets where id = '${id}'`)).toHaveLength(1);
+    expect(await rows(B, "authenticated", `select id from public.assets where id = '${id}'`)).toHaveLength(0);
+    await expect(as(A, "authenticated", `update public.assets set kind = 'video' where id = '${id}'`)).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", insert("audio", "mp3"))).rejects.toThrow(/permission denied/);
+    await expect(as(null, "service_role", insert("audio", "mp3", B))).rejects.toThrow(/asset owner must equal project owner/);
+    // the Worker cannot turn a finished clip into music by changing only the kind
+    const clip = (await sa(insert("", "mov")))[0]!.id as string;
+    await expect(as(null, "service_role", `update public.assets set kind = 'audio' where id = '${clip}'`)).rejects.toThrow(/check/);
+  });
+});

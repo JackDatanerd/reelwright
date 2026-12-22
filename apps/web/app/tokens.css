@@ -1,0 +1,48 @@
+/* Reelwright design tokens (Session 12b). The ONLY place colours, type and spacing are defined.
+   Dark is the default; light uses the same names. test/theme.test.ts reads this file and checks the
+   contrast of every text pair in both themes, so change a value here and that test tells you if it broke. */
+:root, :root[data-theme="dark"] {
+  --bg: #0b0b0c;            /* page behind the panels */
+  --surface: #131314;       /* panels */
+  --surface-2: #1c1c1f;     /* raised: inputs, clip blocks, cards */
+  --line: #2c2c30;
+  --fg: #f2f2ee;
+  --fg-muted: #a3a39c;
+  --accent: #c8f53c;        /* lime: fills (buttons, the spoken word) */
+  --on-accent: #10130a;     /* text on an accent fill */
+  --accent-text: #c8f53c;   /* accent used as text, links and outlines */
+  --focus: #c8f53c;
+  --bad: #ff8a80;
+  --warn: #ffb454;
+  --playhead: #ff6b5e;
+  --scrim: rgb(0 0 0 / 0.5);
+  --zone-a: rgb(88 110 210 / 0.55);   /* hatched platform-covered areas on the preview (drawn on the black stage) */
+  --zone-b: rgb(0 0 0 / 0.5);
+  --ar: 0.5625;                       /* the preview shape (width / height); the stage overrides it per output ratio */
+}
+:root[data-theme="light"] {
+  --bg: #f1f1ec;
+  --surface: #ffffff;
+  --surface-2: #f0f0ea;
+  --line: #d3d3c9;
+  --fg: #16160f;
+  --fg-muted: #5b5b53;
+  --accent: #c8f53c;
+  --on-accent: #10130a;
+  --accent-text: #4d6b00;
+  --focus: #4d6b00;
+  --bad: #b3261e;
+  --warn: #8a5a00;
+  --playhead: #c62828;
+  --scrim: rgb(0 0 0 / 0.25);
+  --zone-a: rgb(88 110 210 / 0.55);
+  --zone-b: rgb(0 0 0 / 0.5);
+  --ar: 0.5625;
+}
+:root {
+  --font-ui: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.15rem; --text-xl: 1.5rem;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px;
+  --radius-s: 4px; --radius-m: 8px; --radius-l: 14px;
+}

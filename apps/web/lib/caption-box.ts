@@ -1,0 +1,123 @@
+import { holdInside, touchesCovered, cssFont, type CaptionBox, type PlatformZone, type Rect, type Template } from "@reelwright/templates";
+import type { Measure } from "@reelwright/renderer";
+
+// Session 16: moving and resizing the caption block on the preview. Everything here is pure (no DOM), so the
+// numbers can be tested. A box is three shares of the frame: cx, cy (its centre) and w (the widest it may be).
+// It is a STYLE override: it never touches words, breaks or timing.
+
+export const BOX_MIN_W = 0.3;
+export const BOX_MAX_W = 1;
+export const NUDGE = 0.01;
+
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+const r4 = (n: number): number => Math.round(n * 10000) / 10000;
+
+/** The box a template has by itself (no override): its own centre line, centred, at its own width. */
+export function ownBox(t: Pick<Template, "position">): CaptionBox {
+  return { cx: t.position.centerXRatio ?? 0.5, cy: t.position.centerYRatio, w: t.position.maxWidthRatio };
+}
+
+/** The frame drawn around the caption: centred on (cx, cy), `w` wide and `h` tall, as shares of the picture. */
+export function frameRect(box: CaptionBox, h: number): Rect {
+  return { x: box.cx - box.w / 2, y: box.cy - h / 2, w: box.w, h };
+}
+
+/** Dragging the whole frame by (dx, dy) shares of the picture. The centre stays inside the picture. */
+export function moveBox(start: CaptionBox, dx: number, dy: number): CaptionBox {
+  return { cx: r4(clamp(start.cx + dx, 0, 1)), cy: r4(clamp(start.cy + dy, 0, 1)), w: start.w };
+}
+
+/** Dragging the left or the right edge by dx: that edge follows the pointer, the other stays. Width stays within limits. */
+export function resizeBox(start: CaptionBox, edge: "left" | "right", dx: number): CaptionBox {
+  const left = start.cx - start.w / 2;
+  const right = start.cx + start.w / 2;
+  let nl = edge === "left" ? left + dx : left;
+  let nr = edge === "right" ? right + dx : right;
+  nl = Math.max(0, nl);
+  nr = Math.min(1, nr);
+  let w = clamp(nr - nl, BOX_MIN_W, BOX_MAX_W);
+  // If the limit stopped the width, keep the edge that does not move where it is.
+  if (edge === "left") nl = nr - w; else nr = nl + w;
+  w = clamp(nr - nl, BOX_MIN_W, BOX_MAX_W);
+  return { cx: r4((nl + nr) / 2), cy: start.cy, w: r4(w) };
+}
+
+export type Dir = "up" | "down" | "left" | "right" | "narrower" | "wider";
+/** One button press. */
+export function nudgeBox(start: CaptionBox, dir: Dir, step = NUDGE): CaptionBox {
+  switch (dir) {
+    case "up": return moveBox(start, 0, -step);
+    case "down": return moveBox(start, 0, step);
+    case "left": return moveBox(start, -step, 0);
+    case "right": return moveBox(start, step, 0);
+    case "narrower": return { ...start, w: r4(clamp(start.w - 2 * step, BOX_MIN_W, BOX_MAX_W)) };
+    case "wider": return { ...start, w: r4(clamp(start.w + 2 * step, BOX_MIN_W, BOX_MAX_W)) };
+  }
+}
+
+/** Pointer position to shares of the picture's own rectangle (what getBoundingClientRect returns). */
+export function toShares(dxPx: number, dyPx: number, bounds: { width: number; height: number }): { dx: number; dy: number } {
+  return { dx: bounds.width > 0 ? dxPx / bounds.width : 0, dy: bounds.height > 0 ? dyPx / bounds.height : 0 };
+}
+
+/**
+ * The worst-case block of the project's captions (`worst`: widest and tallest, in frame pixels) placed at `box`,
+ * the way the renderer places it: held inside the template's own safe zone.
+ */
+export function placedRect(box: CaptionBox, worst: { width: number; height: number }, template: Pick<Template, "safeZone">, frame = { width: 1080, height: 1920 }): Rect {
+  const w = Math.min(worst.width / frame.width, 1);
+  const h = worst.height / frame.height;
+  const z = template.safeZone;
+  const x = clamp(box.cx - w / 2, z.left, Math.max(z.left, 1 - z.right - w));
+  const y = clamp(box.cy - h / 2, z.top, Math.max(z.top, 1 - z.bottom - h));
+  return { x, y, w, h };
+}
+
+export type ZoneFix = { ok: true; box: CaptionBox } | { ok: false; reason: "too_big" };
+
+/**
+ * Where the box must go so that even the biggest caption touches nothing the platform covers.
+ * Moves the centre only; the width the user chose is kept. "too_big" when the biggest caption cannot fit at all
+ * (then the answer is a narrower box, which the message says).
+ */
+export function fixForZone(zone: PlatformZone, box: CaptionBox, worst: { width: number; height: number }, template: Pick<Template, "safeZone">): ZoneFix {
+  const rect = placedRect(box, worst, template);
+  if (!touchesCovered(zone, rect)) return { ok: true, box };
+  const held = holdInside(zone, rect);
+  if (held === null) return { ok: false, reason: "too_big" };
+  const exact = { cx: held.x + held.w / 2, cy: held.y + held.h / 2 };
+  // The box is saved to 4 decimals, and rounding can push the block 0.0001 back into the covered area. Round, then step
+  // away from the area (the way the box moved) until it is clear again.
+  const sx = Math.sign(exact.cx - box.cx);
+  const sy = Math.sign(exact.cy - box.cy);
+  let next: CaptionBox = { cx: r4(exact.cx), cy: r4(exact.cy), w: box.w };
+  for (let i = 0; i < 20 && touchesCovered(zone, placedRect(next, worst, template)); i++) next = { cx: r4(next.cx + sx * 0.0001), cy: r4(next.cy + sy * 0.0001), w: box.w };
+  // The renderer holds the block inside the template's own safe zone too; the answer must survive that.
+  if (touchesCovered(zone, placedRect(next, worst, template))) return { ok: false, reason: "too_big" };
+  return { ok: true, box: next };
+}
+
+/** Does the biggest caption at `box` touch the platform's covered area? */
+export function touchesZone(zone: PlatformZone, box: CaptionBox, worst: { width: number; height: number }, template: Pick<Template, "safeZone">): boolean {
+  return touchesCovered(zone, placedRect(box, worst, template));
+}
+
+export const BOX_TEXT = {
+  tooBig: "The longest caption is too big to fit between the covered areas. Make the caption box narrower, or pick a template with smaller letters.",
+  fixed: (label: string) => `Moved the captions so they stay clear of the ${label} areas.`,
+  alreadyClear: (label: string) => `Captions already stay clear of the ${label} areas.`,
+} as const;
+
+/**
+ * Measures text the way the preview draws it (a canvas with the template's font). Where there is no canvas (tests,
+ * very old browsers) it falls back to a plain width per letter, so a check still gives an answer.
+ */
+export function makeMeasure(t: Template): Measure {
+  let ctx: CanvasRenderingContext2D | null = null;
+  try { ctx = typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null; } catch { ctx = null; }
+  if (ctx && typeof ctx.measureText === "function") {
+    const c = ctx;
+    return (text, px) => { c.font = cssFont(t.font.family, t.font.weight, px); return c.measureText(text).width; };
+  }
+  return (text, px) => [...text].length * px * 0.55;
+}

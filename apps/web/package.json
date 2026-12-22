@@ -1,0 +1,40 @@
+{
+  "name": "@reelwright/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node scripts/sync-fonts.mjs",
+    "dev": "next dev",
+    "prebuild": "node scripts/sync-fonts.mjs",
+    "build": "next build",
+    "typecheck": "tsc -p tsconfig.json",
+    "e2e": "playwright test",
+    "test": "vitest run",
+    "cf:build": "opennextjs-cloudflare build",
+    "deploy:staging": "opennextjs-cloudflare deploy -- --env staging"
+  },
+  "dependencies": {
+    "@opennextjs/cloudflare": "^1.0.0",
+    "@reelwright/core": "workspace:*",
+    "@reelwright/media": "workspace:*",
+    "@reelwright/renderer": "workspace:*",
+    "@reelwright/templates": "workspace:*",
+    "@supabase/supabase-js": "^2.45.0",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "jsdom": "^31.2.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.8",
+    "wrangler": "^4.0.0"
+  }
+}

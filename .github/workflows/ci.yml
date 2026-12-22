@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # The media-worker tests run real FFmpeg on synthetic clips.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: Chromium for the preview-vs-export pixel check
+        run: pnpm --filter @reelwright/renderer exec playwright install --with-deps chromium
+      - run: pnpm test
+      - name: Media worker bundle and local smoke test
+        run: pnpm --filter @reelwright/media-worker build && pnpm --filter @reelwright/media-worker smoke
+      - name: Web build
+        run: pnpm --filter @reelwright/web build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: anon
+          NEXT_PUBLIC_API_URL: https://api.example.workers.dev
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  # The Dockerfile cannot be built in the chat sandbox, so CI is where it is checked.
+  container-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the media worker image (linux/amd64)
+        run: docker build --platform linux/amd64 -f apps/media-worker/Dockerfile -t reelwright-media-worker .
+      - name: Image runs as non-root and has FFmpeg
+        run: |
+          test "$(docker run --rm --entrypoint id reelwright-media-worker -u)" = "10001"
+          docker run --rm --entrypoint ffmpeg reelwright-media-worker -version | head -1
+      - name: Image serves /health
+        run: |
+          docker run -d --name mw -p 8080:8080 reelwright-media-worker
+          for i in $(seq 1 20); do curl -fsS localhost:8080/health && break || sleep 1; done
+          curl -fsS localhost:8080/health
+          docker rm -f mw
+      - name: Image can render an export (native canvas, fonts, FFmpeg filters)
+        run: |
+          docker run -d --name mw2 -p 8081:8080 reelwright-media-worker
+          for i in $(seq 1 20); do curl -fsS localhost:8081/health && break || sleep 1; done
+          curl -fsS localhost:8081/selftest
+          docker rm -f mw2

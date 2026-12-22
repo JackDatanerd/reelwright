@@ -1,0 +1,350 @@
+/**
+ * FFmpeg argument builders. Only fixed arguments plus validated numbers are used,
+ * and file paths are fixed names inside the job directory. User-supplied text
+ * (filenames, metadata) never reaches a command line.
+ */
+export const PROXY_FPS = 30;
+export const PROXY_HEIGHT = 720;
+export const WAVEFORM_PEAKS_PER_SEC = 50;
+export const WAVEFORM_RATE = 8000;
+
+const COMMON = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"];
+// -protocol_whitelist file blocks network and concat tricks even if a container is misconfigured.
+const INPUT = (path: string) => ["-protocol_whitelist", "file", "-i", path];
+
+export function ffprobeArgs(path: string): string[] {
+  return ["-v", "error", "-protocol_whitelist", "file", "-print_format", "json", "-show_streams", "-show_format", path];
+}
+
+/**
+ * Proxy: H.264 + AAC, constant 30 fps, short side <= 720, rotation baked in (ffmpeg autorotates),
+ * square pixels, even dimensions, keyframe every 1 s and faststart so browsers can seek.
+ * Constant frame rate keeps preview time = media time (SPEC 7 "normalise frame rate").
+ */
+export function proxyArgs(input: string, output: string): string[] {
+  const vf = [
+    `scale='if(gt(iw,ih),-2,min(${PROXY_HEIGHT},iw))':'if(gt(iw,ih),min(${PROXY_HEIGHT},ih),-2)'`,
+    "setsar=1",
+    `fps=${PROXY_FPS}`,
+    "format=yuv420p",
+  ].join(",");
+  return [
+    ...COMMON,
+    ...INPUT(input),
+    "-map", "0:v:0",
+    "-map", "0:a:0?",
+    "-vf", vf,
+    "-c:v", "libx264",
+    "-preset", "veryfast",
+    "-crf", "26",
+    "-g", String(PROXY_FPS),
+    "-keyint_min", String(PROXY_FPS),
+    "-sc_threshold", "0",
+    "-c:a", "aac",
+    "-b:a", "128k",
+    "-ar", "48000",
+    "-movflags", "+faststart",
+    "-map_metadata", "-1",
+    output,
+  ];
+}
+
+/** Audio for transcription and later processing: 48 kHz mono AAC. No loudness change yet (Session 10). */
+export function audioArgs(input: string, output: string): string[] {
+  return [...COMMON, ...INPUT(input), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "48000", "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", output];
+}
+
+/** Session 13: a playable copy of a music file for the preview: 48 kHz stereo AAC (the picture of a cover, if any, is dropped). */
+export function musicPreviewArgs(input: string, output: string): string[] {
+  return [...COMMON, ...INPUT(input), "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
+}
+
+/** Raw mono s16le at WAVEFORM_RATE, read from stdout and reduced to peaks in code. */
+export function waveformPcmArgs(input: string): string[] {
+  return [...COMMON, ...INPUT(input), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", String(WAVEFORM_RATE), "-f", "s16le", "pipe:1"];
+}
+
+/** Reduce 16-bit little-endian mono PCM to min/max-free absolute peaks in 0..255, one per 1/50 s. */
+export function pcmToPeaks(pcm: Uint8Array, rate = WAVEFORM_RATE, perSec = WAVEFORM_PEAKS_PER_SEC): number[] {
+  const samples = Math.floor(pcm.length / 2);
+  const win = Math.max(1, Math.floor(rate / perSec));
+  const peaks: number[] = [];
+  const view = new DataView(pcm.buffer, pcm.byteOffset, samples * 2);
+  for (let i = 0; i < samples; i += win) {
+    let max = 0;
+    const end = Math.min(samples, i + win);
+    for (let k = i; k < end; k++) {
+      const s = Math.abs(view.getInt16(k * 2, true));
+      if (s > max) max = s;
+    }
+    peaks.push(Math.min(255, Math.round((max / 32768) * 255)));
+  }
+  return peaks;
+}
+
+export interface WaveformFile {
+  version: 1;
+  peaksPerSec: number;
+  durationMs: number;
+  peaks: number[];
+}
+
+export function waveformFile(peaks: number[], durationMs: number): WaveformFile {
+  return { version: 1, peaksPerSec: WAVEFORM_PEAKS_PER_SEC, durationMs, peaks };
+}
+
+// ---- Session 8: export ----
+
+export interface ExportSegmentInput {
+  /** Local file of the original this segment reads. */
+  path: string;
+  hasAudio: boolean;
+  /** Source span start in ms. */
+  srcStartMs: number;
+  /** Crossfade audio taken before the start / after the end of the span (ms). The picture never uses it. */
+  leadMs: number;
+  tailMs: number;
+  /** Whole frames this segment must come out as (from core's frameSchedule). */
+  frames: number;
+  /**
+   * Session 14. The crop path (source ms, 1/10 000 of the picture width; see core's reframe.ts). Present = the picture fills the
+   * frame (scaled to cover, cropped to follow the path); absent = the letterbox of Sessions 8 to 13.
+   */
+  crop?: ReadonlyArray<{ t: number; x: number; y?: number }>;
+}
+
+const num = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""));
+const neg = (n: number): string => (n < 0 ? `(${num(n)})` : num(n));
+
+/**
+ * An FFmpeg expression for the crop centre (1/10 000 of the width) at time `t` (seconds from the start of the piece), from
+ * keys in source ms. Straight lines between keys, held before the first and after the last; two keys at one time are a jump
+ * (the later wins). The pieces are looked up as a balanced tree of `if(lt(t, ...))`, so even a few hundred keys cost
+ * a handful of comparisons per frame. This is the same function as core's `pathAt`.
+ */
+export function cropCentreExpr(keys: ReadonlyArray<{ t: number; x: number }>, srcStartMs: number): string {
+  if (keys.length === 0) return "5000";
+  const at = (k: { t: number }) => (k.t - srcStartMs) / 1000;
+  const items: Array<{ to: number; expr: string }> = [{ to: at(keys[0]!), expr: num(keys[0]!.x) }];
+  for (let i = 0; i + 1 < keys.length; i++) {
+    const a = keys[i]!; const b = keys[i + 1]!;
+    if (b.t === a.t) continue; // a jump: no time passes between the two values
+    const slope = ((b.x - a.x) * 1000) / (b.t - a.t);
+    items.push({ to: at(b), expr: slope === 0 ? num(a.x) : `(${num(a.x)}+(t-${neg(at(a))})*${neg(slope)})` });
+  }
+  items.push({ to: Infinity, expr: num(keys[keys.length - 1]!.x) });
+  const tree = (lo: number, hi: number): string => {
+    if (lo === hi) return items[lo]!.expr;
+    const mid = (lo + hi) >> 1;
+    return `if(lt(t,${num(items[mid]!.to)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+  };
+  return tree(0, items.length - 1);
+}
+
+/** The picture part of one piece when it fills the frame: cover scale, then a per-frame crop that follows the path. */
+function coverCropFilter(s: ExportSegmentInput, W: number, H: number): string {
+  const sw = `2*trunc(max(${W}/iw,${H}/ih)*iw/2+0.5)`;
+  const sh = `2*trunc(max(${W}/iw,${H}/ih)*ih/2+0.5)`;
+  const x = `max(0,min(iw-${W},(${cropCentreExpr(s.crop!, s.srcStartMs)})*iw/10000-${W / 2}))`;
+  // Session 17: keys with a height move the window up and down too (the same function, on y against the picture's height).
+  // Without one it is the middle, as before.
+  const y = s.crop!.some((k) => k.y !== undefined)
+    ? `max(0,min(ih-${H},(${cropCentreExpr(s.crop!.map((k) => ({ t: k.t, x: k.y ?? 5000 })), s.srcStartMs)})*ih/10000-${H / 2}))`
+    : `max(0,(ih-${H})/2)`;
+  return `scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1`;
+}
+export interface ExportShape { width: number; height: number; fps: number }
+
+const sec = (ms: number): string => (ms / 1000).toFixed(3);
+
+/** Segments rendered by one FFmpeg run. Each is its own decoder, so this bounds memory however many cuts there are. */
+export const EXPORT_BATCH_SEGMENTS = 40;
+export const AUDIO_RATE = 48000;
+export const TARGET_LUFS = -14;
+export const TARGET_PEAK_DB = -1.5;
+
+const samples = (ms: number): number => Math.round((ms * AUDIO_RATE) / 1000);
+/** Append `next` to `acc`: an equal-power crossfade over exactly `overlap` samples, or a plain join. */
+const joinAudio = (acc: string, next: string, overlap: number, out: string): string =>
+  overlap > 0 ? `[${acc}][${next}]acrossfade=ns=${overlap}:c1=qsin:c2=qsin[${out}]` : `[${acc}][${next}]concat=n=2:v=0:a=1[${out}]`;
+
+/**
+ * The filter graph for one batch of an export. Each segment is its own input (`-ss` before `-i` is frame-accurate when
+ * re-encoding), scaled to fit 1080x1920 with black bars (the preview shows "contain"; reframe is Session 14),
+ * set to constant fps, and cut to EXACTLY its whole frames; its audio is cut to the matching number of samples
+ * (silence for a clip with no sound). The segments are concatenated, then the caption layer (the last input,
+ * raw RGBA frames on stdin) is laid on top. The captions are a separate input, so they are drawn by the shared
+ * renderer and never by FFmpeg: preview and export cannot differ in font, layout or timing logic.
+ *
+ * Sound joins are crossfades of exactly tail + lead. The batch keeps the first piece's lead and the last piece's
+ * tail, so that batches can be crossfaded together afterwards in the same way.
+ */
+export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportShape): string {
+  const { width: W, height: H, fps } = o;
+  const parts: string[] = [];
+  const videoIn: string[] = [];
+  segs.forEach((s, i) => {
+    // The input is opened `leadMs` early so the crossfade has sound to blend; the picture starts at the real span.
+    // Fit (no crop path): scale to fit with black bars, then constant fps. Fill: constant fps FIRST (so the crop is worked out for
+    // each output frame, and fewer frames are scaled), then cover scale and crop.
+    const picture = s.crop
+      ? `fps=${fps},${coverCropFilter(s, W, H)},setsar=1,`
+      : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},`;
+    parts.push(
+      `[${i}:v:0]trim=start=${sec(s.leadMs)},setpts=PTS-STARTPTS,` + picture +
+      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p[v${i}]`,
+    );
+    const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
+    const source = s.hasAudio ? `[${i}:a:0]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
+    parts.push(`${source}atrim=end_sample=${len},asetpts=PTS-STARTPTS[a${i}]`);
+    videoIn.push(`[v${i}]`);
+  });
+  // Picture: hard cuts. The overlay matches frames by timestamp. Put the picture on exact whole-frame timestamps (the caption
+  // layer arrives that way) so a rounding of one tick can never pair a picture frame with the previous caption frame.
+  parts.push(`${videoIn.join("")}concat=n=${segs.length}:v=1:a=0,settb=1/${fps},setpts=N[vc]`);
+  let acc = "a0";
+  for (let i = 1; i < segs.length; i++) {
+    parts.push(joinAudio(acc, `a${i}`, samples(segs[i - 1]!.tailMs + segs[i]!.leadMs), `x${i}`));
+    acc = `x${i}`;
+  }
+  parts.push(`[${acc}]anull[a]`);
+  parts.push(`[vc][${segs.length}:v]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]`);
+  return parts.join(";\n");
+}
+
+/**
+ * Render one batch: final-quality picture with its captions, and uncompressed sound. The graph goes in a file.
+ * Caption frames arrive on stdin as raw RGBA at `fps`, so this command must not use -nostdin.
+ */
+export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string, video: string, audio: string, o: ExportShape & { frames: number }): string[] {
+  const inputs: string[] = [];
+  for (const s of segs) {
+    // A little extra so the cut to whole frames is made by the graph, not by running out of input.
+    inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...INPUT(s.path));
+  }
+  inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");
+  return [
+    "-hide_banner", "-loglevel", "error", "-y",
+    ...inputs,
+    "-filter_complex_script", graphPath,
+    "-map", "[v]", "-frames:v", String(o.frames),
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
+    "-r", String(o.fps), "-g", String(o.fps * 2), "-map_metadata", "-1", video,
+    "-map", "[a]", "-c:a", "pcm_s24le", audio,
+  ];
+}
+
+const DENOISE = "afftdn=nr=12:nf=-50";
+const PROBE_AT = AUDIO_RATE;
+
+/**
+ * The noise filter delays the sound (by 25 ms in FFmpeg 6.1), and by how much is up to the FFmpeg build. So it is
+ * measured: a click at a known sample goes through the filter and comes out on stdout (see parseDenoiseDelay).
+ */
+export function denoiseProbeArgs(): string[] {
+  return ["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", `aevalsrc=exprs='0.9*eq(n,${PROBE_AT})':s=${AUDIO_RATE}:d=2`, "-af", DENOISE, "-ac", "1", "-f", "f32le", "pipe:1"];
+}
+
+/** Delay in samples from the probe's output; null when the click cannot be found where one could be. */
+export function parseDenoiseDelay(pcm: Uint8Array): number | null {
+  const view = new DataView(pcm.buffer, pcm.byteOffset, Math.floor(pcm.length / 4) * 4);
+  let at = -1;
+  let max = 0;
+  for (let i = 0; i < view.byteLength; i += 4) {
+    const v = Math.abs(view.getFloat32(i, true));
+    if (v > max) { max = v; at = i / 4; }
+  }
+  const delay = at - PROBE_AT;
+  return max > 0.1 && delay >= 0 && delay <= AUDIO_RATE / 4 ? delay : null;
+}
+
+export interface MixInput {
+  path: string;
+  /** Crossfade audio this batch holds before its first and after its last piece (ms). */
+  leadMs: number;
+  tailMs: number;
+}
+
+/** Join the batches' sound into one file of exactly `totalMs`, optionally reducing steady noise. */
+export function mixArgs(chunks: readonly MixInput[], output: string, o: { totalMs: number; denoiseDelay: number | null }): string[] {
+  const parts: string[] = [];
+  let acc = "0:a";
+  for (let i = 1; i < chunks.length; i++) {
+    parts.push(joinAudio(acc, `${i}:a`, samples(chunks[i - 1]!.tailMs + chunks[i]!.leadMs), `x${i}`));
+    acc = `x${i}`;
+  }
+  const chain = [
+    // Padded first so the filter can give back the last samples, then the measured delay is cut from the front.
+    ...(o.denoiseDelay === null ? [] : [`apad=pad_len=${AUDIO_RATE / 2}`, DENOISE, `atrim=start_sample=${o.denoiseDelay}`, "asetpts=PTS-STARTPTS"]),
+    // 5 ms in and out so the very first and last sample cannot click.
+    "apad", `atrim=end_sample=${samples(o.totalMs)}`, "afade=t=in:st=0:d=0.005", `afade=t=out:st=${sec(Math.max(0, o.totalMs - 5))}:d=0.005`,
+  ];
+  parts.push(`[${acc}]${chain.join(",")}[a]`);
+  return [...COMMON, ...chunks.flatMap((c) => INPUT(c.path)), "-filter_complex", parts.join(";"), "-map", "[a]", "-c:a", "pcm_s24le", output];
+}
+
+export interface Loudness { i: number; tp: number; lra: number; thresh: number; offset: number }
+const loudnorm = `loudnorm=I=${TARGET_LUFS}:TP=${TARGET_PEAK_DB}:LRA=11`;
+
+/** First loudness pass: measure only. The result is printed to stderr (see parseLoudness). */
+export function loudnessMeasureArgs(input: string): string[] {
+  return ["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info", ...INPUT(input), "-af", `${loudnorm}:print_format=json`, "-f", "null", "-"];
+}
+
+/** null when there is nothing to normalise (silence) or the report cannot be read. */
+export function parseLoudness(stderr: string): Loudness | null {
+  const block = stderr.match(/\{[^{}]*"input_i"[^{}]*\}/);
+  if (!block) return null;
+  let raw: Record<string, unknown>;
+  try { raw = JSON.parse(block[0]) as Record<string, unknown>; } catch { return null; }
+  const n = (k: string) => Number(raw[k]);
+  const m = { i: n("input_i"), tp: n("input_tp"), lra: n("input_lra"), thresh: n("input_thresh"), offset: n("target_offset") };
+  return Object.values(m).every(Number.isFinite) && m.i > -70 ? m : null;
+}
+
+/** Put the batches' pictures together without re-encoding and add the finished sound. `list` is a concat-demuxer file. */
+export function muxArgs(list: string, audio: string, output: string, o: { totalMs: number; loudness: Loudness | null }): string[] {
+  const l = o.loudness;
+  const af = [
+    ...(l ? [`${loudnorm}:measured_I=${l.i}:measured_TP=${l.tp}:measured_LRA=${l.lra}:measured_thresh=${l.thresh}:offset=${l.offset}:linear=true`] : []),
+    `aresample=${AUDIO_RATE}`, "apad", `atrim=end_sample=${samples(o.totalMs)}`,
+  ].join(",");
+  return [
+    ...COMMON,
+    "-f", "concat", "-safe", "0", ...INPUT(list),
+    ...INPUT(audio),
+    "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af", af,
+    "-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE),
+    "-movflags", "+faststart", "-map_metadata", "-1",
+    output,
+  ];
+}
+
+// ---- Session 13: music ----
+
+/**
+ * Put the music under the finished voice sound. The music's own gain, the ducking from word times and the
+ * fade-out are ONE curve (core's sampleMusicGain), written by the exporter as raw mono f32le at `curveHz` and
+ * multiplied in here. The music starts with the video, is not looped, and is cut or padded with silence to exactly
+ * `totalMs`. Loudness is measured AFTER this mix, so the exported file is still -14 LUFS.
+ *
+ * The curve is only 1 kHz and is brought up to the sample rate by the resampler (a smooth curve; corners are rounded
+ * by well under a millisecond). `pan` with explicit gains is used for mono to stereo: the default up-mix would lose 3 dB.
+ */
+export function musicMixArgs(voice: string, music: string, curve: string, output: string, o: { totalMs: number; curveHz: number }): string[] {
+  const parts = [
+    `[1:a]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
+    `[2:a]aresample=${AUDIO_RATE},pan=stereo|c0=c0|c1=c0,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[g]`,
+    "[m][g]amultiply[mg]",
+    `[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[v]`,
+    `[v][mg]amix=inputs=2:duration=first:normalize=0:dropout_transition=0,atrim=end_sample=${samples(o.totalMs)}[a]`,
+  ];
+  return [
+    ...COMMON,
+    ...INPUT(voice),
+    ...INPUT(music),
+    "-protocol_whitelist", "file", "-f", "f32le", "-ar", String(o.curveHz), "-ac", "1", "-i", curve,
+    "-filter_complex", parts.join(";"),
+    "-map", "[a]", "-c:a", "pcm_s24le", output,
+  ];
+}

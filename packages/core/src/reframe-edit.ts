@@ -1,0 +1,109 @@
+import { framingKeys, type OtherRatio, type Ratio } from "./ratio";
+import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
+import type { Clip, Project } from "./types";
+
+// Session 14: edits to a clip's reframe keys. Pure, like every edit: a new Project with version + 1, or the SAME project
+// object and a reason when nothing happens. One call is one undo step.
+
+export type ReframeNote = "unknown_clip" | "bad_keys" | "no_change" | "no_keys" | "unknown_key";
+export interface ReframeResult { project: Project; changed: boolean; note?: ReframeNote }
+
+export const REFRAME_MESSAGE: Record<ReframeNote, string> = {
+  unknown_clip: "That clip is not in the timeline.",
+  bad_keys: "Those crop positions are not valid.",
+  no_change: "Nothing to change.",
+  no_keys: "There are no crop positions to change.",
+  unknown_key: "There is no crop position at that time.",
+};
+
+const same = (project: Project, note: ReframeNote): ReframeResult => ({ project, changed: false, note });
+
+/** The source time a clip plays from and to (its first token's start or span override, to its last token's end or span override). */
+export function clipSourceRange(p: Project, clip: Clip): { start: number; end: number } | null {
+  const a = p.tokens.find((t) => t.id === clip.firstTokenId);
+  const b = p.tokens.find((t) => t.id === clip.lastTokenId);
+  if (!a || !b) return null;
+  return { start: clip.spanStart ?? a.start, end: clip.spanEnd ?? b.end };
+}
+
+type Stored = ReframeKey[] | "fit" | null;
+
+/**
+ * Store a clip's framing for one ratio. For 9:16: keys, or null / "fit" = the whole picture. For 4:5 and 1:1: keys,
+ * "fit", or null = follow 9:16 again.
+ */
+function commit(p: Project, clipId: string, value: Stored, ratio: Ratio): ReframeResult {
+  const at = p.sequence.findIndex((c) => c.id === clipId);
+  const clip = p.sequence[at];
+  if (clip === undefined) return same(p, "unknown_clip");
+  if (value !== null && value !== "fit" && keysProblem(value) !== null) return same(p, "bad_keys");
+  const next: Clip = { ...clip };
+  const framing = value === null || value === "fit" ? value : { keys: value.map(copyKey) };
+  if (ratio === "9:16") {
+    if (framing === null || framing === "fit") delete next.reframe;
+    else next.reframe = framing;
+  } else {
+    const rest = { ...next.reframeAt };
+    if (framing === null) delete rest[ratio];
+    else rest[ratio] = framing;
+    if (Object.keys(rest).length) next.reframeAt = rest;
+    else delete next.reframeAt;
+  }
+  const state = (c: Clip) => JSON.stringify([c.reframe ?? null, c.reframeAt?.["4:5"] ?? null, c.reframeAt?.["1:1"] ?? null]);
+  if (state(clip) === state(next)) return same(p, "no_change");
+  const sequence = p.sequence.slice();
+  sequence[at] = next;
+  return { project: { ...p, sequence, version: p.version + 1 }, changed: true };
+}
+
+const rounded = (k: ReframeKey): ReframeKey => ({ t: Math.round(k.t), x: clampX(k.x), ...(k.y === undefined ? {} : { y: clampX(k.y) }) });
+
+/** Replace a clip's keys (null = the whole picture). */
+export const setReframeKeys = (p: Project, clipId: string, keys: readonly ReframeKey[] | null, ratio: Ratio = "9:16"): ReframeResult =>
+  commit(p, clipId, keys === null ? "fit" : keys.map(rounded), ratio);
+
+/** 4:5 or 1:1 only: drop the ratio's own setting, so it does what 9:16 does. */
+export function followNineSixteen(p: Project, clipId: string, ratio: OtherRatio): ReframeResult {
+  return commit(p, clipId, null, ratio);
+}
+
+/**
+ * Add a key at source time `t`, or move the key already there. The first key turns Fill on. A ratio that follows 9:16
+ * gets its own copy first, so the other positions stay where they were on screen. `y` undefined keeps the height the
+ * path has there.
+ */
+export function setReframeKey(p: Project, clipId: string, t: number, x: number, ratio: Ratio = "9:16", y?: number): ReframeResult {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip) return same(p, "unknown_clip");
+  const when = Math.round(t);
+  const base = framingKeys(clip, ratio) ?? [];
+  const height = y !== undefined ? clampX(y) : hasY(base) ? clampX(pathYAt(base, when)) : undefined;
+  const keys = base.filter((k) => k.t !== when);
+  keys.push({ t: when, x: clampX(x), ...(height === undefined ? {} : { y: height }) });
+  keys.sort((a, b) => a.t - b.t);
+  if (keys.length > REFRAME_LIMITS.maxKeys) return same(p, "bad_keys");
+  return commit(p, clipId, keys, ratio);
+}
+
+/** Remove the key at `t`. Removing the last key goes back to the whole picture. */
+export function removeReframeKey(p: Project, clipId: string, t: number, ratio: Ratio = "9:16"): ReframeResult {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip) return same(p, "unknown_clip");
+  const current = framingKeys(clip, ratio);
+  if (!current) return same(p, "no_keys");
+  const keys = current.filter((k) => k.t !== t);
+  if (keys.length === current.length) return same(p, "unknown_key");
+  return commit(p, clipId, keys.length ? keys : "fit", ratio);
+}
+
+/** Turn a path planned for a whole video into this clip's keys (only the part the clip plays). */
+export function applyReframePath(p: Project, clipId: string, path: readonly ReframeKey[], ratio: Ratio = "9:16"): ReframeResult {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip) return same(p, "unknown_clip");
+  const range = clipSourceRange(p, clip);
+  if (!range || path.length === 0) return same(p, "bad_keys");
+  return commit(p, clipId, keysInRange(path, range.start, range.end), ratio);
+}
+
+/** The centre of the picture, used when someone switches to Fill without Auto-reframe. */
+export const CENTRE_X = X_SCALE / 2;

@@ -1,0 +1,52 @@
+/** Upload and processing limits. Single source of truth for web, workers and media-worker. */
+export const LIMITS = {
+  maxUploadBytes: 2 * 1024 * 1024 * 1024, // 2 GB per clip
+  maxDurationSec: 10 * 60, // 10 minutes
+  maxUserStorageBytes: 5 * 1024 * 1024 * 1024, // 5 GB per user (staging default)
+  maxAssetsPerProject: 50,
+  maxProjectsPerUser: 100,
+  presignTtlSec: 15 * 60, // upload URL lifetime
+  playbackTtlSec: 60 * 60, // playback URL lifetime
+  maxWidth: 4096,
+  maxHeight: 4096,
+  ffmpegTimeoutSec: 20 * 60,
+  /** The Worker reads the whole audio file into memory to send it to the transcriber. */
+  maxTranscribeAudioBytes: 40 * 1024 * 1024,
+  /** Bodies of PUT /document are refused above this before parsing (matches DOCUMENT_LIMITS.maxBytes plus the envelope). */
+  maxDocumentBodyBytes: 4_200_000,
+} as const;
+
+export const ALLOWED_EXTENSIONS = ["mp4", "mov", "webm"] as const;
+export const ALLOWED_CONTENT_TYPES = ["video/mp4", "video/quicktime", "video/webm"] as const;
+
+/** Session 13: a music file. The kind follows from the extension, never from a claim by the client. */
+export type AssetKind = "video" | "audio";
+export const AUDIO_LIMITS = {
+  maxUploadBytes: 50 * 1024 * 1024,
+  maxDurationSec: 10 * 60,
+} as const;
+export const ALLOWED_AUDIO_EXTENSIONS = ["mp3", "m4a", "wav", "ogg"] as const;
+export const ALLOWED_AUDIO_CONTENT_TYPES = [
+  "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/m4a", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "audio/ogg", "application/ogg",
+] as const;
+
+export function kindOfExt(ext: string): AssetKind | null {
+  if ((ALLOWED_EXTENSIONS as readonly string[]).includes(ext)) return "video";
+  if ((ALLOWED_AUDIO_EXTENSIONS as readonly string[]).includes(ext)) return "audio";
+  return null;
+}
+
+export type UploadCheck = { ok: true; ext: string; contentType: string; kind: AssetKind } | { ok: false; reason: string };
+
+/** Validate what the client claims before issuing a signed URL. Content is re-checked by ffprobe. */
+export function checkUploadRequest(filename: string, contentType: string, size: number): UploadCheck {
+  const ext = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "";
+  const kind = kindOfExt(ext);
+  if (kind === null) return { ok: false, reason: "unsupported_extension" };
+  const ct = contentType.toLowerCase();
+  const types: readonly string[] = kind === "video" ? ALLOWED_CONTENT_TYPES : ALLOWED_AUDIO_CONTENT_TYPES;
+  if (!types.includes(ct)) return { ok: false, reason: "unsupported_content_type" };
+  if (!Number.isInteger(size) || size <= 0) return { ok: false, reason: "bad_size" };
+  if (size > (kind === "video" ? LIMITS.maxUploadBytes : AUDIO_LIMITS.maxUploadBytes)) return { ok: false, reason: "too_large" };
+  return { ok: true, ext, contentType: ct, kind };
+}

@@ -1,0 +1,11 @@
+// Next.js editor via OpenNext on Cloudflare Workers. STAGING only for now.
+{
+  "name": "reelwright-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "env": {
+    "staging": { "name": "reelwright-web-staging" }
+  }
+}

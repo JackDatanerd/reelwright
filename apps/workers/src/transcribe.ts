@@ -1,0 +1,98 @@
+import { TranscriberError, holdSoundPauses, transcriptTokens } from "@reelwright/core";
+import { LIMITS, assetPrefix, keys, type TranscribeError, type TranscribeParams } from "@reelwright/media";
+import type { AssetRow, Deps, JobRow } from "./env";
+
+export const TRANSCRIBE_MAX_ATTEMPTS = 3;
+export type TranscribeOutcome = "ack" | "retry";
+
+/** A failure the job may recover from by trying again. Everything else fails at once. */
+class Retryable extends Error {
+  constructor(readonly code: TranscribeError) { super(code); }
+}
+class Permanent extends Error {
+  constructor(readonly code: TranscribeError) { super(code); }
+}
+
+/** Map a provider error to retry-or-fail. Only the status is ever logged: a body could hold user speech. */
+export function classify(e: unknown): Retryable | Permanent {
+  if (e instanceof Retryable || e instanceof Permanent) return e;
+  if (e instanceof TranscriberError) {
+    if (e.code === "network") return new Retryable("transcribe_unavailable");
+    if (e.code === "bad_response") return new Permanent("transcribe_bad_response");
+    const s = e.status ?? 0;
+    if (s === 401 || s === 403) return new Permanent("transcribe_auth");
+    if (s === 408 || s === 425 || s === 429 || s >= 500) return new Retryable("transcribe_unavailable");
+    return new Permanent("transcribe_rejected");
+  }
+  return new Retryable("transcribe_unavailable"); // anything unexpected: try again, then give up with a generic code
+}
+
+function paramsOf(job: JobRow): TranscribeParams {
+  const p = job.params as Partial<TranscribeParams>;
+  return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [] };
+}
+
+/** Does the real work. Throws Retryable / Permanent; returns when the transcript is stored. */
+async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
+  if (asset.status !== "ready") throw new Permanent("not_ready");
+  if (!asset.has_audio) throw new Permanent("no_audio");
+  if (await d.db.hasTranscript(asset.id)) return; // duplicate delivery after a crash: nothing left to do
+
+  const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
+  const audioKey = keys.audio(prefix);
+  const head = await d.storage.head(audioKey).catch(() => { throw new Retryable("storage_failed"); });
+  if (!head) throw new Permanent("audio_missing");
+  if (head.size > LIMITS.maxTranscribeAudioBytes) throw new Permanent("audio_too_big");
+  const data = await d.storage.getBytes(audioKey).catch(() => { throw new Retryable("storage_failed"); });
+  if (!data) throw new Permanent("audio_missing");
+
+  const params = paramsOf(job);
+  const result = await d.transcriber.transcribe({
+    audio: { data, filename: "audio.m4a", mimeType: "audio/mp4" },
+    ...(params.mainLanguage ? { mainLanguage: params.mainLanguage } : {}),
+    secondaryLanguages: params.secondaryLanguages,
+  });
+
+  // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
+  // (re-serialised JSON: same data, not the same bytes).
+  await d.storage.putBytes(keys.transcriptRaw(prefix), JSON.stringify(result.raw), "application/json").catch(() => { throw new Retryable("storage_failed"); });
+
+  const tokens = holdSoundPauses(transcriptTokens({ assetId: asset.id, words: result.words, ...(asset.duration_ms !== null ? { durationMs: asset.duration_ms } : {}) }), result.audioEvents);
+  if (result.words.length === 0 || tokens.length === 0) throw new Permanent("no_speech");
+
+  await d.db.createTranscript({
+    asset_id: asset.id, project_id: asset.project_id, owner_id: asset.owner_id,
+    provider: result.provider, model: result.model, language: result.language,
+    main_language: params.mainLanguage, secondary_languages: params.secondaryLanguages,
+    audio_ms: asset.duration_ms ?? 0, word_count: result.words.length, warnings: result.warnings, tokens,
+  });
+}
+
+/** Queue handler for kind = "transcribe". Same retry rules as the media job: 3 attempts, permanent errors fail at once. */
+export async function handleTranscribe(job: JobRow, d: Deps): Promise<TranscribeOutcome> {
+  const asset = await d.db.getAsset(job.asset_id);
+  if (!asset) return "ack";
+  const attempt = job.attempts + 1;
+  await d.db.updateJob(job.id, { status: "running", attempts: attempt, started_at: new Date(d.now()).toISOString() });
+
+  let failure: Retryable | Permanent | null = null;
+  try {
+    await run(job, asset, d);
+  } catch (e) {
+    failure = classify(e);
+    const status = e instanceof TranscriberError ? e.status : undefined;
+    console.error("transcribe failed", failure.code, status ?? "");
+  }
+
+  const finished = new Date(d.now()).toISOString();
+  if (failure === null) {
+    await d.db.updateJob(job.id, { status: "done", error: null, finished_at: finished });
+    return "ack";
+  }
+  if (failure instanceof Retryable && attempt < TRANSCRIBE_MAX_ATTEMPTS) {
+    await d.db.updateJob(job.id, { status: "queued", error: failure.code });
+    return "retry";
+  }
+  await d.db.updateJob(job.id, { status: "failed", error: failure.code, finished_at: finished });
+  return "ack";
+}

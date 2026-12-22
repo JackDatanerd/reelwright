@@ -1,0 +1,362 @@
+import { Hono } from "hono";
+import { DOCUMENT_LIMITS, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, planAssetIds, type Ratio } from "@reelwright/core";
+import { planFor } from "./export";
+import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
+import type { Deps } from "./env";
+
+type Ctx = { Variables: { userId: string; token: string } };
+
+/** Pure HTTP layer: all I/O goes through `Deps`, so it is tested without Cloudflare or Supabase. */
+export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
+  const app = new Hono<Ctx>();
+
+  app.use("*", async (c, next) => {
+    const origin = c.req.header("origin");
+    const ok = origin && allowedOrigins().includes(origin);
+    if (c.req.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: ok ? cors(origin!) : {} });
+    }
+    await next();
+    if (ok) for (const [k, v] of Object.entries(cors(origin!))) c.res.headers.set(k, v);
+    c.res.headers.set("cache-control", "no-store");
+  });
+
+  app.get("/health", (c) => c.json({ ok: true }));
+
+  app.use("/api/*", async (c, next) => {
+    const h = c.req.header("authorization") ?? "";
+    const m = /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(h);
+    if (!m) return c.json({ error: "unauthorized" }, 401);
+    const userId = await getDeps().verifyUser(m[1]!);
+    if (!userId || !isUuid(userId)) return c.json({ error: "unauthorized" }, 401);
+    c.set("userId", userId);
+    c.set("token", m[1]!);
+    await next();
+  });
+
+  // 1) Ask for a signed upload URL.
+  app.post("/api/projects/:projectId/uploads", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    let body: { filename?: unknown; contentType?: unknown; size?: unknown };
+    try { body = await c.req.json(); } catch { return c.json({ error: "bad_request" }, 400); }
+    if (typeof body.filename !== "string" || typeof body.contentType !== "string" || typeof body.size !== "number") return c.json({ error: "bad_request" }, 400);
+    const check = checkUploadRequest(body.filename, body.contentType, body.size);
+    if (!check.ok) return c.json({ error: check.reason }, check.reason === "too_large" ? 413 : 400);
+
+    // Row-level security decides whether this project exists for this user: same answer for "not yours" and "missing".
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+
+    const usage = await d.db.usage(project.owner_id);
+    if (usage.bytes + body.size > LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
+    if ((await d.db.assetCountInProject(projectId)) >= LIMITS.maxAssetsPerProject) return c.json({ error: "too_many_assets" }, 403);
+
+    const filename = body.filename.replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 255);
+    const asset = await d.db.createAsset({ project_id: projectId, owner_id: project.owner_id, filename, content_type: check.contentType, size_bytes: body.size, ext: check.ext, ...(check.kind === "audio" ? { kind: "audio" as const } : {}) });
+    const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
+    const uploadUrl = await d.storage.presignPut(key, check.contentType, LIMITS.presignTtlSec);
+    return c.json({ assetId: asset.id, uploadUrl, headers: { "content-type": check.contentType }, expiresIn: LIMITS.presignTtlSec }, 201);
+  });
+
+  // 2) Tell us the upload finished. We verify the object, then queue the media job. Idempotent.
+  app.post("/api/assets/:assetId/complete", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "uploading") return c.json({ status: asset.status }, 200); // already completed or processed
+
+    const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
+    const head = await d.storage.head(key);
+    if (!head) return c.json({ error: "upload_missing" }, 409);
+    if (head.size !== asset.size_bytes) {
+      // Client lied about size (or sent a different file): remove it and fail the asset.
+      await d.storage.delete(key);
+      await d.db.updateAsset(asset.id, { status: "failed", error: "size_mismatch" });
+      return c.json({ error: "size_mismatch" }, 422);
+    }
+    await d.db.updateAsset(asset.id, { status: "uploaded" });
+    const job = await d.db.createJobIfNone(asset.id, asset.owner_id);
+    if (job) await d.enqueue({ jobId: job.id });
+    return c.json({ status: "uploaded", jobId: job?.id ?? null }, 202);
+  });
+
+  // 3) Signed playback URLs. Keys are derived from ids, never read from the database.
+  app.get("/api/assets/:assetId/playback", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
+    const p = assetPrefix(asset.owner_id, asset.project_id, asset.id);
+    if (asset.kind === "audio") {
+      // A music file has no picture: the preview plays its stereo copy.
+      const [audioUrl, waveformUrl] = await Promise.all([d.storage.presignGet(keys.audio(p), LIMITS.playbackTtlSec), d.storage.presignGet(keys.waveform(p), LIMITS.playbackTtlSec)]);
+      return c.json({ kind: "audio", audioUrl, waveformUrl, expiresIn: LIMITS.playbackTtlSec, durationMs: asset.duration_ms });
+    }
+    const [videoUrl, waveformUrl] = await Promise.all([
+      d.storage.presignGet(keys.proxy(p), LIMITS.playbackTtlSec),
+      asset.has_audio ? d.storage.presignGet(keys.waveform(p), LIMITS.playbackTtlSec) : Promise.resolve(null),
+    ]);
+    return c.json({ videoUrl, waveformUrl, expiresIn: LIMITS.playbackTtlSec, durationMs: asset.duration_ms, width: asset.width, height: asset.height });
+  });
+
+  // 4) Start transcription of a processed clip. Costs money per minute, so it is always an explicit click.
+  app.post("/api/assets/:assetId/transcribe", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    let body: unknown;
+    const text = await c.req.text();
+    if (text.length > 1000) return c.json({ error: "bad_request" }, 400);
+    if (text.trim() !== "") { try { body = JSON.parse(text); } catch { return c.json({ error: "bad_request" }, 400); } }
+    const check = checkTranscribeParams(body);
+    if (!check.ok) return c.json({ error: "bad_request" }, 400);
+
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
+    if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409); // music is never transcribed (it costs money and has no speech to edit)
+    if (!asset.has_audio) return c.json({ error: "no_audio" }, 409);
+    if (await d.db.hasTranscript(asset.id)) return c.json({ error: "already_transcribed" }, 409);
+
+    const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params);
+    if (!job) return c.json({ status: "already_running", jobId: null }, 202); // a live transcription job exists
+    await d.enqueue({ jobId: job.id });
+    return c.json({ status: "queued", jobId: job.id }, 202);
+  });
+
+  // 5) The transcript's tokens, for the browser to merge into the project. Row-level security decides what exists.
+  app.get("/api/assets/:assetId/transcript", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const t = await d.db.userTranscript(c.get("token"), assetId);
+    if (!t || t.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    return c.json({ assetId, language: t.language, warnings: t.warnings, audioMs: t.audio_ms, wordCount: t.word_count, tokens: t.tokens });
+  });
+
+  // 5b) Session 14: find faces in a processed clip, for Auto-reframe. Free to us apart from container time, but still an explicit click.
+  app.post("/api/assets/:assetId/faces", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
+    if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409);
+    const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "faces");
+    if (!job) return c.json({ status: "already_running", jobId: null }, 202);
+    await d.enqueue({ jobId: job.id });
+    return c.json({ status: "queued", jobId: job.id }, 202);
+  });
+
+  // The faces found, if a job has finished. The file is re-checked here: the browser never receives anything that is not a valid track.
+  app.get("/api/assets/:assetId/faces", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const bytes = await d.storage.getBytes(keys.faces(assetPrefix(asset.owner_id, asset.project_id, asset.id)));
+    if (!bytes) return c.json({ error: "not_found" }, 404);
+    let parsed: ReturnType<typeof parseFaceTrack>;
+    try { parsed = parseFaceTrack(JSON.parse(new TextDecoder().decode(bytes))); } catch { return c.json({ error: "bad_track" }, 502); }
+    if (!parsed.ok) return c.json({ error: "bad_track" }, 502);
+    return c.json(parsed.track);
+  });
+
+  // 6) Saved project document: read, and write with an optimistic version check.
+  app.get("/api/projects/:projectId/document", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    if (!row || row.owner_id !== c.get("userId")) return c.json({ version: null, document: null });
+    return c.json({ version: row.version, document: row.document });
+  });
+
+  app.put("/api/projects/:projectId/document", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+
+    const raw = await readLimited(c.req.raw, LIMITS.maxDocumentBodyBytes);
+    if (raw === "too_large") return c.json({ error: "document_too_large" }, 413);
+    let body: { expectedVersion?: unknown; document?: unknown };
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return c.json({ error: "bad_request" }, 400);
+    const expected = body.expectedVersion;
+    if (expected !== null && !(typeof expected === "number" && Number.isInteger(expected) && expected >= 0 && expected <= DOCUMENT_LIMITS.maxVersion)) return c.json({ error: "bad_request" }, 400);
+
+    // Same answer for "not yours" and "missing".
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+
+    const parsed = parseDocument(body.document);
+    if (!parsed.ok) return c.json({ error: "invalid_document", detail: parsed.reason }, 400);
+    const version = parsed.project.version;
+    if (expected !== null && version <= expected) return c.json({ error: "bad_version" }, 400);
+
+    // A document may only mention assets of this very project (so it can never name someone else's clip).
+    const own = new Set(await d.db.assetIdsInProject(projectId));
+    if (!documentAssetIds(parsed.project).every((id) => own.has(id))) return c.json({ error: "unknown_asset" }, 400);
+    // Session 13: the music is a music file, and no clip or word is. Asked only when there is music, so saves without it cost nothing extra.
+    if (parsed.project.music) {
+      const audio = new Set(await d.db.audioAssetIdsInProject(projectId));
+      if (!audio.has(parsed.project.music.assetId)) return c.json({ error: "bad_music_asset" }, 400);
+      if (documentAssetIds({ ...parsed.project, music: null }).some((id) => audio.has(id))) return c.json({ error: "bad_music_asset" }, 400);
+    }
+
+    // Store the rebuilt document (unknown fields dropped), not what the client sent.
+    const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: expected, version, document: { schemaVersion: 1, project: parsed.project } });
+    if (saved === "conflict") return c.json({ error: "conflict" }, 409);
+    return c.json({ version });
+  });
+
+  // ---- Session 8: export ----
+
+  const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null }) => ({
+    id: e.id, status: e.status, attempts: e.attempts, error: e.error, docVersion: e.doc_version, ratio: e.ratio,
+    durationMs: e.duration_ms, videoBytes: e.video_bytes, createdAt: e.created_at, finishedAt: e.finished_at,
+  });
+
+  // Start an export of the SAVED document. `expectedVersion` (what the editor last saved) guards against exporting something older or newer than the person sees.
+  app.post("/api/projects/:projectId/exports", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const raw = await readLimited(c.req.raw, 1024);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 400);
+    let expected: number | undefined;
+    let ratio: Ratio = "9:16";
+    if (raw.trim() !== "") {
+      let body: { expectedVersion?: unknown; ratio?: unknown };
+      try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) return c.json({ error: "bad_request" }, 400);
+      if (body.expectedVersion !== undefined) {
+        const v = body.expectedVersion;
+        if (!(typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= DOCUMENT_LIMITS.maxVersion)) return c.json({ error: "bad_request" }, 400);
+        expected = v;
+      }
+      if (body.ratio !== undefined) {
+        if (!isRatio(body.ratio)) return c.json({ error: "bad_request" }, 400);
+        ratio = body.ratio;
+      }
+    }
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    if (!row || row.owner_id !== c.get("userId")) return c.json({ error: "no_document" }, 409);
+    if (expected !== undefined && row.version !== expected) return c.json({ error: "document_changed", version: row.version }, 409);
+
+    // Refuse what could never render, now, so the person is told at once and not after a queue wait.
+    const parsed = parseDocument(row.document);
+    if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
+    const built = planFor(parsed.project, ratio);
+    if (!built.ok) return c.json({ error: built.error }, 422);
+    for (const id of planAssetIds(built.plan)) {
+      const a = await d.db.getAsset(id);
+      if (!a || a.project_id !== projectId || a.owner_id !== project.owner_id || a.status !== "ready") return c.json({ error: "asset_not_ready" }, 409);
+      if ((a.kind ?? "video") !== (id === built.plan.music?.assetId ? "audio" : "video")) return c.json({ error: "asset_not_ready" }, 409);
+    }
+
+    const created = await d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document: row.document, ratio });
+    if (!created) return c.json({ error: "already_running" }, 409);
+    await d.enqueue({ exportId: created.id });
+    return c.json({ exportId: created.id, status: created.status }, 202);
+  });
+
+  app.get("/api/projects/:projectId/exports", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const list = (await d.db.userExports(c.get("token"), projectId, 30)).filter((e) => e.owner_id === c.get("userId") && e.project_id === projectId);
+    return c.json({ exports: list.map(exportView) });
+  });
+
+  // Failed -> queued again with the same snapshot.
+  app.post("/api/exports/:exportId/retry", async (c) => {
+    const d = getDeps();
+    const exportId = c.req.param("exportId");
+    if (!isUuid(exportId)) return c.json({ error: "not_found" }, 404);
+    const e = await d.db.userExport(c.get("token"), exportId);
+    if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (e.status !== "failed") return c.json({ error: "not_failed" }, 409);
+    const row = await d.db.requeueFailedExport(exportId);
+    if (!row) return c.json({ error: "already_running" }, 409);
+    await d.enqueue({ exportId });
+    return c.json({ exportId, status: "queued" }, 202);
+  });
+
+  // Short-lived signed links to the three files of a finished export.
+  app.get("/api/exports/:exportId/downloads", async (c) => {
+    const d = getDeps();
+    const exportId = c.req.param("exportId");
+    if (!isUuid(exportId)) return c.json({ error: "not_found" }, 404);
+    const e = await d.db.userExport(c.get("token"), exportId);
+    if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (e.status !== "done") return c.json({ error: "not_ready" }, 409);
+    const prefix = exportPrefix(e.owner_id, e.project_id, e.id);
+    const ttl = LIMITS.playbackTtlSec;
+    const shape = e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`;
+    const [videoUrl, srtUrl, vttUrl, loudBytes] = await Promise.all([
+      d.storage.presignGet(keys.exportVideo(prefix), ttl, `reelwright-export${shape}.mp4`),
+      d.storage.presignGet(keys.exportSrt(prefix), ttl, `reelwright-captions${shape}.srt`),
+      d.storage.presignGet(keys.exportVtt(prefix), ttl, `reelwright-captions${shape}.vtt`),
+      d.storage.getBytes(keys.exportLoudness(prefix)).catch(() => null),
+    ]);
+    // What the finished file measures. Re-checked here: the browser never receives anything that is not a valid report; null = not measured.
+    let loudness: ReturnType<typeof parseExportLoudness> = null;
+    if (loudBytes) { try { loudness = parseExportLoudness(JSON.parse(new TextDecoder().decode(loudBytes))); } catch { loudness = null; } }
+    return c.json({ videoUrl, srtUrl, vttUrl, expiresInSec: ttl, loudness });
+  });
+
+  app.notFound((c) => c.json({ error: "not_found" }, 404));
+  app.onError((e, c) => {
+    console.error("unhandled", e instanceof Error ? e.message : "unknown");
+    return c.json({ error: "internal" }, 500);
+  });
+  return app;
+}
+
+function cors(origin: string): Record<string, string> {
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-headers": "authorization, content-type",
+    "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+    "access-control-max-age": "600",
+    vary: "origin",
+  };
+}
+
+/** Read a request body as text, refusing more than `max` bytes without buffering the rest. */
+async function readLimited(req: Request, max: number): Promise<string | "too_large"> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > max) return "too_large";
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel(); return "too_large"; }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const ch of chunks) { all.set(ch, at); at += ch.byteLength; }
+  return new TextDecoder().decode(all);
+}

@@ -1,0 +1,47 @@
+// Reelwright Worker: API + queue consumer + media container (Durable Object).
+// Resource names are for STAGING. Create them first (docs/STAGING-SETUP.md), then `wrangler deploy --env staging`.
+// Secrets are never written here: use `wrangler secret put` (the deploy workflow does this from GitHub secrets).
+{
+  "name": "reelwright-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  "env": {
+    "staging": {
+      "name": "reelwright-api-staging",
+      "vars": {
+        "SUPABASE_URL": "REPLACE_WITH_STAGING_SUPABASE_URL",
+        "SUPABASE_ANON_KEY": "REPLACE_WITH_STAGING_ANON_KEY",
+        "R2_ACCOUNT_ID": "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID",
+        "R2_BUCKET_NAME": "reelwright-staging",
+        "ALLOWED_ORIGINS": "https://reelwright-web-staging.REPLACE.workers.dev"
+      },
+      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "reelwright-staging" }],
+      "queues": {
+        "producers": [{ "binding": "MEDIA_QUEUE", "queue": "reelwright-media-staging" }],
+        "consumers": [
+          {
+            "queue": "reelwright-media-staging",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "dead_letter_queue": "reelwright-media-staging-dlq",
+            "max_concurrency": 2
+          }
+        ]
+      },
+      "durable_objects": { "bindings": [{ "name": "MEDIA_CONTAINER", "class_name": "MediaContainer" }] },
+      "containers": [
+        {
+          "class_name": "MediaContainer",
+          "scheduling_policy": "durable_object",
+          "images": { "base": { "dockerfile": "../media-worker/Dockerfile", "build_context": "../.." } }
+        }
+      ],
+      // Declares the Durable Object class with SQLite storage (the form current docs use for the durable_object policy).
+      "exports": { "MediaContainer": { "type": "durable-object", "storage": "sqlite" } }
+    }
+  }
+}

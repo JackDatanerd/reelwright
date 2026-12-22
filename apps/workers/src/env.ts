@@ -1,0 +1,120 @@
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams } from "@reelwright/media";
+import type { Token, Transcriber } from "@reelwright/core";
+
+export interface Env {
+  BUCKET: R2Bucket;
+  MEDIA_QUEUE: Queue<QueueMessage>;
+  MEDIA_CONTAINER: DurableObjectNamespace<import("./container").MediaContainer>;
+  SUPABASE_URL: string;
+  SUPABASE_ANON_KEY: string;
+  SUPABASE_SERVICE_ROLE_KEY: string; // secret
+  R2_ACCOUNT_ID: string;
+  R2_BUCKET_NAME: string;
+  R2_ACCESS_KEY_ID: string; // secret
+  R2_SECRET_ACCESS_KEY: string; // secret
+  ALLOWED_ORIGINS: string; // comma separated, exact origins
+  ELEVENLABS_API_KEY: string; // secret
+}
+
+/** Everything the API and queue consumer need from the outside world; faked in tests. */
+export interface Deps {
+  now: () => number;
+  /** Returns the user id for a valid access token, else null. */
+  verifyUser(token: string): Promise<string | null>;
+  db: Db;
+  storage: ObjectStore;
+  enqueue(msg: QueueMessage): Promise<void>;
+  runMedia(req: RunRequest): Promise<RunResult>;
+  /** Render an export in the sandboxed container (Session 8). */
+  runExport(req: ExportRequest): Promise<ExportRunResult>;
+  /** Find faces in a clip's proxy in the sandboxed container (Session 14, for Auto-reframe). */
+  runFaces(req: FacesRequest): Promise<FacesRunResult>;
+  /** The speech-to-text provider (ElevenLabs scribe_v3 in production, a mock in tests). */
+  transcriber: Transcriber;
+}
+
+export interface ProjectRow { id: string; owner_id: string; name: string }
+export interface AssetRow {
+  id: string; project_id: string; owner_id: string; filename: string; content_type: string;
+  size_bytes: number; status: "uploading" | "uploaded" | "processing" | "ready" | "failed"; ext: "mp4" | "mov" | "webm" | "mp3" | "m4a" | "wav" | "ogg";
+  /** Session 13. Rows from before the migration have none: they are video. */
+  kind?: "video" | "audio";
+  duration_ms: number | null; width: number | null; height: number | null; fps: number | null; has_audio: boolean | null; error: string | null;
+}
+export interface JobRow {
+  id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
+  /** Only transcription jobs carry params (language choice). */
+  params: Partial<TranscribeParams> | Record<string, never>;
+}
+export interface TranscriptRow {
+  id: string; asset_id: string; project_id: string; owner_id: string; provider: string; model: string; language: string | null;
+  main_language: string | null; secondary_languages: string[]; audio_ms: number; word_count: number; warnings: string[]; tokens: Token[];
+}
+export type NewTranscript = Omit<TranscriptRow, "id">;
+export type ExportStatus = "queued" | "running" | "done" | "failed";
+/** What the browser may read of an export (no document snapshot). */
+export interface ExportStatusRow {
+  id: string; project_id: string; owner_id: string; status: ExportStatus; attempts: number; error: string | null; doc_version: number;
+  /** Session 17: "9:16", "4:5" or "1:1". */
+  ratio: string;
+ 
+  duration_ms: number | null; video_bytes: number | null; created_at: string; started_at: string | null; finished_at: string | null;
+}
+export interface ExportRow extends ExportStatusRow {
+  /** Snapshot of the project document taken when Export was pressed. Written by the Worker only. */
+  document: unknown;
+}
+export interface DocumentRow { project_id: string; owner_id: string; version: number; document: unknown }
+
+export interface Db {
+  /** Reads with the USER's token, so row-level security decides what exists. */
+  userProject(token: string, projectId: string): Promise<ProjectRow | null>;
+  userAsset(token: string, assetId: string): Promise<AssetRow | null>;
+  /** Everything below runs as the service role, after the caller has checked ownership. */
+  usage(ownerId: string): Promise<{ bytes: number }>;
+  /** Which of the project's assets are music files. Asked only when a document names music. */
+  audioAssetIdsInProject(projectId: string): Promise<string[]>;
+  assetCountInProject(projectId: string): Promise<number>;
+  createAsset(a: { project_id: string; owner_id: string; filename: string; content_type: string; size_bytes: number; ext: string; kind?: "audio" }): Promise<AssetRow>;
+  getAsset(id: string): Promise<AssetRow | null>;
+  updateAsset(id: string, patch: Partial<Omit<AssetRow, "id">>): Promise<void>;
+  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams): Promise<JobRow | null>; // null when a live job of that kind already exists
+  getJob(id: string): Promise<JobRow | null>;
+  updateJob(id: string, patch: Record<string, unknown>): Promise<void>;
+
+  // Session 5.
+  /** Reads with the USER's token (row-level security decides what exists). */
+  userTranscript(token: string, assetId: string): Promise<TranscriptRow | null>;
+  userDocument(token: string, projectId: string): Promise<DocumentRow | null>;
+  /** Service role. */
+  hasTranscript(assetId: string): Promise<boolean>;
+  /** "exists" when a transcript for the asset was already stored (a duplicate delivery), which is fine. */
+  createTranscript(t: NewTranscript): Promise<"created" | "exists">;
+  assetIdsInProject(projectId: string): Promise<string[]>;
+  /**
+   * Compare-and-set. expectedVersion null means "there is no document yet": insert, and conflict if one appeared.
+   * Otherwise update only where version = expectedVersion. "conflict" means nothing was written.
+   */
+  // Session 8. Service role unless it says "user".
+  /** null when the project already has a live export (the database refuses a second one). */
+  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string }): Promise<ExportRow | null>;
+  getExport(id: string): Promise<ExportRow | null>;
+  updateExport(id: string, patch: Record<string, unknown>): Promise<void>;
+  /** Reads with the USER's token (row-level security decides what exists). */
+  userExport(token: string, id: string): Promise<ExportStatusRow | null>;
+  userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
+  /** Failed -> queued, attempts 0. null if it is not failed any more or the project has another live export. */
+  requeueFailedExport(id: string): Promise<ExportRow | null>;
+  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict">;
+}
+
+export interface ObjectStore {
+  head(key: string): Promise<{ size: number } | null>;
+  delete(key: string): Promise<void>;
+  presignPut(key: string, contentType: string, ttlSec: number): Promise<string>;
+  /** `downloadName`: the file name the browser should save it as (adds a Content-Disposition to the signed URL). */
+  presignGet(key: string, ttlSec: number, downloadName?: string): Promise<string>;
+  /** Whole object, or null if missing. Callers check the size with head() first. */
+  getBytes(key: string): Promise<Uint8Array | null>;
+  putBytes(key: string, data: Uint8Array | string, contentType: string): Promise<void>;
+}

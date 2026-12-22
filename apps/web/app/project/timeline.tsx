@@ -1,0 +1,153 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { dropIndex, nearestTrimToken, snapPoints, snapTime, framingKeys, type Ratio, type Caption, type Project, type Span, type TimeMap } from "@reelwright/core";
+import { laneGeometry } from "../../lib/music";
+import { clipLabel } from "../../lib/timeline";
+import { scrollToShow } from "../../lib/zoom";
+
+// Session 12: the clip strip. One block per clip, as wide as it plays. Everything it does goes through
+// the pure functions in @reelwright/core; this file only turns clicks, keys and drags into calls.
+
+export interface TimelineProps {
+  project: Project;
+  timeMap: TimeMap;
+  captions: readonly Caption[];
+  playheadMs: number;
+  selected: string | null;
+  disabled: boolean;
+  select: (clipId: string | null) => void;
+  seek: (ms: number) => void;
+  /** Move an edge to a token. */
+  trim: (clipId: string, edge: "start" | "end", tokenId: string) => void;
+  /** One token at a time from the keyboard. */
+  step: (clipId: string, edge: "start" | "end", direction: "longer" | "shorter") => void;
+  reorder: (clipId: string, toIndex: number) => void;
+  /** 1 = Fit (whole project across the panel); larger is wider and scrolls sideways. */
+  zoom?: number;
+  /** Session 17: whose crop positions the diamonds show. */
+  ratio?: Ratio;
+  /** Session 13: the music lane under the clips. null = no music. */
+  music?: { name: string; durationMs: number | null; blocks: readonly Span[]; duckOn: boolean; gainDb: number } | null;
+}
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, ratio = "9:16" }: TimelineProps) {
+  const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
+  const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
+  const widths = useRef(new Map<string, number>());
+  const total = Math.max(1, timeMap.duration);
+  const scroller = useRef<HTMLDivElement>(null);
+  // When zoomed in, keep the playhead on screen. Scrolling by hand is left alone: this runs only when the playhead or the zoom moves.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || zoom <= 1) return;
+    const next = scrollToShow({ left: el.scrollLeft, width: el.clientWidth }, (playheadMs / total) * el.scrollWidth);
+    if (next !== null) el.scrollLeft = next;
+  }, [playheadMs, zoom, total]);
+
+  const trimHandlePointer = {
+    down: (e: React.PointerEvent<HTMLButtonElement>, clipId: string, edge: "start" | "end") => {
+      if (disabled) return;
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      select(clipId);
+      setDrag({ clipId, edge, x0: e.clientX, token: null });
+    },
+    move: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (!drag) return;
+      const len = timeMap.clipEnd(drag.clipId) - timeMap.clipStart(drag.clipId);
+      const px = widths.current.get(drag.clipId) || 1;
+      const segs = timeMap.segments.filter((s) => s.clipId === drag.clipId);
+      const src = drag.edge === "start" ? segs[0]?.srcStart : segs[segs.length - 1]?.srcEnd;
+      if (src === undefined) return;
+      const target = src + ((e.clientX - drag.x0) * len) / px;
+      setDrag({ ...drag, token: nearestTrimToken(project, drag.clipId, drag.edge, target) });
+    },
+    up: () => {
+      if (drag?.token) trim(drag.clipId, drag.edge, drag.token);
+      setDrag(null);
+    },
+  };
+
+  const points = snapPoints(project, { playheadMs });
+  return (
+    <div className="timeline" role="group" aria-label="Timeline" data-testid="timeline">
+      <div className="tl-scroll" ref={scroller} data-testid="timeline-scroll">
+      <div className="tl-strip" style={{ width: `${Math.max(1, zoom) * 100}%` }}>
+        {project.sequence.map((c, i) => {
+          const start = timeMap.clipStart(c.id);
+          const len = timeMap.clipEnd(c.id) - start;
+          const label = clipLabel(project, c.id);
+          const mine = captions.filter((x) => x.clipId === c.id);
+          const here = playheadMs >= start && playheadMs < start + len;
+          const from = drop ? project.sequence.findIndex((x) => x.id === drop.from) : -1;
+          const marker = drop && drop.from !== c.id && drop.index === i ? (i <= from ? " drop-before" : " drop-after") : "";
+          const cls = `tl-clip${selected === c.id ? " selected" : ""}${marker}`;
+          return (
+            <div key={c.id} className={cls} style={{ flexGrow: Math.max(len, 1), flexBasis: 0, minWidth: 56 }} data-clip={c.id} draggable={!disabled} tabIndex={0} role="button" aria-pressed={selected === c.id}
+              aria-label={`Clip ${i + 1} of ${project.sequence.length}: ${label}, ${seconds(len)}`}
+              ref={(el) => { if (el) widths.current.set(c.id, el.getBoundingClientRect().width); }}
+              onClick={(e) => {
+                select(c.id);
+                const r = e.currentTarget.getBoundingClientRect();
+                const ms = start + (r.width > 0 ? ((e.clientX - r.left) / r.width) * len : 0);
+                seek(snapTime(ms, points).ms);
+              }}
+              onKeyDown={(e) => {
+                if (disabled) return;
+                if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); reorder(c.id, i + (e.key === "ArrowLeft" ? -1 : 1)); }
+                else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(c.id); seek(start); }
+              }}
+              onDragStart={(e) => { e.dataTransfer.setData("text/plain", c.id); e.dataTransfer.effectAllowed = "move"; select(c.id); setDrop({ from: c.id, index: i }); }}
+              onDragOver={(e) => {
+                if (!drop) return;
+                e.preventDefault();
+                const r = e.currentTarget.getBoundingClientRect();
+                const ms = start + (r.width > 0 ? ((e.clientX - r.left) / r.width) * len : 0);
+                const index = dropIndex(project, drop.from, ms);
+                if (index !== drop.index) setDrop({ from: drop.from, index });
+              }}
+              onDrop={(e) => { e.preventDefault(); if (drop) reorder(drop.from, drop.index); setDrop(null); }}
+              onDragEnd={() => setDrop(null)}>
+              <button className="tl-trim start" disabled={disabled} aria-label={`Trim the start of clip ${i + 1}. Drag, or use the arrow keys (left makes it longer)`}
+                onPointerDown={(e) => trimHandlePointer.down(e, c.id, "start")} onPointerMove={trimHandlePointer.move} onPointerUp={trimHandlePointer.up}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "start", e.key === "ArrowLeft" ? "longer" : "shorter"); } }} />
+              <span className="tl-label">{label}</span>
+              <span className="tl-len muted">{seconds(len)}</span>
+              {mine.map((x) => <span key={`${x.firstTokenId}`} className="tl-cap" style={{ left: `${((x.start - start) / Math.max(len, 1)) * 100}%` }} title={`Caption: ${x.text}`} />)}
+              {framingKeys(c, ratio)?.map((k) => {
+                const at = timeMap.toTimeline(c.id, k.t, "start");
+                return at === null ? null : <span key={`k${k.t}`} className="tl-key" data-testid="tl-key" style={{ left: `${((at - start) / Math.max(len, 1)) * 100}%` }} title={`Crop position ${Math.round(k.x / 100)}% across`} />;
+              })}
+              {here && <span className="tl-head" style={{ left: `${((playheadMs - start) / Math.max(len, 1)) * 100}%` }} />}
+              {drag?.clipId === c.id && drag.token && <span className="tl-note">{drag.edge === "start" ? "start moves to a word edge" : "end moves to a word edge"}</span>}
+              <button className="tl-trim end" disabled={disabled} aria-label={`Trim the end of clip ${i + 1}. Drag, or use the arrow keys (right makes it longer)`}
+                onPointerDown={(e) => trimHandlePointer.down(e, c.id, "end")} onPointerMove={trimHandlePointer.move} onPointerUp={trimHandlePointer.up}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "end", e.key === "ArrowRight" ? "longer" : "shorter"); } }} />
+            </div>
+          );
+        })}
+      </div>
+        {music && (() => {
+          const g = laneGeometry(total, music.durationMs, music.blocks);
+          const label = `Music: ${music.name}, ${music.gainDb} dB${music.duckOn ? ", lowered under speech" : ""}${music.durationMs !== null && music.durationMs < total ? ", ends before the video does" : ""}`;
+          return (
+            <div className="tl-music" style={{ width: `${Math.max(1, zoom) * 100}%` }} data-testid="music-lane" role="img" aria-label={label}>
+              <div className="tl-music-bar" style={{ width: `${g.widthPct}%` }} data-testid="music-bar">
+                <span className="tl-music-label">♪ {music.name}</span>
+                {music.duckOn && g.ducks.map((d, i) => <span key={i} className="tl-duck" style={{ left: `${(d.leftPct / Math.max(g.widthPct, 0.01)) * 100}%`, width: `${(d.widthPct / Math.max(g.widthPct, 0.01)) * 100}%` }} />)}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+      <p className="muted tl-help">
+        {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (it snaps to clip edges and caption starts).
+        Drag the ends to trim (they land on word edges); drag a clip to move it, or Alt+←/→. S splits at the playhead; Delete removes the selected clip and closes the gap.
+      </p>
+    </div>
+  );
+}

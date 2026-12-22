@@ -1,0 +1,46 @@
+import { isExportMessage, type QueueMessage } from "@reelwright/media";
+import { ScribeV3Transcriber } from "@reelwright/core";
+import { createApi } from "./api";
+import { handleJob } from "./consumer";
+import { handleExport } from "./export";
+import { createDb } from "./supabase";
+import { createStore } from "./r2";
+import type { Deps, Env } from "./env";
+
+export { MediaContainer } from "./container";
+export { StorageGate } from "./gate";
+
+function depsFor(env: Env): Deps {
+  const db = createDb(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, env.SUPABASE_SERVICE_ROLE_KEY);
+  return {
+    now: () => Date.now(),
+    verifyUser: db.verifyUser,
+    db,
+    storage: createStore({ accountId: env.R2_ACCOUNT_ID, bucketName: env.R2_BUCKET_NAME, accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY, bucket: env.BUCKET }),
+    enqueue: async (m) => { await env.MEDIA_QUEUE.send(m); },
+    runMedia: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).run(req),
+    runExport: (req) => env.MEDIA_CONTAINER.getByName(req.exportId).runExport(req),
+    runFaces: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).runFaces(req),
+    transcriber: new ScribeV3Transcriber({ apiKey: env.ELEVENLABS_API_KEY }),
+  };
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const app = createApi(() => depsFor(env), () => env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean));
+    return app.fetch(request, env, ctx);
+  },
+  async queue(batch: MessageBatch<QueueMessage>, env: Env): Promise<void> {
+    const d = depsFor(env);
+    for (const m of batch.messages) {
+      try {
+        const out = isExportMessage(m.body) ? await handleExport(m.body, d) : await handleJob(m.body, d);
+        if (out === "retry") m.retry({ delaySeconds: 30 * m.attempts });
+        else m.ack();
+      } catch (e) {
+        console.error("job error", e instanceof Error ? e.message : "unknown");
+        m.retry({ delaySeconds: 60 });
+      }
+    }
+  },
+} satisfies ExportedHandler<Env, QueueMessage>;

@@ -1,0 +1,75 @@
+# Deploys STAGING only: the API Worker (with the media container) and the web app, then runs the e2e check.
+# It does NOT run database migrations. The owner runs supabase/migrations by hand (CLAUDE.md).
+# Setup: docs/STAGING-SETUP.md (secrets and variables below must exist in the GitHub "staging" environment).
+name: Deploy staging
+on:
+  workflow_dispatch:
+  push:
+    branches: [staging]
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+      - name: Deploy API Worker and media container
+        working-directory: apps/workers
+        run: |
+          pnpm exec wrangler deploy --env staging --keep-vars \
+            --var SUPABASE_URL:"${{ vars.STAGING_SUPABASE_URL }}" \
+            --var SUPABASE_ANON_KEY:"${{ vars.STAGING_SUPABASE_ANON_KEY }}" \
+            --var R2_ACCOUNT_ID:"${{ vars.CLOUDFLARE_ACCOUNT_ID }}" \
+            --var R2_BUCKET_NAME:"reelwright-staging" \
+            --var ALLOWED_ORIGINS:"${{ vars.STAGING_WEB_URL }}"
+
+      - name: Set Worker secrets
+        working-directory: apps/workers
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.STAGING_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.STAGING_R2_SECRET_ACCESS_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.STAGING_ELEVENLABS_API_KEY }}
+        run: |
+          test -n "$ELEVENLABS_API_KEY" || { echo "STAGING_ELEVENLABS_API_KEY is not set"; exit 1; }
+          umask 077
+          node -e 'const e=process.env;require("fs").writeFileSync(process.env.RUNNER_TEMP+"/s.json",JSON.stringify({SUPABASE_SERVICE_ROLE_KEY:e.SUPABASE_SERVICE_ROLE_KEY,R2_ACCESS_KEY_ID:e.R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY:e.R2_SECRET_ACCESS_KEY,ELEVENLABS_API_KEY:e.ELEVENLABS_API_KEY}))'
+          pnpm exec wrangler secret bulk "$RUNNER_TEMP/s.json" --env staging
+          rm -f "$RUNNER_TEMP/s.json"
+
+      - name: Build and deploy web
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.STAGING_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_API_URL: ${{ vars.STAGING_API_URL }}
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          pnpm cf:build
+          pnpm exec wrangler deploy --env staging
+
+      - name: End-to-end check (clip plays, second user is locked out)
+        env:
+          STAGING_API_URL: ${{ vars.STAGING_API_URL }}
+          SUPABASE_URL: ${{ vars.STAGING_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.STAGING_SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+        run: pnpm --filter @reelwright/workers e2e:staging

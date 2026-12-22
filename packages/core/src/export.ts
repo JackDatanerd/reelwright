@@ -1,0 +1,346 @@
+import { deriveCaptions } from "./captions";
+import { RATIO_SIZE, framingKeys, ratioOfSize, type Ratio } from "./ratio";
+import { REFRAME_LIMITS, copyKey, joinKeys, keysInRange, keysProblem, type ReframeKey } from "./reframe";
+import type { CaptionOptions } from "./chunker";
+import { audioSettings } from "./cleanup";
+import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
+import { createTimeMap } from "./timemap";
+import { validateProject } from "./validate";
+import type { AudioSettings, Project } from "./types";
+
+// Session 8: everything about an export that does not need FFmpeg or a canvas.
+//
+// The export plan is the project turned into plain numbers: which source spans to play, in order, and which
+// captions to draw at which timeline times. It comes from the SAME time map and the SAME derived captions the
+// preview uses, so preview and export cannot disagree about timing. The plan is data, not code: it is written to
+// storage by the Worker and read by the container, which never sees the project document itself.
+
+export const EXPORT_WIDTH = 1080;
+export const EXPORT_HEIGHT = 1920;
+export const EXPORT_FPS = 30;
+
+export const EXPORT_LIMITS = {
+  /** Longest output we will render. A 10-minute clip may be reused, so this is above the per-clip limit. */
+  maxDurationMs: 15 * 60 * 1000,
+  /** Each cut makes a segment. The exporter renders them in batches (Session 10). */
+  maxSegments: 1500,
+  maxCaptions: 20_000,
+  maxWordsPerCaption: 100,
+  maxPlanBytes: 4_000_000,
+} as const;
+
+export interface PlanSegment {
+  assetId: string;
+  /** Source span in ms. */
+  srcStart: number;
+  srcEnd: number;
+  /** Extra source audio before `srcStart` for the crossfade into this piece (ms, 0 when it plays straight on). Never played as picture. */
+  lead: number;
+  /** Extra source audio after `srcEnd` for the crossfade out of this piece (ms). */
+  tail: number;
+  /**
+   * Session 14. The crop path for this piece, in SOURCE ms, from `srcStart` to `srcEnd` (two keys at one time are a jump).
+   * Absent = Fit (the letterbox). Pieces of one video that play straight on are joined only when both have a path, or neither.
+   */
+  crop?: ReframeKey[];
+}
+export interface PlanCaptionWord { text: string; start: number; end: number }
+export interface PlanCaption { start: number; end: number; words: PlanCaptionWord[] }
+
+export interface ExportPlan {
+  planVersion: 1;
+  /** One of the three output shapes (ratio.ts). */
+  width: number;
+  height: number;
+  fps: typeof EXPORT_FPS;
+  /** Timeline length in ms: the sum of the segments. */
+  durationMs: number;
+  segments: PlanSegment[];
+  /** Timeline ms, in order, never overlapping. Words are as transcribed; the template's case and punctuation are applied when drawing. */
+  captions: PlanCaption[];
+  /** The saved caption style, as stored in the project (the template is resolved from it where it is drawn). */
+  captionStyle: Record<string, unknown>;
+  /** Sound processing. Absent in plans written before Session 10: none. */
+  audio?: AudioSettings;
+  /**
+   * Session 13. Absent = no music. `blocks` are the stretches of speech on the timeline (already joined across short
+   * pauses), worked out here from the project so the container needs no project to duck the music.
+   */
+  music?: PlanMusic;
+}
+export interface PlanMusic {
+  assetId: string;
+  gainDb: number;
+  duck: { on: boolean; amountDb: number };
+  blocks: Span[];
+}
+
+export type ExportPlanError = "empty" | "too_long" | "too_many_segments" | "too_many_captions" | "invalid_project";
+export type BuildPlanResult = { ok: true; plan: ExportPlan } | { ok: false; error: ExportPlanError };
+
+/**
+ * The plan for a project. `captionOptions` must be the template's limits (what the preview passes to
+ * `deriveCaptions`), otherwise the exported captions would break in different places than the preview.
+ */
+export function buildExportPlan(project: Project, captionOptions?: CaptionOptions, ratio: Ratio = "9:16"): BuildPlanResult {
+  if (validateProject(project).length > 0) return { ok: false, error: "invalid_project" };
+  const tm = createTimeMap(project);
+  if (tm.segments.length === 0 || tm.duration <= 0) return { ok: false, error: "empty" };
+  if (tm.duration > EXPORT_LIMITS.maxDurationMs) return { ok: false, error: "too_long" };
+
+  // Neighbouring pieces of the same asset that touch (a removed word of zero length) play straight through: one input, not two.
+  const segments: PlanSegment[] = [];
+  for (const s of tm.segments) {
+    if (s.srcEnd <= s.srcStart) continue;
+    const clip = project.sequence.find((c) => c.id === s.clipId);
+    const keys = clip ? framingKeys(clip, ratio) : undefined;
+    const crop = keys ? keysInRange(keys, s.srcStart, s.srcEnd) : undefined;
+    const last = segments[segments.length - 1];
+    if (last && last.assetId === s.assetId && last.srcEnd === s.srcStart && (last.crop === undefined) === (crop === undefined)) {
+      last.srcEnd = s.srcEnd;
+      last.tail = s.tail;
+      if (last.crop && crop) last.crop = joinKeys(last.crop, crop);
+    } else segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead: s.lead, tail: s.tail, ...(crop ? { crop } : {}) });
+  }
+  if (segments.reduce((n, s) => n + (s.crop?.length ?? 0), 0) > REFRAME_LIMITS.maxPlanKeys) return { ok: false, error: "too_many_segments" };
+  if (segments.length === 0) return { ok: false, error: "empty" };
+  if (segments.length > EXPORT_LIMITS.maxSegments) return { ok: false, error: "too_many_segments" };
+
+  const derived = deriveCaptions(project, captionOptions);
+  if (derived.length > EXPORT_LIMITS.maxCaptions) return { ok: false, error: "too_many_captions" };
+  const captions: PlanCaption[] = derived.map((c) => ({
+    start: c.start,
+    end: c.end,
+    words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end })),
+  }));
+
+  return {
+    ok: true,
+    plan: {
+      planVersion: 1,
+      width: RATIO_SIZE[ratio].width,
+      height: RATIO_SIZE[ratio].height,
+      fps: EXPORT_FPS,
+      durationMs: tm.duration,
+      segments,
+      captions,
+      captionStyle: JSON.parse(JSON.stringify(project.captionStyle)) as Record<string, unknown>,
+      audio: { ...audioSettings(project) },
+      ...(project.music
+        ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project) } }
+        : {}),
+    },
+  };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isMs = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= EXPORT_LIMITS.maxDurationMs * 100;
+
+const isFade = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 50;
+
+export type ParsePlanResult = { ok: true; plan: ExportPlan } | { ok: false; reason: string };
+
+/**
+ * Check and rebuild a plan read back from storage. The container treats the plan as untrusted input too:
+ * it decides how many frames to draw and which spans to cut, so bad numbers must not reach FFmpeg.
+ */
+export function parseExportPlan(input: unknown): ParsePlanResult {
+  const bad = (reason: string): ParsePlanResult => ({ ok: false, reason });
+  if (!isRecord(input)) return bad("plan is not an object");
+  if (input.planVersion !== 1) return bad("unsupported plan version");
+  const ratio = ratioOfSize(input.width, input.height);
+  if (ratio === null || input.fps !== EXPORT_FPS) return bad("unsupported frame size or rate");
+  if (!Array.isArray(input.segments) || input.segments.length === 0 || input.segments.length > EXPORT_LIMITS.maxSegments) return bad("segments are invalid");
+  if (!Array.isArray(input.captions) || input.captions.length > EXPORT_LIMITS.maxCaptions) return bad("captions are invalid");
+  if (!isRecord(input.captionStyle)) return bad("captionStyle is invalid");
+
+  const segments: PlanSegment[] = [];
+  let total = 0;
+  let cropKeys = 0;
+  const bad_ = bad;
+  for (let i = 0; i < input.segments.length; i++) {
+    const s: unknown = input.segments[i];
+    if (!isRecord(s) || typeof s.assetId !== "string" || s.assetId.length < 1 || s.assetId.length > 100) return bad(`segments[${i}] is invalid`);
+    if (!isMs(s.srcStart) || !isMs(s.srcEnd) || s.srcEnd <= s.srcStart) return bad(`segments[${i}] has an invalid span`);
+    // Plans written before Session 9 have no crossfade fields: they mean 0.
+    const lead = s.lead === undefined ? 0 : s.lead;
+    const tail = s.tail === undefined ? 0 : s.tail;
+    if (!isFade(lead) || !isFade(tail)) return bad(`segments[${i}] has an invalid crossfade`);
+    if (lead > s.srcStart) return bad(`segments[${i}] crossfades from before the start of the file`);
+    let crop: ReframeKey[] | undefined;
+    if (s.crop !== undefined) {
+      const bad = keysProblem(s.crop, true, REFRAME_LIMITS.maxPlanKeys);
+      if (bad !== null) return bad_(`segments[${i}].crop has ${bad}`);
+      crop = (s.crop as ReframeKey[]).map(copyKey);
+      if (crop[0]!.t < s.srcStart || crop[crop.length - 1]!.t > s.srcEnd) return bad_(`segments[${i}].crop reaches outside its span`);
+      cropKeys += crop.length;
+      if (cropKeys > REFRAME_LIMITS.maxPlanKeys) return bad_("too many crop keys");
+    }
+    segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead, tail, ...(crop ? { crop } : {}) });
+    total += s.srcEnd - s.srcStart;
+  }
+  if (total > EXPORT_LIMITS.maxDurationMs) return bad("timeline is too long");
+  if (input.durationMs !== total) return bad("durationMs does not match the segments");
+
+  const captions: PlanCaption[] = [];
+  let prevEnd = 0;
+  for (let i = 0; i < input.captions.length; i++) {
+    const c: unknown = input.captions[i];
+    if (!isRecord(c) || !isMs(c.start) || !isMs(c.end) || c.end < c.start || !Array.isArray(c.words)) return bad(`captions[${i}] is invalid`);
+    if (c.start < prevEnd) return bad(`captions[${i}] overlaps the one before`);
+    if (c.end > total) return bad(`captions[${i}] ends after the video`);
+    if (c.words.length === 0 || c.words.length > EXPORT_LIMITS.maxWordsPerCaption) return bad(`captions[${i}] has a bad word count`);
+    const words: PlanCaptionWord[] = [];
+    for (let k = 0; k < c.words.length; k++) {
+      const w: unknown = c.words[k];
+      if (!isRecord(w) || typeof w.text !== "string" || [...w.text].length > 100 || !isMs(w.start) || !isMs(w.end) || w.end < w.start) return bad(`captions[${i}].words[${k}] is invalid`);
+      words.push({ text: w.text, start: w.start, end: w.end });
+    }
+    captions.push({ start: c.start, end: c.end, words });
+    prevEnd = c.end;
+  }
+  const plan: ExportPlan = {
+    planVersion: 1, ...RATIO_SIZE[ratio], fps: EXPORT_FPS, durationMs: total, segments, captions,
+    captionStyle: JSON.parse(JSON.stringify(input.captionStyle)) as Record<string, unknown>,
+  };
+  const a = input.audio;
+  if (a !== undefined) {
+    if (!isRecord(a) || typeof a.loudness !== "boolean" || typeof a.denoise !== "boolean") return bad("audio is invalid");
+    plan.audio = { loudness: a.loudness, denoise: a.denoise };
+  }
+  if (input.music !== undefined) {
+    const m = parsePlanMusic(input.music, total);
+    if (typeof m === "string") return bad(m);
+    if (segments.some((s) => s.assetId === m.assetId)) return bad("music is also used as a clip");
+    plan.music = m;
+  }
+  return { ok: true, plan };
+}
+
+function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {
+  if (!isRecord(raw)) return "music is invalid";
+  const { assetId, gainDb, duck, blocks } = raw;
+  if (typeof assetId !== "string" || assetId.length < 1 || assetId.length > 100) return "music.assetId is invalid";
+  const inRange = (v: unknown, [lo, hi]: readonly [number, number]): v is number => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+  if (!inRange(gainDb, MUSIC_BOUNDS.gainDb)) return "music.gainDb is invalid";
+  if (!isRecord(duck) || typeof duck.on !== "boolean" || !inRange(duck.amountDb, MUSIC_BOUNDS.duckAmountDb)) return "music.duck is invalid";
+  if (!Array.isArray(blocks) || blocks.length > MAX_DUCK_BLOCKS) return "music.blocks is invalid";
+  const out: Span[] = [];
+  let prevEnd = -DUCK_TIMING.mergeGapMs;
+  for (let i = 0; i < blocks.length; i++) {
+    const b: unknown = blocks[i];
+    if (!isRecord(b) || !isMs(b.start) || !isMs(b.end) || b.end <= b.start || b.end > total) return `music.blocks[${i}] is invalid`;
+    // Blocks come joined across pauses shorter than mergeGapMs; closer ones would let two ramps overlap.
+    if (b.start - prevEnd < DUCK_TIMING.mergeGapMs) return `music.blocks[${i}] is too close to the one before`;
+    out.push({ start: b.start, end: b.end });
+    prevEnd = b.end;
+  }
+  return { assetId, gainDb, duck: { on: duck.on, amountDb: duck.amountDb }, blocks: out };
+}
+
+/** The asset ids a plan reads, in first-use order. The music file comes last. */
+export function planAssetIds(plan: ExportPlan): string[] {
+  return [...new Set([...plan.segments.map((s) => s.assetId), ...(plan.music ? [plan.music.assetId] : [])])];
+}
+
+// ---- Frame schedule: shared by the exporter and its tests ----
+
+/** Number of frames the output has: the last frame starts before the end. */
+export const frameCount = (durationMs: number, fps: number = EXPORT_FPS): number => Math.ceil((durationMs * fps) / 1000);
+/** Timeline time (ms, may be fractional) at which frame `k` is shown. */
+export const frameTimeMs = (k: number, fps: number = EXPORT_FPS): number => (k * 1000) / fps;
+
+/**
+ * A video has whole frames, a segment does not: a 1010 ms span is 30.3 frames. Each segment is rendered as the
+ * nearest whole number of frames (at least one), and everything after it moves by that rounding. Without
+ * this the error would add up with every cut (up to half a frame each) and the captions, drawn at plan times,
+ * would drift away from the picture. Instead the caption layer is drawn at the plan time that each output
+ * frame really shows, so after any number of cuts a caption is still within one frame of where the plan puts it.
+ */
+export interface FrameSchedule {
+  /** Frames in the whole output. */
+  frames: number;
+  /** Frames of each plan segment, in order. */
+  segmentFrames: number[];
+  /** First output frame of each plan segment. */
+  segmentFirstFrame: number[];
+  /** The plan (timeline) time, in ms, that output frame `k` shows. */
+  planTimeMs(k: number): number;
+}
+
+export function frameSchedule(plan: { fps: number; segments: ReadonlyArray<Pick<PlanSegment, "srcStart" | "srcEnd">> }): FrameSchedule {
+  const fps = plan.fps;
+  const segmentFrames = plan.segments.map((s) => Math.max(1, Math.round(((s.srcEnd - s.srcStart) * fps) / 1000)));
+  const segmentFirstFrame: number[] = [];
+  const planStart: number[] = [];
+  let f = 0;
+  let t = 0;
+  plan.segments.forEach((s, i) => {
+    segmentFirstFrame.push(f);
+    planStart.push(t);
+    f += segmentFrames[i]!;
+    t += s.srcEnd - s.srcStart;
+  });
+  return {
+    frames: f,
+    segmentFrames,
+    segmentFirstFrame,
+    planTimeMs(k) {
+      let lo = 0;
+      let hi = segmentFirstFrame.length - 1;
+      let j = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (segmentFirstFrame[mid]! <= k) { j = mid; lo = mid + 1; } else hi = mid - 1;
+      }
+      return planStart[j]! + ((k - segmentFirstFrame[j]!) * 1000) / fps;
+    },
+  };
+}
+
+// ---- SRT and VTT ----
+
+/** Turns the words of one caption into the words to show (the template's case and punctuation). "" means not shown. */
+export type TextOf = (words: readonly string[]) => string[];
+
+const clean = (s: string): string => s.replace(/\s+/gu, " ").trim();
+
+function cues(captions: readonly PlanCaption[], textOf: TextOf): Array<{ start: number; end: number; text: string }> {
+  const out: Array<{ start: number; end: number; text: string }> = [];
+  for (const c of captions) {
+    const text = clean(textOf(c.words.map((w) => w.text)).filter((w) => w !== "").join(" "));
+    if (text === "") continue;
+    // A cue needs some length to be shown at all; a zero-length caption (zero-length words) gets one millisecond.
+    out.push({ start: c.start, end: Math.max(c.end, c.start + 1), text });
+  }
+  // Never let a one-millisecond cue run into the next.
+  for (let i = 0; i + 1 < out.length; i++) if (out[i]!.end > out[i + 1]!.start) out[i]!.end = Math.max(out[i]!.start, out[i + 1]!.start);
+  return out.filter((c) => c.end > c.start);
+}
+
+function stamp(ms: number, sep: "," | "."): string {
+  const t = Math.max(0, Math.round(ms));
+  const h = Math.floor(t / 3_600_000);
+  const m = Math.floor((t % 3_600_000) / 60_000);
+  const s = Math.floor((t % 60_000) / 1000);
+  const f = t % 1000;
+  const p = (n: number, w: number) => String(n).padStart(w, "0");
+  return `${p(h, 2)}:${p(m, 2)}:${p(s, 2)}${sep}${p(f, 3)}`;
+}
+
+/** SubRip. Times are the captions' timeline times, exactly as the burned-in captions use them. */
+export function toSrt(captions: readonly PlanCaption[], textOf: TextOf): string {
+  const body = cues(captions, textOf)
+    .map((c, i) => `${i + 1}\n${stamp(c.start, ",")} --> ${stamp(c.end, ",")}\n${c.text.replace(/-->/g, "->")}\n`)
+    .join("\n");
+  return body;
+}
+
+/** WebVTT. Text is escaped (& < >) because VTT cue text can carry markup. */
+export function toVtt(captions: readonly PlanCaption[], textOf: TextOf): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const body = cues(captions, textOf)
+    .map((c) => `${stamp(c.start, ".")} --> ${stamp(c.end, ".")}\n${esc(c.text)}\n`)
+    .join("\n");
+  return `WEBVTT\n\n${body}`;
+}

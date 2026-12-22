@@ -1,0 +1,148 @@
+import { removeTokens } from "./clips";
+import { CoreError } from "./errors";
+import { normWord } from "./lexicon";
+import { quietStretches } from "./quiet";
+import { createTimeMap, type TimeMap } from "./timemap";
+import type { AudioEvent } from "./transcriber";
+import type { AudioSettings, Clip, Project, Token } from "./types";
+
+// Session 10 (SPEC 6): suggestions are DERIVED and nothing changes until the person applies them. Applying adds
+// ids to clip.removed (fillers) or clip.tightened (pauses), so every removal can be taken back.
+
+/** um, uh, er, erm and their drawn-out spellings. Words that are only sometimes fillers ("like") are never proposed. */
+const ENGLISH_FILLER = /^(u+m+|u+h+m*|e+r+m+|e+r)$/;
+/** SPEC 6: to be filled from real recordings only. */
+export const SWAHILI_FILLERS: ReadonlySet<string> = new Set<string>();
+
+export function isFiller(text: string): boolean {
+  if (/^[^\p{L}]*\p{Lu}{2}/u.test(text)) return false; // "ER" is an emergency room
+  const w = normWord(text);
+  return ENGLISH_FILLER.test(w) || SWAHILI_FILLERS.has(w);
+}
+
+/** A pause suggestion must save at least this much to be worth showing. */
+const MIN_SAVING_MS = 50;
+
+export interface CleanupSuggestion {
+  id: string;
+  kind: "filler" | "pause";
+  clipId: string;
+  tokenIds: string[];
+  /** The filler word; empty for a pause. */
+  text: string;
+  /** Source time where it starts. */
+  srcMs: number;
+  /** How long it plays now, and how long it would play afterwards. */
+  fromMs: number;
+  toMs: number;
+}
+
+const rangeOfClip = (p: Project, clip: Clip): Token[] => {
+  const a = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
+  const b = p.tokens.findIndex((t) => t.id === clip.lastTokenId);
+  return p.tokens.slice(a, b + 1);
+};
+
+/** How much of a source span of one clip is played. */
+export function playedMs(tm: TimeMap, clipId: string, from: number, to: number): number {
+  return tm.segments.reduce((n, s) => (s.clipId === clipId ? n + Math.max(0, Math.min(to, s.srcEnd) - Math.max(from, s.srcStart)) : n), 0);
+}
+
+function fillers(p: Project, tm: TimeMap): CleanupSuggestion[] {
+  return p.sequence.flatMap((clip) => {
+    const cut = new Set(clip.removed);
+    return rangeOfClip(p, clip)
+      .filter((t) => t.kind === "word" && !cut.has(t.id) && isFiller(t.text ?? ""))
+      .map((t) => ({ id: `f:${clip.id}:${t.id}`, kind: "filler" as const, clipId: clip.id, tokenIds: [t.id], text: t.text ?? "", srcMs: t.start, fromMs: playedMs(tm, clip.id, t.start, t.end), toMs: 0 }));
+  });
+}
+
+function pauses(p: Project): CleanupSuggestion[] {
+  const found = p.sequence.flatMap((clip) => {
+    const tight = new Set(clip.tightened);
+    return quietStretches(rangeOfClip(p, clip), new Set(clip.removed), clip.spanStart, clip.spanEnd)
+      .filter((q) => q.gapIds.length > 0 && !q.gapIds.some((id) => tight.has(id)))
+      .map((q) => ({ clipId: clip.id, q }));
+  });
+  if (found.length === 0) return [];
+  const all = found.reduce((acc, f) => tightenPauses(acc, f.clipId, f.q.gapIds), p);
+  const before = createTimeMap(p);
+  const after = createTimeMap(all);
+  return found.flatMap(({ clipId, q }) => {
+    const fromMs = playedMs(before, clipId, q.from, q.to);
+    const toMs = playedMs(after, clipId, q.from, q.to);
+    if (fromMs - toMs < MIN_SAVING_MS) return [];
+    return [{ id: `p:${clipId}:${q.gapIds[0]}`, kind: "pause" as const, clipId, tokenIds: q.gapIds, text: "", srcMs: q.from, fromMs, toMs }];
+  });
+}
+
+/**
+ * Fillers and long pauses, in script order. Pauses are worked out as if the fillers NOT in `keep` were already cut,
+ * so the silence around a removed "um" counts as one pause.
+ */
+export function suggestCleanup(p: Project, keep: ReadonlySet<string> = new Set()): CleanupSuggestion[] {
+  const f = fillers(p, createTimeMap(p));
+  const base = applyCleanup(p, f.filter((s) => !keep.has(s.id)));
+  const clipAt = new Map(p.sequence.map((c, i) => [c.id, i]));
+  return [...f, ...pauses(base)].sort((a, b) => clipAt.get(a.clipId)! - clipAt.get(b.clipId)! || a.srcMs - b.srcMs);
+}
+
+export function applyCleanup(p: Project, chosen: readonly CleanupSuggestion[]): Project {
+  return chosen.reduce((acc, s) => (s.kind === "filler" ? removeTokens(acc, s.clipId, s.tokenIds) : tightenPauses(acc, s.clipId, s.tokenIds)), p);
+}
+
+function withClip(p: Project, clipId: string, change: (c: Clip) => Set<string>): Project {
+  const at = p.sequence.findIndex((c) => c.id === clipId);
+  const clip = p.sequence[at];
+  if (!clip) throw new CoreError("unknown_clip", `no clip ${clipId}`);
+  const ids = change(clip);
+  const tightened = rangeOfClip(p, clip).filter((t) => ids.has(t.id)).map((t) => t.id); // token order, so undoing by hand gives the same array
+  const { tightened: _old, ...rest } = clip;
+  const sequence = p.sequence.slice();
+  sequence[at] = tightened.length ? { ...rest, tightened } : rest;
+  return { ...p, sequence, version: p.version + 1 };
+}
+
+export function tightenPauses(p: Project, clipId: string, gapIds: readonly string[]): Project {
+  return withClip(p, clipId, (c) => {
+    const gaps = new Set(rangeOfClip(p, c).filter((t) => t.kind === "gap").map((t) => t.id));
+    if (!gapIds.every((id) => gaps.has(id))) throw new CoreError("bad_range", "only pauses of this clip can be shortened");
+    return new Set([...(c.tightened ?? []), ...gapIds]);
+  });
+}
+
+/** Give the silence around one pause its full length again. Returns `p` itself when it was not shortened. */
+export function restorePause(p: Project, clipId: string, gapId: string): Project {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip?.tightened) return p;
+  const q = quietStretches(rangeOfClip(p, clip), new Set(clip.removed), clip.spanStart, clip.spanEnd).find((s) => s.gapIds.includes(gapId));
+  const drop = new Set(q?.gapIds ?? [gapId]);
+  if (!clip.tightened.some((id) => drop.has(id))) return p;
+  return withClip(p, clipId, (c) => new Set((c.tightened ?? []).filter((id) => !drop.has(id))));
+}
+
+/** Hold a pause (silence removal skips it), or let go of it. */
+export function setHold(p: Project, gapId: string, hold: boolean): Project {
+  const at = p.tokens.findIndex((t) => t.id === gapId);
+  const token = p.tokens[at];
+  if (!token || token.kind !== "gap") throw new CoreError("unknown_token", `no pause ${gapId}`);
+  if ((token.hold === true) === hold) return p;
+  const { hold: _old, ...rest } = token;
+  const tokens = p.tokens.slice();
+  tokens[at] = hold ? { ...rest, hold: true } : rest;
+  return { ...p, tokens, version: p.version + 1 };
+}
+
+/** A laugh or a demonstrated sound is not a word, so it looks like a pause. Hold the pauses that contain one. */
+export function holdSoundPauses(tokens: readonly Token[], events: readonly AudioEvent[]): Token[] {
+  return tokens.map((t) => (t.kind === "gap" && events.some((e) => Math.min(t.end, e.endMs) - Math.max(t.start, e.startMs) >= 100) ? { ...t, hold: true } : t));
+}
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = { loudness: true, denoise: false };
+export const audioSettings = (p: Project): AudioSettings => p.audio ?? DEFAULT_AUDIO_SETTINGS;
+
+export function setAudioSettings(p: Project, next: AudioSettings): Project {
+  const now = audioSettings(p);
+  if (now.loudness === next.loudness && now.denoise === next.denoise) return p;
+  return { ...p, audio: { loudness: next.loudness, denoise: next.denoise }, version: p.version + 1 };
+}

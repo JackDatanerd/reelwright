@@ -1,0 +1,32 @@
+{
+  "language_code": "en",
+  "language_probability": 0.98,
+  "text": "Um, so today I want to talk about, uh, bread. Habari yako!",
+  "words": [
+    { "text": "Um,", "start": 0.12, "end": 0.38, "type": "word", "logprob": -0.05, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 0.38, "end": 0.42, "type": "spacing", "logprob": 0 },
+    { "text": "so", "start": 0.42, "end": 0.61, "type": "word", "logprob": -0.02, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 0.61, "end": 0.63, "type": "spacing", "logprob": 0 },
+    { "text": "today", "start": 0.63, "end": 1.0, "type": "word", "logprob": -0.01, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 1.0, "end": 1.02, "type": "spacing", "logprob": 0 },
+    { "text": "I", "start": 1.02, "end": 1.1, "type": "word", "logprob": -0.01, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 1.1, "end": 1.12, "type": "spacing", "logprob": 0 },
+    { "text": "want", "start": 1.12, "end": 1.34, "type": "word", "logprob": -0.03, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 1.34, "end": 1.36, "type": "spacing", "logprob": 0 },
+    { "text": "to", "start": 1.36, "end": 1.45, "type": "word", "logprob": -0.01, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 1.45, "end": 1.47, "type": "spacing", "logprob": 0 },
+    { "text": "talk", "start": 1.47, "end": 1.71, "type": "word", "logprob": -0.02, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 1.71, "end": 1.73, "type": "spacing", "logprob": 0 },
+    { "text": "about,", "start": 1.73, "end": 2.1, "type": "word", "logprob": -0.04, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 2.1, "end": 2.62, "type": "spacing", "logprob": 0 },
+    { "text": "uh,", "start": 2.62, "end": 2.85, "type": "word", "logprob": -0.4, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 2.85, "end": 2.9, "type": "spacing", "logprob": 0 },
+    { "text": "bread.", "start": 2.9, "end": 3.42, "type": "word", "logprob": -0.03, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 3.42, "end": 3.8, "type": "spacing", "logprob": 0 },
+    { "text": "(laughs)", "start": 3.8, "end": 4.3, "type": "audio_event", "logprob": -0.2 },
+    { "text": " ", "start": 4.3, "end": 4.52, "type": "spacing", "logprob": 0 },
+    { "text": "Habari", "start": 4.52, "end": 4.9, "type": "word", "logprob": -0.9, "speaker_id": "speaker_0" },
+    { "text": " ", "start": 4.9, "end": 4.92, "type": "spacing", "logprob": 0 },
+    { "text": "yako!", "start": 4.92, "end": 5.3, "type": "word", "logprob": -0.7, "speaker_id": "speaker_0" }
+  ]
+}

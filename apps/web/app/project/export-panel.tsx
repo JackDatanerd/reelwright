@@ -1,0 +1,118 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api } from "../../lib/api";
+import { RATIO_SIZE, loudnessCheck, parseExportLoudness, type ExportLoudness, type Ratio } from "@reelwright/core";
+import { explainExport, isLive, statusText, type ExportView } from "../../lib/exports";
+
+interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown }
+
+/** What the newest finished export measures, for the Checks panel. loudness null = that export has no report. */
+export interface ExportMeasured { exportId: string; docVersion: number; loudness: ExportLoudness | null }
+
+export interface ExportPanelProps {
+  projectId: string;
+  /** Everything is saved and there is something to export. */
+  ready: boolean;
+  /** Why Export is off, in words, when `ready` is false. */
+  whyNot: string;
+  /** The saved document version the person is looking at. */
+  savedVersion: () => number | null;
+  pollMs?: number;
+  /** Called when the newest finished export's links (and so its measured sound) are known. */
+  onMeasured?: (m: ExportMeasured) => void;
+  /** Session 17: the shape chosen above the preview: what Export makes, and whose files are shown. */
+  ratio?: Ratio;
+}
+
+/** Start an export of the saved project, watch it, and download the video, SRT and VTT. */
+export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16" }: ExportPanelProps) {
+  const [list, setList] = useState<ExportView[] | null>(null);
+  const [problem, setProblem] = useState(""); // a start or retry that was refused
+  const [listProblem, setListProblem] = useState(""); // the list could not be read
+  const [busy, setBusy] = useState(false);
+  const [links, setLinks] = useState<Links | null>(null);
+  const [linkProblem, setLinkProblem] = useState("");
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const r = await api<{ exports: ExportView[] }>(`/api/projects/${projectId}/exports`);
+      if (alive.current) { setList(r.exports); setListProblem(""); }
+    } catch (e) { if (alive.current) setListProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+  }, [projectId]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const latest = list?.find((e) => (e.ratio ?? "9:16") === ratio);
+  // One render per project at a time, whatever its shape, so the newest of all is what decides.
+  const running = list?.find((e) => isLive(e));
+  const live = !!running;
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => void refresh(), pollMs);
+    return () => clearInterval(t);
+  }, [live, refresh, pollMs]);
+
+  const fetchLinks = useCallback(async (id: string) => {
+    try {
+      const r = await api<{ videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown }>(`/api/exports/${id}/downloads`);
+      if (alive.current) { setLinks({ id, ...r }); setLinkProblem(""); }
+    } catch (e) { if (alive.current) setLinkProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+  }, []);
+  const doneId = latest?.status === "done" ? latest.id : null;
+  useEffect(() => { if (doneId && links?.id !== doneId) void fetchLinks(doneId); }, [doneId, links?.id, fetchLinks]);
+  const measured = links && latest && links.id === latest.id ? parseExportLoudness(links.loudness ?? null) : null;
+  const latestVersion = latest?.docVersion;
+  useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null) }); }, [links, doneId, latestVersion, onMeasured]);
+
+  async function start() {
+    setBusy(true); setProblem(""); setLinks(null);
+    try {
+      const v = savedVersion();
+      await api(`/api/projects/${projectId}/exports`, { method: "POST", body: { ...(v === null ? {} : { expectedVersion: v }), ...(ratio === "9:16" ? {} : { ratio }) } });
+    } catch (e) { setProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+    finally { setBusy(false); await refresh(); }
+  }
+  async function retry(id: string) {
+    setBusy(true); setProblem("");
+    try { await api(`/api/exports/${id}/retry`, { method: "POST" }); }
+    catch (e) { setProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+    finally { setBusy(false); await refresh(); }
+  }
+
+  const suffix = ratio === "9:16" ? "" : `-${ratio.replace(":", "x")}`;
+  const stale = latest?.status === "done" && savedVersion() !== null && latest.docVersion < (savedVersion() as number);
+  return (
+    <section aria-label="Export" className="export">
+      <h2>Export</h2>
+      <div className="row">
+        <button disabled={!ready || busy || live} onClick={() => void start()} title={ready ? "" : whyNot}>Export video</button>
+        {!ready && <span className="muted">{whyNot}</span>}
+        <span className="muted">{RATIO_SIZE[ratio].width} × {RATIO_SIZE[ratio].height}, with captions. Also gives you SRT and VTT caption files.</span>
+      </div>
+      {running && running !== latest && <p className="muted" data-testid="export-other">A {running.ratio ?? "9:16"} export is running. You can start this one when it has finished.</p>}
+      {latest && (
+        <p className={latest.status === "failed" ? "error" : "muted"} role="status" data-testid="export-status">{statusText(latest)}</p>
+      )}
+      {latest?.status === "failed" && <div className="row"><button className="secondary" disabled={busy} onClick={() => void retry(latest.id)}>Try again</button></div>}
+      {latest?.status === "done" && (
+        <div className="row" data-testid="export-links">
+          {links && links.id === latest.id ? (
+            <>
+              <a href={links.videoUrl} download={`reelwright-export${suffix}.mp4`}>Download video (MP4)</a>
+              <a href={links.srtUrl} download={`reelwright-captions${suffix}.srt`}>Captions (SRT)</a>
+              <a href={links.vttUrl} download={`reelwright-captions${suffix}.vtt`}>Captions (VTT)</a>
+              <button className="secondary" onClick={() => void fetchLinks(latest.id)}>Refresh links</button>
+            </>
+          ) : <span className="muted">Getting your download links…</span>}
+          {linkProblem && <span className="error" role="alert">{linkProblem}</span>}
+        </div>
+      )}
+      {latest?.status === "done" && links && links.id === latest.id && (
+        <p className="muted" data-testid="export-loudness">Sound as exported: {loudnessCheck(measured).detail}</p>
+      )}
+      {stale && <p className="muted">This video was made from an earlier version of the project. Export again to include your latest changes.</p>}
+      {(problem || listProblem) && <p className="error" role="alert">{problem || listProblem}</p>}
+    </section>
+  );
+}

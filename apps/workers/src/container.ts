@@ -1,0 +1,71 @@
+import { DurableObject } from "cloudflare:workers";
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, RunRequest, RunResult } from "@reelwright/media";
+import { LIMITS } from "@reelwright/media";
+import type { GateProps } from "./gate";
+import type { Env } from "./env";
+
+/**
+ * One Durable Object per job; it owns one container instance running apps/media-worker.
+ * NOT RUN against real Cloudflare yet. Written from the Containers docs (Durable Object container API):
+ *   ctx.container.start({ enableInternet: false }), interceptOutboundHttp(host, handler), getTcpPort(8080).fetch().
+ * If this is where staging fails, the HTTP contract with the container (POST /run, GET /health) is host-neutral,
+ * so only this file changes to move to Fly.io / Cloud Run.
+ */
+const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB, 16 GB disk: room for a 2 GB original plus outputs
+
+export class MediaContainer extends DurableObject<Env> {
+  async run(req: RunRequest): Promise<RunResult> {
+    const out = await this.call<RunResult>("/run", req, { kind: "media", prefix: req.prefix, originalKey: req.originalKey });
+    return out ?? { ok: false, error: "ffmpeg_failed" };
+  }
+
+  /** Session 8. The same image serves POST /export; only the gate's allow-lists differ. */
+  async runExport(req: ExportRequest): Promise<ExportRunResult> {
+    const out = await this.call<ExportRunResult>("/export", req, { kind: "export", prefix: req.prefix, planKey: req.planKey, inputKeys: req.inputs.map((i) => i.key) });
+    return out ?? { ok: false, error: "ffmpeg_failed" };
+  }
+
+  /** Session 14. Finds faces in the proxy; the gate lets it read that one file and write one faces file. */
+  async runFaces(req: FacesRequest): Promise<FacesRunResult> {
+    const out = await this.call<FacesRunResult>("/faces", req, { kind: "faces", prefix: req.prefix, proxyKey: req.proxyKey });
+    return out ?? { ok: false, error: "ffmpeg_failed" };
+  }
+
+  private async call<T>(path: string, body: unknown, gateProps: GateProps): Promise<T | null> {
+    const c = this.ctx.container;
+    if (!c) return null;
+    try {
+      // Image and instance size are chosen here under the durable_object scheduling policy.
+      // The installed type definitions lag the docs, hence the cast.
+      const images = (c as unknown as { images: { base: unknown } }).images;
+      if (!c.running) c.start({ image: images.base, instance: INSTANCE, enableInternet: false } as unknown as ContainerStartupOptions);
+      // ctx.exports is in the docs but not yet in the installed type definitions, hence the cast.
+      const exportsMap = (this.ctx as unknown as { exports: Record<string, (o: { props: unknown }) => Fetcher> }).exports;
+      const gate = exportsMap["StorageGate"]!({ props: gateProps });
+      await c.interceptOutboundHttp("storage.internal", gate);
+      const port = c.getTcpPort(8080);
+      await waitHealthy(port);
+      const res = await port.fetch(`http://container${path}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } finally {
+      try { await c.destroy(); } catch { /* already gone */ }
+    }
+  }
+}
+
+async function waitHealthy(port: Fetcher): Promise<void> {
+  const deadline = Date.now() + 90_000;
+  let last = "";
+  while (Date.now() < deadline) {
+    try {
+      const r = await port.fetch("http://container/health");
+      if (r.ok) return;
+      last = `status ${r.status}`;
+    } catch (e) { last = e instanceof Error ? e.message : "error"; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`container_not_healthy: ${last}`);
+}
+
+export const CONTAINER_JOB_TIMEOUT_SEC = LIMITS.ffmpegTimeoutSec;

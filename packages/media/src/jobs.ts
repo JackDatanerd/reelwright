@@ -1,0 +1,154 @@
+export type JobKind = "process_media" | "transcribe" | "faces";
+export type JobStatus = "queued" | "running" | "done" | "failed";
+
+/** Queue message for a media or transcription job. Carries ids only; the consumer re-reads everything from the database. */
+export interface JobMessage {
+  jobId: string;
+}
+/** Queue message for an export (Session 8). */
+export interface ExportMessage {
+  exportId: string;
+}
+export type QueueMessage = JobMessage | ExportMessage;
+export const isExportMessage = (m: QueueMessage): m is ExportMessage => "exportId" in m;
+
+/** What the Worker sends to the container for one job. No credentials, no URLs. */
+export interface RunRequest {
+  jobId: string;
+  prefix: string; // u/<user>/<project>/<asset>/
+  originalKey: string;
+  /** Session 13. Absent = a video clip. A music file gets no proxy, only a playable audio copy and a waveform. */
+  kind?: "video" | "audio";
+}
+
+export interface MediaInfo {
+  durationMs: number;
+  width: number; // after rotation is applied
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  rotation: number;
+  videoCodec: string;
+  audioCodec: string | null;
+}
+
+export type RunResult =
+  | { ok: true; info: MediaInfo; outputs: { proxyKey: string | null; audioKey: string | null; waveformKey: string | null } }
+  | { ok: false; error: JobError };
+
+export type JobError =
+  | "probe_failed"
+  | "not_video"
+  | "not_audio" // a music file that is not an audio file we accept (or has a picture track)
+  | "no_audio_stream"
+  | "no_video_stream"
+  | "too_long"
+  | "too_big_dimensions"
+  | "ffmpeg_failed"
+  | "timeout"
+  | "output_failed";
+
+/** Languages the transcription picker offers. The provider takes more; we add them when they are tested on real clips. */
+export const TRANSCRIBE_LANGUAGES = ["en", "sw"] as const;
+export type TranscribeLanguage = (typeof TRANSCRIBE_LANGUAGES)[number];
+
+/** Stored on the job row; the queue message carries only the job id. */
+export interface TranscribeParams {
+  /** null: let the provider detect the language. */
+  mainLanguage: TranscribeLanguage | null;
+  /** Other languages the speaker may use. Only used to flag an unexpected detection. */
+  secondaryLanguages: TranscribeLanguage[];
+}
+
+export type TranscribeParamsCheck = { ok: true; params: TranscribeParams } | { ok: false };
+
+const isLang = (v: unknown): v is TranscribeLanguage => typeof v === "string" && (TRANSCRIBE_LANGUAGES as readonly string[]).includes(v);
+
+/** Validate the request body of POST /api/assets/:id/transcribe. An empty body means "detect, no secondary". */
+export function checkTranscribeParams(body: unknown): TranscribeParamsCheck {
+  if (body === undefined || body === null) return { ok: true, params: { mainLanguage: null, secondaryLanguages: [] } };
+  if (typeof body !== "object" || Array.isArray(body)) return { ok: false };
+  const b = body as { mainLanguage?: unknown; secondaryLanguages?: unknown };
+  const main = b.mainLanguage ?? null;
+  if (main !== null && !isLang(main)) return { ok: false };
+  const sec = b.secondaryLanguages ?? [];
+  if (!Array.isArray(sec) || sec.length > 8 || !sec.every(isLang)) return { ok: false };
+  const secondaryLanguages = [...new Set(sec)].filter((l) => l !== main);
+  return { ok: true, params: { mainLanguage: main, secondaryLanguages } };
+}
+
+/** Why a transcription job failed. Stored in jobs.error; the web app turns each into a sentence. */
+export type TranscribeError =
+  | "not_ready" // the asset is not processed yet
+  | "no_audio" // the clip has no audio track
+  | "audio_missing" // the processed audio file is not in storage
+  | "audio_too_big"
+  | "no_speech" // the provider found no words
+  | "transcribe_auth" // our key was refused: the owner must fix it
+  | "transcribe_rejected" // the provider refused this audio
+  | "transcribe_bad_response"
+  | "transcribe_unavailable" // provider down, rate limited or unreachable, after all retries
+  | "storage_failed";
+
+// ---- Session 8: export ----
+
+/** What the Worker sends to the container for one export. No credentials, no URLs, no project data: the plan is read from storage. */
+export interface ExportRequest {
+  exportId: string;
+  prefix: string; // u/<user>/<project>/exports/<export>/
+  planKey: string;
+  /** One entry per asset the plan reads. The gate lets the container read exactly these keys. */
+  inputs: Array<{ assetId: string; key: string }>;
+}
+
+export interface ExportInfo { durationMs: number; frames: number; bytes: number }
+
+export type ExportRunResult =
+  | { ok: true; info: ExportInfo; outputs: { videoKey: string } }
+  | { ok: false; error: ExportError };
+
+/** Why an export failed. Stored in exports.error; the web app turns each into a sentence. */
+export type ExportError =
+  | "plan_missing"
+  | "plan_invalid" // the plan in storage is damaged
+  | "input_failed" // an original could not be fetched or read
+  | "font_failed"
+  | "ffmpeg_failed"
+  | "timeout"
+  | "output_failed"
+  | "empty" // nothing on the timeline
+  | "too_long"
+  | "too_many_segments"
+  | "too_many_captions"
+  | "invalid_project"
+  | "asset_not_ready" // a clip used by the project is gone or not processed
+  | "storage_failed";
+
+// ---- Session 14: faces (for Auto-reframe) ----
+
+/** What the Worker sends to the container for one face-finding job. No credentials, no URLs. */
+export interface FacesRequest {
+  jobId: string;
+  prefix: string; // u/<user>/<project>/<asset>/
+  /** The 720p proxy the browser plays. The container reads exactly this key and writes exactly `keys.faces(prefix)`. */
+  proxyKey: string;
+  /** Time between analysed frames (ms), from core's `faceSampleMs`. */
+  sampleMs: number;
+  durationMs: number;
+}
+export interface FacesInfo { frames: number; framesWithFace: number; width: number; height: number; detector: string }
+export type FacesRunResult =
+  | { ok: true; info: FacesInfo; outputs: { facesKey: string } }
+  | { ok: false; error: FacesError };
+
+/** Why a face-finding job failed. Stored in jobs.error; the web app turns each into a sentence. */
+export type FacesError =
+  | "not_ready" // the clip is not processed yet
+  | "not_video"
+  | "proxy_missing"
+  | "bad_request"
+  | "ffmpeg_failed"
+  | "detector_failed"
+  | "timeout"
+  | "output_failed"
+  | "storage_failed";

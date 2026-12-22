@@ -1,0 +1,28 @@
+{
+  "name": "@reelwright/workers",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy:staging": "wrangler deploy --env staging",
+    "e2e:staging": "tsx scripts/e2e-staging.ts"
+  },
+  "dependencies": {
+    "@reelwright/core": "workspace:*",
+    "@reelwright/media": "workspace:*",
+    "aws4fetch": "^1.0.20",
+    "hono": "^4.6.0",
+    "@reelwright/templates": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.8",
+    "wrangler": "^4.0.0",
+    "tsx": "^4.19.0"
+  }
+}

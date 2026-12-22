@@ -1,0 +1,18 @@
+import type { Metadata } from "next";
+import "./tokens.css";
+import "./globals.css";
+import { THEME_INIT_SCRIPT } from "../lib/theme";
+
+export const metadata: Metadata = { title: "Reelwright", description: "Captioned vertical video from talking-head footage" };
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body>{children}</body>
+    </html>
+  );
+}

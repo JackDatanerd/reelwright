@@ -1,0 +1,64 @@
+"use client";
+// Session 14: ask for the faces of a clip, wait for the job, read the track. The outside world is passed in, so the
+// waiting logic is testable without a server; `liveDeps` is the real one.
+import { parseFaceTrack, type FaceTrack } from "@reelwright/core";
+import { api, ApiError } from "./api";
+import { supabase } from "./supabase";
+import { REFRAME_TEXT, facesError } from "./reframe";
+
+export type FacesOutcome = { ok: true; track: FaceTrack } | { ok: false; text: string };
+export interface FacesDeps {
+  /** The finished track, or null when none exists yet. */
+  fetchTrack(assetId: string): Promise<unknown | null>;
+  start(assetId: string): Promise<void>;
+  /** The newest face job's state, or null when there is none. */
+  jobState(assetId: string): Promise<{ status: string; error: string | null } | null>;
+  sleep(ms: number): Promise<void>;
+  now(): number;
+}
+
+export const FACES_POLL_MS = 2500;
+export const FACES_GIVE_UP_MS = 25 * 60 * 1000;
+
+const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
+
+export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean } = { cancelled: false }): Promise<FacesOutcome> {
+  const read = async (): Promise<FacesOutcome> => {
+    try {
+      const raw = await d.fetchTrack(assetId);
+      if (raw === null) return { ok: false, text: facesError("bad_track") };
+      const t = parseFaceTrack(raw);
+      return t.ok ? { ok: true, track: t.track } : { ok: false, text: facesError("bad_track") };
+    } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
+  };
+  try {
+    if ((await d.fetchTrack(assetId)) !== null) return read(); // already found once: no need to look again
+  } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
+  try { await d.start(assetId); } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
+  const t0 = d.now();
+  while (!stop.cancelled) {
+    await d.sleep(FACES_POLL_MS);
+    if (stop.cancelled) break;
+    if (d.now() - t0 > FACES_GIVE_UP_MS) return { ok: false, text: REFRAME_TEXT.slow };
+    let s: Awaited<ReturnType<FacesDeps["jobState"]>>;
+    try { s = await d.jobState(assetId); } catch { continue; } // a blip: ask again
+    if (!s) continue;
+    if (s.status === "done") return read();
+    if (s.status === "failed") return { ok: false, text: facesError(s.error ?? "") };
+  }
+  return { ok: false, text: "" };
+}
+
+export const liveDeps: FacesDeps = {
+  async fetchTrack(assetId) {
+    try { return await api<unknown>(`/api/assets/${assetId}/faces`); } catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; }
+  },
+  async start(assetId) { await api(`/api/assets/${assetId}/faces`, { method: "POST" }); },
+  async jobState(assetId) {
+    const r = await supabase().from("jobs").select("status,error").eq("asset_id", assetId).eq("kind", "faces").order("created_at", { ascending: false }).limit(1);
+    const row = (r.data ?? [])[0] as { status: string; error: string | null } | undefined;
+    return row ?? null;
+  },
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  now: () => Date.now(),
+};

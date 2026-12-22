@@ -1,0 +1,99 @@
+import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, toSrt, toVtt, type Project, type Ratio, type TextOf } from "@reelwright/core";
+import { assetPrefix, exportPrefix, keys, type ExportError, type ExportMessage } from "@reelwright/media";
+import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
+import type { Deps } from "./env";
+import type { Outcome } from "./consumer";
+
+export const EXPORT_MAX_ATTEMPTS = 3;
+
+/** Errors a second try cannot fix. Everything else (FFmpeg crash, storage hiccup, a download that failed) is tried up to 3 times. */
+const PERMANENT = new Set<ExportError>([
+  "plan_invalid", "font_failed", "timeout", "empty", "too_long", "too_many_segments", "too_many_captions", "invalid_project", "asset_not_ready",
+]);
+
+/**
+ * The plan of one output shape. 4:5 and 1:1 use their own caption box, so the plan carries the style as it applies to
+ * that shape; the container only needs the plan's frame size. A 9:16 plan is exactly what it was before Session 17.
+ */
+export function planFor(project: Project, ratio: Ratio) {
+  const options = captionOptionsOf(resolveTemplate(project.captionStyle));
+  const shaped = ratio === "9:16" ? project : { ...project, captionStyle: { ...styleForRatio(project.captionStyle, ratio) } };
+  return buildExportPlan(shaped, options, ratio);
+}
+
+class Stop extends Error {
+  constructor(readonly code: ExportError) { super(code); }
+}
+
+/**
+ * Process one export. The document snapshot taken when the user pressed Export is the only input; the project is never
+ * re-read, so a retry renders exactly what was asked for. All the failure paths end in `failed` with a short code the web app words.
+ */
+export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome> {
+  const row = await d.db.getExport(msg.exportId);
+  if (!row) return "ack"; // project deleted meanwhile
+  if (row.status === "done" || row.status === "failed") return "ack"; // duplicate delivery
+  const attempt = row.attempts + 1;
+  await d.db.updateExport(row.id, { status: "running", attempts: attempt, started_at: new Date(d.now()).toISOString() });
+
+  let video: { bytes: number; durationMs: number } | null = null;
+  let code: ExportError | null = null;
+  try {
+    const parsed = parseDocument(row.document);
+    if (!parsed.ok) throw new Stop("invalid_project");
+    const project = parsed.project;
+    const template = resolveTemplate(project.captionStyle);
+    if (!isRatio(row.ratio)) throw new Stop("invalid_project");
+    const built = planFor(project, row.ratio);
+    if (!built.ok) throw new Stop(built.error);
+    const plan = built.plan;
+    // The plan we are about to store must survive the same check the container applies to it.
+    if (!parseExportPlan(JSON.parse(JSON.stringify(plan))).ok) throw new Stop("plan_invalid");
+
+    // Every asset the plan reads must be a finished clip of THIS owner's THIS project. Keys come from ids, never from the plan.
+    const inputs: Array<{ assetId: string; key: string }> = [];
+    for (const id of planAssetIds(plan)) {
+      const a = await d.db.getAsset(id);
+      if (!a || a.project_id !== row.project_id || a.owner_id !== row.owner_id || a.status !== "ready") throw new Stop("asset_not_ready");
+      // Clips are video, the music is audio: the container probes each as what it is supposed to be.
+      if ((a.kind ?? "video") !== (id === plan.music?.assetId ? "audio" : "video")) throw new Stop("asset_not_ready");
+      inputs.push({ assetId: a.id, key: keys.original(assetPrefix(a.owner_id, a.project_id, a.id), a.ext) });
+    }
+
+    const prefix = exportPrefix(row.owner_id, row.project_id, row.id);
+    const textOf: TextOf = (words) => displayWords(words, template.text);
+    try {
+      await d.storage.putBytes(keys.exportPlan(prefix), JSON.stringify(plan), "application/json");
+      await d.storage.putBytes(keys.exportSrt(prefix), toSrt(plan.captions, textOf), "application/x-subrip; charset=utf-8");
+      await d.storage.putBytes(keys.exportVtt(prefix), toVtt(plan.captions, textOf), "text/vtt; charset=utf-8");
+    } catch { throw new Stop("storage_failed"); }
+
+    let result;
+    try {
+      result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs });
+    } catch (e) {
+      console.error("runExport threw", e instanceof Error ? e.message : "unknown");
+      throw new Stop("ffmpeg_failed");
+    }
+    if (!result.ok) throw new Stop(result.error);
+    // Believe the file, not the message: it must be in storage.
+    const head = await d.storage.head(result.outputs.videoKey);
+    if (!head || head.size === 0 || result.outputs.videoKey !== keys.exportVideo(prefix)) throw new Stop("output_failed");
+    video = { bytes: head.size, durationMs: result.info.durationMs };
+  } catch (e) {
+    code = e instanceof Stop ? e.code : "ffmpeg_failed";
+    if (!(e instanceof Stop)) console.error("export error", e instanceof Error ? e.message : "unknown");
+  }
+
+  const finished = new Date(d.now()).toISOString();
+  if (video) {
+    await d.db.updateExport(row.id, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished });
+    return "ack";
+  }
+  if (!PERMANENT.has(code!) && attempt < EXPORT_MAX_ATTEMPTS) {
+    await d.db.updateExport(row.id, { status: "queued", error: code });
+    return "retry";
+  }
+  await d.db.updateExport(row.id, { status: "failed", error: code, finished_at: finished });
+  return "ack";
+}

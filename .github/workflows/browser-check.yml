@@ -1,0 +1,31 @@
+name: Browser check
+# Run by hand (Actions tab -> Browser check -> Run workflow). It is not part of CI yet: the spec was written
+# in a sandbox that could not download a browser, so its first run is also a test of the spec itself.
+on: workflow_dispatch
+
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @reelwright/web exec playwright install --with-deps chromium
+      - name: Build the web app against the fake backend's addresses
+        run: pnpm --filter @reelwright/web build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: anon
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8787
+          NEXT_TELEMETRY_DISABLED: "1"
+      - run: pnpm --filter @reelwright/web e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: apps/web/test-results

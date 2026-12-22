@@ -1,0 +1,30 @@
+{
+  "name": "@reelwright/media-worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "smoke": "tsx scripts/smoke.ts",
+    "build": "esbuild src/server.ts --bundle --platform=node --target=node22 --format=esm --external:@napi-rs/canvas --external:@vladmandic/face-api --external:@tensorflow/tfjs --external:@tensorflow/tfjs-backend-wasm --outfile=dist/server.mjs",
+    "reframe-report": "tsx scripts/reframe-report.ts"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@reelwright/core": "workspace:*",
+    "@reelwright/media": "workspace:*",
+    "@reelwright/renderer": "workspace:*",
+    "@reelwright/templates": "workspace:*",
+    "@tensorflow/tfjs": "4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@vladmandic/face-api": "1.7.15"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.21.5",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.8"
+  }
+}

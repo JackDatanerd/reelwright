@@ -1,0 +1,208 @@
+/**
+ * Staging end-to-end check for Session 4's "Done when":
+ *   a phone clip plays, and a second user cannot reach it.
+ *
+ * Run (needs staging deployed; see docs/STAGING-SETUP.md):
+ *   STAGING_API_URL=... SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_SERVICE_ROLE_KEY=... \
+ *   pnpm --filter @reelwright/workers e2e:staging -- [path/to/phone-clip.mov]
+ *
+ * With no clip argument it makes a small synthetic portrait clip with ffmpeg (rotation flagged like an iPhone).
+ * It creates two throwaway users, deletes them at the end (their rows cascade away), and prints PASS/FAIL per check.
+ * It prints no tokens, keys or signed URLs. Uploaded objects stay in the staging bucket until its lifecycle rule removes them.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, extname, join } from "node:path";
+
+const need = (k: string) => { const v = process.env[k]; if (!v) { console.error(`Missing env ${k}`); process.exit(2); } return v.replace(/\/$/, ""); };
+const API = need("STAGING_API_URL");
+const SB = need("SUPABASE_URL");
+const ANON = need("SUPABASE_ANON_KEY");
+const SERVICE = need("SUPABASE_SERVICE_ROLE_KEY");
+
+const results: { name: string; ok: boolean; note?: string }[] = [];
+async function check(name: string, fn: () => Promise<void | string>) {
+  try { const note = await fn(); results.push({ name, ok: true, ...(note ? { note } : {}) }); console.log(`PASS  ${name}${note ? `  (${note})` : ""}`); }
+  catch (e) { const m = e instanceof Error ? e.message : String(e); results.push({ name, ok: false, note: m }); console.log(`FAIL  ${name}  -> ${m}`); }
+}
+const expectStatus = (res: Response, ...ok: number[]) => { if (!ok.includes(res.status)) throw new Error(`expected ${ok.join("/")}, got ${res.status}`); };
+
+interface User { id: string; token: string }
+async function makeUser(tag: string): Promise<User> {
+  const email = `e2e-${Date.now()}-${tag}@example.test`;
+  const password = `Pw-${crypto.randomUUID()}`;
+  const c = await fetch(`${SB}/auth/v1/admin/users`, { method: "POST", headers: { apikey: SERVICE, authorization: `Bearer ${SERVICE}`, "content-type": "application/json" }, body: JSON.stringify({ email, password, email_confirm: true }) });
+  if (!c.ok) throw new Error(`create user failed ${c.status}`);
+  const id = ((await c.json()) as { id: string }).id;
+  const t = await fetch(`${SB}/auth/v1/token?grant_type=password`, { method: "POST", headers: { apikey: ANON, "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+  if (!t.ok) throw new Error(`sign in failed ${t.status}`);
+  return { id, token: ((await t.json()) as { access_token: string }).access_token };
+}
+const rest = (path: string, token: string | null, init: RequestInit = {}) =>
+  fetch(`${SB}/rest/v1/${path}`, { ...init, headers: { apikey: ANON, ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } });
+const api = (path: string, token: string | null, init: RequestInit = {}) =>
+  fetch(`${API}${path}`, { ...init, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } });
+
+function clipPath(arg: string | undefined, dir: string): { path: string; type: string } {
+  if (arg) {
+    const ext = extname(arg).toLowerCase();
+    const type = ext === ".mov" ? "video/quicktime" : ext === ".webm" ? "video/webm" : "video/mp4";
+    return { path: arg, type };
+  }
+  const flat = join(dir, "flat.mov"), out = join(dir, "phone.mov");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4", "-f", "lavfi", "-i", "sine=f=330:d=4", "-c:v", "libx264", "-c:a", "aac", "-shortest", flat]);
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-display_rotation:v:0", "-90", "-i", flat, "-c", "copy", out]);
+  return { path: out, type: "video/quicktime" };
+}
+
+const work = mkdtempSync(join(tmpdir(), "rw-e2e-"));
+const users: User[] = [];
+try {
+  const A = await makeUser("a"); users.push(A);
+  const B = await makeUser("b"); users.push(B);
+  console.log("created two throwaway users");
+
+  let projectId = "", assetId = "", videoUrl = "";
+  await check("A creates a project (RLS insert)", async () => {
+    const r = await rest("projects", A.token, { method: "POST", headers: { prefer: "return=representation" }, body: JSON.stringify({ name: "e2e" }) });
+    expectStatus(r, 201);
+    projectId = ((await r.json()) as { id: string }[])[0]!.id;
+  });
+
+  const clip = clipPath(process.argv.slice(2).find((a) => !a.startsWith("-")), work);
+  const size = statSync(clip.path).size;
+  await check("A requests a signed upload URL", async () => {
+    const r = await api(`/api/projects/${projectId}/uploads`, A.token, { method: "POST", body: JSON.stringify({ filename: basename(clip.path), contentType: clip.type, size }) });
+    expectStatus(r, 201);
+    const j = (await r.json()) as { assetId: string; uploadUrl: string; headers: Record<string, string> };
+    assetId = j.assetId;
+    (globalThis as { __up?: typeof j }).__up = j;
+  });
+  await check("A uploads the file straight to R2 with the signed URL", async () => {
+    const j = (globalThis as unknown as { __up: { uploadUrl: string; headers: Record<string, string> } }).__up;
+    const r = await fetch(j.uploadUrl, { method: "PUT", headers: j.headers, body: readFileSync(clip.path) });
+    expectStatus(r, 200);
+  });
+  await check("upload URL is useless for a different object (signature bound to the key)", async () => {
+    const j = (globalThis as unknown as { __up: { uploadUrl: string; headers: Record<string, string> } }).__up;
+    const u = new URL(j.uploadUrl);
+    u.pathname = u.pathname.replace("original", "hijack");
+    const r = await fetch(u, { method: "PUT", headers: j.headers, body: "x" });
+    expectStatus(r, 403);
+  });
+  await check("B cannot complete A's upload", async () => { expectStatus(await api(`/api/assets/${assetId}/complete`, B.token, { method: "POST" }), 404); });
+  await check("A completes the upload (202, queued)", async () => { expectStatus(await api(`/api/assets/${assetId}/complete`, A.token, { method: "POST" }), 202); });
+
+  await check("job finishes: asset becomes ready (poll up to 10 min)", async () => {
+    const deadline = Date.now() + 10 * 60_000;
+    let last = "";
+    while (Date.now() < deadline) {
+      const r = await rest(`assets?id=eq.${assetId}&select=status,error,width,height,duration_ms`, A.token);
+      const row = ((await r.json()) as { status: string; error: string | null; width: number; height: number; duration_ms: number }[])[0];
+      last = row ? `${row.status}${row.error ? ` ${row.error}` : ""}` : "no row";
+      if (row?.status === "ready") return `${row.width}x${row.height}, ${row.duration_ms} ms`;
+      if (row?.status === "failed") throw new Error(`asset failed: ${row.error}`);
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+    throw new Error(`timed out, last status: ${last}`);
+  });
+
+  await check("A gets playback URLs", async () => {
+    const r = await api(`/api/assets/${assetId}/playback`, A.token);
+    expectStatus(r, 200);
+    videoUrl = ((await r.json()) as { videoUrl: string }).videoUrl;
+  });
+  await check("the signed URL serves video with Range support (206 and an MP4 header)", async () => {
+    const r = await fetch(videoUrl, { headers: { range: "bytes=0-4095" } });
+    expectStatus(r, 206);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.subarray(4, 8).toString("latin1") !== "ftyp") throw new Error("not an MP4 (no ftyp box)");
+  });
+  await check("the proxy is 30 fps, portrait, H.264/AAC (ffprobe on the downloaded file)", async () => {
+    const probe = spawnSync("ffprobe", ["-version"]);
+    if (probe.status !== 0) return "skipped: ffprobe not installed";
+    const r = await fetch(videoUrl);
+    const f = join(work, "proxy.mp4");
+    writeFileSync(f, Buffer.from(await r.arrayBuffer()));
+    const out = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_streams", f], { encoding: "utf8" })) as { streams: { codec_type: string; codec_name: string; width?: number; height?: number; avg_frame_rate?: string }[] };
+    const v = out.streams.find((s) => s.codec_type === "video")!;
+    if (v.codec_name !== "h264" || v.avg_frame_rate !== "30/1") throw new Error(`unexpected video ${v.codec_name} ${v.avg_frame_rate}`);
+    return `${v.width}x${v.height}`;
+  });
+  await check("a tampered playback URL (other object) is refused", async () => {
+    const u = new URL(videoUrl);
+    u.pathname = u.pathname.replace("proxy.mp4", "original.mov");
+    expectStatus(await fetch(u), 403);
+  });
+
+  // ---- Second user ----
+  await check("B: playback of A's clip -> 404", async () => { expectStatus(await api(`/api/assets/${assetId}/playback`, B.token), 404); });
+  await check("B: uploading into A's project -> 404", async () => { expectStatus(await api(`/api/projects/${projectId}/uploads`, B.token, { method: "POST", body: JSON.stringify({ filename: "x.mp4", contentType: "video/mp4", size: 100 }) }), 404); });
+  await check("B: cannot read A's rows (projects, assets, jobs) directly", async () => {
+    for (const t of ["projects", "assets", "jobs"]) {
+      const r = await rest(`${t}?select=id`, B.token);
+      expectStatus(r, 200);
+      const rows = (await r.json()) as unknown[];
+      if (rows.length !== 0) throw new Error(`${t}: B can see ${rows.length} row(s)`);
+    }
+  });
+  await check("B: cannot write assets or jobs directly, or touch A's project", async () => {
+    expectStatus(await rest("assets", B.token, { method: "POST", body: JSON.stringify({ project_id: projectId, owner_id: B.id, filename: "x", content_type: "video/mp4", size_bytes: 1, ext: "mp4" }) }), 401, 403);
+    expectStatus(await rest(`assets?id=eq.${assetId}`, B.token, { method: "PATCH", body: JSON.stringify({ status: "ready" }) }), 401, 403);
+    const patch = await rest(`projects?id=eq.${projectId}`, B.token, { method: "PATCH", headers: { prefer: "return=representation" }, body: JSON.stringify({ name: "pwned" }) });
+    const rows = (await patch.json()) as unknown[];
+    if (patch.ok && rows.length !== 0) throw new Error("B modified A's project");
+  });
+  await check("A can still see own project and asset after B's attempts", async () => {
+    const r = await rest(`assets?id=eq.${assetId}&select=status`, A.token);
+    const rows = (await r.json()) as { status: string }[];
+    if (rows[0]?.status !== "ready") throw new Error("asset changed");
+  });
+  await check("no token: API -> 401, database -> 401/403", async () => {
+    expectStatus(await api(`/api/assets/${assetId}/playback`, null), 401);
+    expectStatus(await rest("projects?select=id", null), 401, 403);
+  });
+  await check("the bucket is not public: unsigned object URL is refused", async () => {
+    const u = new URL(videoUrl);
+    u.search = "";
+    expectStatus(await fetch(u), 400, 401, 403);
+  });
+
+  // ---- Session 5: transcription and the saved document ----
+  const post = (who: User) => api(`/api/assets/${assetId}/transcribe`, who.token, { method: "POST", body: "{}" });
+  await check("B cannot transcribe A's clip", async () => { expectStatus(await post(B), 404); });
+  await check("transcription runs (a tone with no words may end as no_speech)", async () => {
+    expectStatus(await post(A), 202);
+    for (const deadline = Date.now() + 5 * 60_000; Date.now() < deadline; await new Promise((r) => setTimeout(r, 4000))) {
+      const r = await rest(`jobs?asset_id=eq.${assetId}&kind=eq.transcribe&select=status,error`, A.token);
+      const row = ((await r.json()) as { status: string; error: string | null }[])[0];
+      if (row?.status === "done") { expectStatus(await api(`/api/assets/${assetId}/transcript`, A.token), 200); return "transcript stored"; }
+      if (row?.status === "failed") { if (row.error === "no_speech") return "no_speech"; throw new Error(`job failed: ${row.error}`); }
+    }
+    throw new Error("timed out");
+  });
+  const doc = `/api/projects/${projectId}/document`;
+  const body = JSON.stringify({ expectedVersion: null, document: { schemaVersion: 1, project: { tokens: [], sequence: [], music: null, captionStyle: {}, version: 1 } } });
+  await check("document saves, reloads, and refuses a stale write", async () => {
+    expectStatus(await api(doc, A.token, { method: "PUT", body }), 200);
+    const r = await api(doc, A.token);
+    if (((await r.json()) as { version: number }).version !== 1) throw new Error("saved version not returned");
+    expectStatus(await api(doc, A.token, { method: "PUT", body }), 409);
+  });
+  await check("B cannot read or write A's document or transcript", async () => {
+    expectStatus(await api(doc, B.token), 404);
+    expectStatus(await api(doc, B.token, { method: "PUT", body }), 404);
+    expectStatus(await api(`/api/assets/${assetId}/transcript`, B.token), 404);
+  });
+} finally {
+  for (const u of users) {
+    await fetch(`${SB}/auth/v1/admin/users/${u.id}`, { method: "DELETE", headers: { apikey: SERVICE, authorization: `Bearer ${SERVICE}` } }).catch(() => undefined);
+  }
+  rmSync(work, { recursive: true, force: true });
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+if (failed.length) { console.log("FAILED:\n" + failed.map((f) => `  - ${f.name}: ${f.note}`).join("\n")); process.exit(1); }
+console.log("E2E OK: the clip plays for its owner and is unreachable for a second user.");

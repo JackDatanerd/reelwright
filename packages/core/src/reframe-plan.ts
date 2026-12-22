@@ -1,0 +1,278 @@
+import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, pathAt, type ReframeKey } from "./reframe";
+
+// Session 14: from faces found in a video to a list of crop keys.
+//
+// The detector (an outside model, run by the media container) only says where faces are, a few times a second. Everything
+// after that is plain arithmetic in this file, so it can be tested without a model: choose ONE face to follow, then move a
+// virtual camera that STAYS PUT while the face is inside a dead zone and glides (smooth, speed-limited) to re-centre when
+// the face leaves it. A still camera cannot jitter; a pan is a deliberate, eased move. The constants are tunable and were
+// NOT measured on real footage (see docs/PROGRESS.md).
+//
+// "Speaker tracking" is face tracking: there is no lip or voice data here, so with several faces it follows the one that
+// is largest and steadiest, not the one that is talking.
+
+export interface FaceBox {
+  /** Left, top, width, height as 1/1000 of the frame (0..1000). */
+  x: number; y: number; w: number; h: number;
+  /** Detector confidence, 0..1. */
+  s: number;
+}
+export interface FaceFrame { t: number; faces: FaceBox[] }
+export interface FaceTrack {
+  v: 1;
+  /** Size of the analysed picture (the proxy), for the aspect ratio. */
+  width: number;
+  height: number;
+  durationMs: number;
+  /** Time between analysed frames. */
+  sampleMs: number;
+  frames: FaceFrame[];
+  /** Which detector and version made this (for the record). */
+  detector: string;
+}
+
+export const FACE_TRACK_LIMITS = { maxFrames: 20_000, maxFacesPerFrame: 20 } as const;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isInt = (v: unknown, lo: number, hi: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+
+/** Check and rebuild a face track read from storage or the network. Never throws. */
+export function parseFaceTrack(input: unknown): { ok: true; track: FaceTrack } | { ok: false; reason: string } {
+  const bad = (reason: string) => ({ ok: false as const, reason });
+  if (!isRecord(input) || input.v !== 1) return bad("not a face track");
+  const { width, height, durationMs, sampleMs, frames, detector } = input;
+  if (!isInt(width, 1, 20_000) || !isInt(height, 1, 20_000)) return bad("bad picture size");
+  if (!isInt(durationMs, 0, 24 * 3600 * 1000) || !isInt(sampleMs, 1, 10_000)) return bad("bad timing");
+  if (typeof detector !== "string" || detector.length > 80) return bad("bad detector name");
+  if (!Array.isArray(frames) || frames.length > FACE_TRACK_LIMITS.maxFrames) return bad("bad frames");
+  const out: FaceFrame[] = [];
+  let prev = -1;
+  for (const f of frames as unknown[]) {
+    if (!isRecord(f) || !isInt(f.t, 0, 24 * 3600 * 1000) || f.t <= prev || !Array.isArray(f.faces) || f.faces.length > FACE_TRACK_LIMITS.maxFacesPerFrame) return bad("bad frame");
+    prev = f.t;
+    const faces: FaceBox[] = [];
+    for (const b of f.faces as unknown[]) {
+      if (!isRecord(b) || !isInt(b.x, -1000, 1000) || !isInt(b.y, -1000, 1000) || !isInt(b.w, 1, 1000) || !isInt(b.h, 1, 1000)) return bad("bad face box");
+      if (typeof b.s !== "number" || !(b.s >= 0 && b.s <= 1)) return bad("bad face score");
+      faces.push({ x: b.x, y: b.y, w: b.w, h: b.h, s: b.s });
+    }
+    out.push({ t: f.t, faces });
+  }
+  return { ok: true, track: { v: 1, width, height, durationMs, sampleMs, frames: out, detector } };
+}
+
+export const REFRAME_TUNING = {
+  /** Faces below this confidence are ignored. */
+  minScore: 0.5,
+  /** A different face must be this many times larger (by area) to take over from the one being followed. */
+  switchRatio: 1.6,
+  /** When the followed face has been missing this long, anything may take over (ms). */
+  lostMs: 1500,
+  /** The camera stays still while the face centre is within this share of the crop's width of the camera centre. */
+  deadZoneOfCrop: 0.15,
+  /** Smooth time of the glide (s) and the speed limit (share of the picture width per second). */
+  smoothTimeS: 0.4,
+  maxSpeedPerS: 0.5,
+  /** The glide ends when the camera is this close to the face and slow (1/10 000). */
+  settle: 40,
+  /** Path simplification: how far the straight-line keys may stray from the simulated path (1/10 000). */
+  tolerance: 10,
+  /** Median filter over this many samples removes one-off detector misses. */
+  medianWindow: 5,
+} as const;
+
+const area = (b: FaceBox) => b.w * b.h;
+
+/** One face per analysed frame (or null), following a face rather than hopping between them. */
+export function pickMainFaces(track: FaceTrack): Array<FaceBox | null> {
+  const T = REFRAME_TUNING;
+  const out: Array<FaceBox | null> = [];
+  let cur = null as FaceBox | null;
+  let lastSeen = -Infinity;
+  for (const f of track.frames) {
+    const faces = f.faces.filter((b) => b.s >= T.minScore);
+    let pick: FaceBox | null = null;
+    if (faces.length > 0) {
+      const biggest = faces.reduce((a, b) => (area(b) > area(a) ? b : a));
+      if (cur === null || f.t - lastSeen > T.lostMs) pick = biggest;
+      else {
+        // The face closest to the one followed (by centre) is the same person; keep it unless another is clearly larger.
+        const followed: FaceBox = cur;
+        const cx: number = followed.x + followed.w / 2;
+        const near: FaceBox = faces.reduce((a: FaceBox, b: FaceBox) => (Math.abs(b.x + b.w / 2 - cx) < Math.abs(a.x + a.w / 2 - cx) ? b : a));
+        pick = area(biggest) > area(near) * T.switchRatio ? biggest : near;
+      }
+    }
+    if (pick) { cur = pick; lastSeen = f.t; }
+    out.push(pick);
+  }
+  return out;
+}
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[s.length >> 1]!;
+}
+
+/** Ramer-Douglas-Peucker on (t, x): the fewest keys whose straight lines stay within `tol` of every sample. */
+function simplify(pts: ReframeKey[], tol: number): ReframeKey[] {
+  if (pts.length <= 2) return pts.slice();
+  const keep = new Uint8Array(pts.length);
+  keep[0] = 1; keep[pts.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    let worst = -1; let at = -1;
+    const A = pts[a]!; const B = pts[b]!;
+    for (let i = a + 1; i < b; i++) {
+      const y = A.x + ((B.x - A.x) * (pts[i]!.t - A.t)) / (B.t - A.t);
+      const d = Math.abs(pts[i]!.x - y);
+      if (d > worst) { worst = d; at = i; }
+    }
+    if (worst > tol && at > 0) { keep[at] = 1; stack.push([a, at], [at, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+/** Unity-style critically damped smoothing with a speed limit; deterministic. */
+function smoothDamp(cur: number, target: number, vel: number, smoothTime: number, maxSpeed: number, dt: number): [number, number] {
+  const omega = 2 / smoothTime;
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const maxChange = maxSpeed * smoothTime;
+  let change = Math.min(maxChange, Math.max(-maxChange, cur - target));
+  const t0 = target;
+  target = cur - change;
+  const temp = (vel + omega * change) * dt;
+  vel = (vel - omega * temp) * exp;
+  let out = target + (change + temp) * exp;
+  if (t0 - cur > 0 === out > t0) { out = t0; vel = 0; }
+  return [out, vel];
+}
+
+/**
+ * The crop keys for a whole video, in source time, or null when no face was found at all. `srcW`/`srcH` are the picture's
+ * size (the share of width the crop shows decides how far the camera may go and how large the dead zone is).
+ */
+export function planReframe(track: FaceTrack, outW = 1080, outH = 1920): ReframeKey[] | null {
+  const faces = pickMainFaces(track);
+  if (!faces.some((f) => f !== null)) return null;
+  const centres = (of: (b: FaceBox) => number) => track.frames.map((f, i) => ({ t: f.t, c: faces[i] ? of(faces[i]!) * (X_SCALE / 1000) : null }));
+  const across = follow(centres((b) => b.x + b.w / 2), cropWidthShare(track.width, track.height, outW, outH), track.durationMs);
+  const downShare = cropHeightShare(track.width, track.height, outW, outH);
+  // Only when the output is wider than the video (a tall video at 4:5 or 1:1) is anything cut top and bottom. 9:16 keys stay as before.
+  if (downShare >= 0.999 || (outW === 1080 && outH === 1920)) return across;
+  const down = follow(centres((b) => b.y + b.h / 2), downShare, track.durationMs);
+  const times = [...new Set([...across, ...down].map((k) => k.t))].sort((a, b) => a - b);
+  const merged = times.map((t) => ({ t, x: clampX(pathAt(across, t)), y: clampX(pathAt(down, t)) }));
+  // The two paths have their own corners; together they can pass the limit, so thin evenly if they do.
+  if (merged.length <= REFRAME_LIMITS.maxKeys) return merged;
+  const step = (merged.length - 1) / (REFRAME_LIMITS.maxKeys - 1);
+  return Array.from({ length: REFRAME_LIMITS.maxKeys }, (_, i) => merged[Math.round(i * step)]!);
+}
+
+/** The virtual camera in one direction. `share` is how much of the picture the crop shows that way. */
+function follow(raw: Array<{ t: number; c: number | null }>, share: number, durationMs: number): ReframeKey[] {
+  const T = REFRAME_TUNING;
+  const half = (share / 2) * X_SCALE;
+  const lo = half;
+  const hi = X_SCALE - half;
+  const clampC = (c: number) => (lo > hi ? X_SCALE / 2 : Math.min(hi, Math.max(lo, c)));
+
+  // Missing frames carry the last known value.
+  const seen = raw.filter((r) => r.c !== null);
+  const firstC = seen[0]!.c!;
+  const filled: Array<{ t: number; c: number }> = [];
+  let last = firstC;
+  for (const r of raw) { if (r.c !== null) last = r.c; filled.push({ t: r.t, c: last }); }
+  const W = T.medianWindow;
+  const smooth = filled.map((p, i) => ({ t: p.t, c: clampC(median(filled.slice(Math.max(0, i - (W >> 1)), i + (W >> 1) + 1).map((q) => q.c))) }));
+
+  // Simulate the camera at 30 Hz over the analysed span.
+  const dt = 1 / 30;
+  const t0 = smooth[0]!.t;
+  const t1 = Math.max(smooth[smooth.length - 1]!.t, durationMs);
+  const targetAt = (t: number): number => {
+    const a = smooth;
+    if (t <= a[0]!.t) return a[0]!.c;
+    if (t >= a[a.length - 1]!.t) return a[a.length - 1]!.c;
+    let l = 0; let h = a.length - 1;
+    while (l < h - 1) { const m = (l + h) >> 1; if (a[m]!.t <= t) l = m; else h = m; }
+    return a[l]!.c + ((a[h]!.c - a[l]!.c) * (t - a[l]!.t)) / (a[h]!.t - a[l]!.t);
+  };
+  const dead = T.deadZoneOfCrop * share * X_SCALE;
+  let p = smooth[0]!.c;
+  let v = 0;
+  let moving = false;
+  const samples: ReframeKey[] = [{ t: Math.round(t0), x: p }];
+  for (let t = t0 + dt * 1000; t <= t1 + 1e-6; t += dt * 1000) {
+    const c = targetAt(t);
+    if (!moving && Math.abs(c - p) > dead) moving = true;
+    if (moving) {
+      [p, v] = smoothDamp(p, c, v, T.smoothTimeS, T.maxSpeedPerS * X_SCALE, dt);
+      if (Math.abs(c - p) < T.settle && Math.abs(v) < T.settle * 2) { moving = false; v = 0; }
+    }
+    samples.push({ t: Math.round(t), x: p });
+  }
+
+  // Few keys: simplify, widening the tolerance until the list fits the limit.
+  let tol: number = T.tolerance;
+  let keys = simplify(samples, tol);
+  while (keys.length > REFRAME_LIMITS.maxKeys) { tol *= 2; keys = simplify(samples, tol); }
+  // Whole-number x, strictly increasing t.
+  const out: ReframeKey[] = [];
+  for (const k of keys) {
+    const x = clampX(k.x);
+    const prev = out[out.length - 1];
+    if (prev && prev.t >= k.t) continue;
+    out.push({ t: k.t, x });
+  }
+  return out;
+}
+
+export interface ReframeMetrics {
+  /** Analysed frames with a followed face. */
+  framesWithFace: number;
+  /** Share of those frames in which the whole face box is inside the crop (0..1). */
+  inCrop: number;
+  /** How many times the camera changed direction by more than a small step. A still camera plus clean pans keeps this low. */
+  reversals: number;
+  /** Fastest camera speed, as a share of the picture width per second. */
+  maxSpeedPerS: number;
+  keyCount: number;
+}
+
+/** Numbers that describe a crop path against a face track. Used by tests and by the owner's report script. */
+export function reframeMetrics(track: FaceTrack, keys: readonly ReframeKey[], outW = 1080, outH = 1920): ReframeMetrics {
+  const share = cropWidthShare(track.width, track.height, outW, outH);
+  const faces = pickMainFaces(track);
+  let withFace = 0; let inside = 0;
+  track.frames.forEach((f, i) => {
+    const b = faces[i];
+    if (!b) return;
+    withFace++;
+    const left = Math.min(1 - share, Math.max(0, pathAt(keys, f.t) / X_SCALE - share / 2));
+    if (b.x / 1000 >= left - 1e-9 && (b.x + b.w) / 1000 <= left + share + 1e-9) inside++;
+  });
+  // Direction changes and speed from the path itself, at 30 Hz.
+  let reversals = 0; let maxSpeed = 0; let prevDir = 0;
+  if (keys.length > 0) {
+    const a = keys[0]!.t; const b = keys[keys.length - 1]!.t;
+    let prev = pathAt(keys, a);
+    for (let t = a + 1000 / 30; t <= b + 1e-6; t += 1000 / 30) {
+      const cur = pathAt(keys, t);
+      const d = cur - prev;
+      maxSpeed = Math.max(maxSpeed, (Math.abs(d) / X_SCALE) * 30);
+      if (Math.abs(d) > 0.5) { const dir = Math.sign(d); if (prevDir !== 0 && dir !== prevDir) reversals++; prevDir = dir; }
+      prev = cur;
+    }
+  }
+  return { framesWithFace: withFace, inCrop: withFace ? inside / withFace : 1, reversals, maxSpeedPerS: maxSpeed, keyCount: keys.length };
+}
+
+/** Time between analysed frames: 5 a second, fewer for a very long video so the track stays under the frame limit. */
+export function faceSampleMs(durationMs: number): number {
+  const base = 200;
+  const cap = FACE_TRACK_LIMITS.maxFrames * 0.3; // keep well under the limit, and the detector's time bounded
+  return Math.max(base, Math.ceil(durationMs / cap));
+}

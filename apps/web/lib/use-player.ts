@@ -1,0 +1,219 @@
+"use client";
+// Session 6: React wrapper around PlayerController. One <video> (its audio is the clock) with a canvas
+// laid over it; captions are drawn on the canvas by @reelwright/renderer.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { captionAt, RATIO_SIZE, type Caption, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
+import { drawCaption, paintKey, type Ctx2D } from "@reelwright/renderer";
+import type { Template } from "@reelwright/templates";
+import { PlayerController, type Frame } from "./player";
+import { stageFraming } from "./reframe";
+
+export type PlayerProblem = "load_failed" | "play_blocked" | null;
+
+interface Options {
+  segments: readonly Segment[];
+  captions: readonly Caption[];
+  /** A fresh signed playback URL for an asset. */
+  fetchUrl: (assetId: string) => Promise<string>;
+  /** The key of the word being spoken at a frame, for highlighting; null when none. */
+  activeOf: (f: Frame) => string | null;
+  /** How captions look (Session 7). */
+  template: Template;
+  /** Goes up when something the drawing depends on, such as the template's font, became ready: forces a redraw. */
+  renderEpoch: number;
+  /** Session 14: the crop keys of a clip, or null for Fit. Applied to the picture at every frame. */
+  reframeOf: (clipId: string) => readonly ReframeKey[] | null;
+  /** Session 17: the output shape shown. */
+  ratio?: Ratio;
+}
+
+const URL_MAX_AGE_MS = 45 * 60 * 1000; // links last 1 hour
+const LOAD_TIMEOUT_MS = 30_000;
+
+export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16" }: Options) {
+  const size = RATIO_SIZE[ratio];
+  const video = useRef<HTMLVideoElement>(null);
+  const video2 = useRef<HTMLVideoElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const ctl = useRef<PlayerController | null>(null);
+  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf });
+  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf };
+  const [source, setSource] = useState<{ w: number; h: number } | null>(null);
+  /** The last caption block drawn (frame pixels). Kept while no caption is on screen, so the caption box can still be shown. */
+  const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
+
+  const [playing, setPlaying] = useState(false);
+  const [timelineMs, setTimelineMs] = useState(0);
+  const [active, setActive] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlayerProblem>(null);
+  const [rate, setRateState] = useState(1);
+  const drawn = useRef("");
+
+  useEffect(() => {
+    const first = video.current;
+    if (!first) return;
+    // Session 9: a second element, parked on the next piece, so a cut is a swap and not a stalling seek. Without it
+    // (an old browser, a test page with one element) everything works as before, with a seek at each cut.
+    const second = video2.current;
+    const both = second ? [first, second] : [first];
+    let current = first;
+    const other = (): HTMLVideoElement | null => (second ? (current === first ? second : first) : null);
+    const urls = new Map<string, { url: string; at: number }>();
+    let loadToken = 0;
+
+    const urlOf = async (assetId: string): Promise<string> => {
+      let hit = urls.get(assetId);
+      if (!hit || Date.now() - hit.at > URL_MAX_AGE_MS) {
+        hit = { url: await live.current.fetchUrl(assetId), at: Date.now() };
+        urls.set(assetId, hit);
+      }
+      return hit.url;
+    };
+
+    /** Wait for one event on an element; reject on a media error or after a time. */
+    const once = (el: HTMLVideoElement, ok: string, ms: number, onBad?: () => void): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        const done = (err?: Error) => { clearTimeout(timer); el.removeEventListener(ok, good); el.removeEventListener("error", bad); err ? reject(err) : resolve(); };
+        const good = () => done();
+        const bad = () => { onBad?.(); done(new Error("media_error")); };
+        const timer = setTimeout(() => done(new Error("timeout")), ms);
+        el.addEventListener(ok, good);
+        el.addEventListener("error", bad);
+      });
+
+    const load = async (assetId: string): Promise<void> => {
+      const token = ++loadToken;
+      const url = await urlOf(assetId);
+      if (token !== loadToken) throw new Error("superseded");
+      const el = current;
+      const ready = once(el, "loadedmetadata", LOAD_TIMEOUT_MS, () => urls.delete(assetId));
+      el.src = url;
+      el.load();
+      await ready;
+      if (token !== loadToken) throw new Error("superseded");
+    };
+
+    // What the controller sees: always the element that is playing.
+    const media = {
+      get currentTime() { return current.currentTime; },
+      set currentTime(x: number) { current.currentTime = x; },
+      get paused() { return current.paused; },
+      get ended() { return current.ended; },
+      get playbackRate() { return current.playbackRate; },
+      set playbackRate(r: number) { both.forEach((e) => { e.playbackRate = r; }); },
+      play: () => current.play(),
+      pause: () => current.pause(),
+    };
+
+    let prepareToken = 0;
+    const standby = second
+      ? {
+          async prepare(assetId: string, srcMs: number): Promise<void> {
+            const el = other()!;
+            const token = ++prepareToken;
+            const url = await urlOf(assetId);
+            if (token !== prepareToken) throw new Error("superseded");
+            el.pause();
+            el.volume = 0;
+            if (el.src !== url) {
+              const ready = once(el, "loadedmetadata", LOAD_TIMEOUT_MS, () => urls.delete(assetId));
+              el.src = url;
+              el.load();
+              await ready;
+            }
+            if (token !== prepareToken) throw new Error("superseded");
+            const parked = once(el, "seeked", 5000);
+            el.currentTime = srcMs / 1000;
+            await parked;
+            if (token !== prepareToken) throw new Error("superseded");
+          },
+          async swap(delayMs: number, fadeMs: number): Promise<void> {
+            const next = other()!;
+            const old = current;
+            await new Promise<void>((r) => setTimeout(r, delayMs));
+            next.playbackRate = old.playbackRate;
+            await next.play(); // may be refused by a browser that wants a tap for this element: the controller then falls back to a seek
+            next.style.visibility = "visible";
+            // A short blend: the old sound down while the new comes up. Timers, not sample-exact: the export is the exact one.
+            const steps = Math.max(1, Math.round(fadeMs / 4));
+            for (let i = 1; i <= steps; i++) {
+              await new Promise<void>((r) => setTimeout(r, fadeMs / steps));
+              next.volume = Math.min(1, i / steps);
+              old.volume = Math.max(0, 1 - i / steps);
+            }
+            old.pause();
+            old.style.visibility = "hidden";
+            old.volume = 1;
+            next.volume = 1;
+            current = next;
+          },
+          discard(): void { prepareToken++; },
+        }
+      : undefined;
+
+    const c = new PlayerController({
+      media,
+      ...(standby ? { standby } : {}),
+      segments: () => live.current.segments,
+      load,
+      onError: (code) => setProblem(code),
+    });
+    ctl.current = c;
+    const onMediaError = () => { c.invalidate(); };
+    both.forEach((e) => e.addEventListener("error", onMediaError));
+    if (second) second.style.visibility = "hidden";
+
+    let raf = 0;
+    let lastBucket = -1;
+    let lastPlaying = false;
+    const ctx = canvas.current?.getContext("2d") ?? null;
+    const frame = () => {
+      const f = c.tick();
+      if (f) {
+        // The shape is read from the canvas itself, so framing and drawing always match what is on the page.
+        const shape = canvas.current ? { width: canvas.current.width, height: canvas.current.height } : RATIO_SIZE["9:16"];
+        // Reframe (Session 14): each element is positioned from the clip's crop path at this moment, using its own picture size.
+        const keys = live.current.reframeOf(f.clipId);
+        for (const el of both) {
+          const fr = stageFraming(keys, f.srcMs, el.videoWidth, el.videoHeight, shape);
+          if (el.style.objectFit !== fr.fit) el.style.objectFit = fr.fit;
+          if (el.style.objectPosition !== fr.position) el.style.objectPosition = fr.position;
+        }
+        const vw = current.videoWidth; const vh = current.videoHeight;
+        if (vw > 0 && vh > 0) setSource((s) => (s && s.w === vw && s.h === vh ? s : { w: vw, h: vh }));
+        const { captions: caps, activeOf: of, template: tpl, renderEpoch: epoch } = live.current;
+        const cap = captionAt(caps, f.timelineMs);
+        // Redraw only when what is on screen changes: other words, another template, a new spoken word, a frame of
+        // the pop-in, or the font becoming ready.
+        const key = `${paintKey(cap, tpl, f.timelineMs)}#${epoch}#${shape.height}`;
+        if (ctx && key !== drawn.current) {
+          // A block measured in another shape says nothing about this one.
+          if (!drawn.current.endsWith(`#${shape.height}`)) setBlock(null);
+          drawn.current = key;
+          const laid = drawCaption(ctx as unknown as Ctx2D, cap, shape, tpl, f.timelineMs);
+          if (laid.lines.length > 0) { const b = laid.block; setBlock((o) => (o && o.left === b.left && o.top === b.top && o.right === b.right && o.bottom === b.bottom ? o : { ...b })); }
+          canvas.current!.dataset.caption = cap?.text ?? ""; // the words on screen, readable by browser tests
+          canvas.current!.dataset.template = tpl.id;
+        }
+        setActive(of(f));
+        const bucket = Math.floor(f.timelineMs / 100);
+        if (bucket !== lastBucket) { lastBucket = bucket; setTimelineMs(f.timelineMs); }
+        if (f.playing !== lastPlaying) { lastPlaying = f.playing; setPlaying(f.playing); }
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => { cancelAnimationFrame(raf); both.forEach((e) => e.removeEventListener("error", onMediaError)); c.pause(); ctl.current = null; };
+  }, []);
+
+  const seek = useCallback(async (ms: number) => { setProblem(null); const f = await ctl.current?.seek(ms); if (f) setTimelineMs(f.timelineMs); return f ?? null; }, []);
+  const play = useCallback(async () => { setProblem(null); await ctl.current?.play(); }, []);
+  const pause = useCallback(() => { ctl.current?.setRate(1); setRateState(1); ctl.current?.pause(); }, []);
+  const toggle = useCallback(() => (ctl.current?.playing ? pause() : void play()), [pause, play]);
+  const setRate = useCallback((r: number) => { ctl.current?.setRate(r); setRateState(r); }, []);
+  const at = useCallback(() => ctl.current?.timelineMs ?? 0, []);
+  /** The controller's own answer, for key handling: the `playing` state above lags by a frame. */
+  const isPlaying = useCallback(() => ctl.current?.playing ?? false, []);
+
+  return { video, video2, canvas, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, source, block, size };
+}

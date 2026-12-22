@@ -1,0 +1,798 @@
+"use client";
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
+  acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
+  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  hookChecks, pacingReport, pathAt, preflight, suggestCleanup, type HookInput,
+} from "@reelwright/core";
+import {
+  CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
+  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId,
+} from "@reelwright/templates";
+import { worstBlock } from "@reelwright/renderer";
+import { api, explain, ApiError } from "../../lib/api";
+import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
+import { ExportPanel, type ExportMeasured } from "./export-panel";
+import { ChecksPanel, type ScopesState } from "./checks-panel";
+import { liveMeasureDeps } from "../../lib/measure-live";
+import { measureHook, MEASURE_TEXT } from "../../lib/measure";
+import { grabFrames } from "../../lib/frame-source";
+import { AudioPanel, CleanupPanel } from "./cleanup-panel";
+import { MusicPanel } from "./music-panel";
+import { MUSIC_TEXT, type MusicFile } from "../../lib/music";
+import { useMusicPreview } from "../../lib/use-music";
+import { ThemeSwitch } from "../theme-switch";
+import { DEFAULT_VIEW, VIEWS, showsScript, showsTimeline, type View } from "../../lib/views";
+import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, clampZoom, zoomText } from "../../lib/zoom";
+import { Timeline } from "./timeline";
+import { clipLabel, newClipId, stepTrim, timelineMessage } from "../../lib/timeline";
+import { cutRange, hasRemovals, rangeOf, restoreAllCuts, restoreCutAt } from "../../lib/cuts";
+import { usePlayer } from "../../lib/use-player";
+import { ReframePanel, type AutoState } from "./reframe-panel";
+import { DraftCard } from "./draft-card";
+import { findFaces, liveDeps } from "../../lib/faces";
+import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
+import { useTemplateFont } from "../../lib/use-template-font";
+import { BOX_TEXT, fixForZone, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
+import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
+
+const SAVE_TEXT: Record<SaveState, string> = {
+  saved: "All changes saved", unsaved: "Unsaved changes", saving: "Saving…", offline: "Can't save. Retrying…",
+  conflict: "This project changed in another tab. Reload to continue. Edits since then are not saved.",
+  rejected: "This change could not be saved. Reload the page.",
+};
+const START_TEXT: Record<StartReason, string> = {
+  clip_start: "start of a clip", user_break: "you set this break", sentence_end: "after the end of a sentence", pause: "after a pause", auto: "to keep the caption short and easy to read",
+};
+const PLAYER_TEXT = { load_failed: "The video could not be loaded. Click a word or press Play to try again.", play_blocked: "The browser did not allow playback. Press Play again." };
+const CASE_LABEL: Record<CaseMode, string> = { as_typed: "As typed", upper: "UPPER CASE", lower: "lower case", title: "Capitalised" };
+const PUNCT_LABEL: Record<PunctuationMode, string> = { keep: "Keep", strip: "Remove all", trim_end: "Remove at the end" };
+const FONT_TEXT = "The caption font could not be loaded, so captions use a standard font for now. Choose the template again to retry.";
+const code = (e: unknown) => explain(e instanceof ApiError ? e.code : "network");
+
+export interface PlayRequest { assetId: string; n: number }
+/** Session 15: a draft to build, once the transcript of `assetId` is in the project. `n` makes each request apply once. */
+export interface DraftRequest { assetId: string; n: number; faces: DraftFaces; note: string }
+export interface EditorProps {
+  projectId: string;
+  transcribed: string[];
+  /** Length of each uploaded clip, for previewing a clip that has no transcript yet. */
+  durations: Record<string, number | null>;
+  /** The Play button of a clip in the list. */
+  request: PlayRequest | null;
+  /** Shown in the top bar. */
+  name?: string;
+  /** The upload and clip list, shown under the Media tab. */
+  media?: React.ReactNode;
+  /** Music files uploaded to this project (Session 13). */
+  music?: readonly MusicFile[];
+  /** Build a draft from this video (Session 15). */
+  draft?: DraftRequest | null;
+}
+
+const SPEEDS = [0.5, 1, 1.5, 2] as const;
+const NO_SEGMENTS: readonly Segment[] = [];
+const NO_CAPTIONS: readonly Caption[] = [];
+const NO_MUSIC: readonly MusicFile[] = [];
+
+function fmt(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 100) / 10);
+  return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+}
+
+/** Derived data that depends on a valid project; a broken document shows a message instead of crashing the page. */
+function derive(project: Project | undefined, options: ReturnType<typeof captionOptionsOf>): { segments: readonly Segment[]; captions: readonly Caption[]; timeMap: ReturnType<typeof createTimeMap> | null; error: string } {
+  if (!project || project.sequence.length === 0) return { segments: NO_SEGMENTS, captions: NO_CAPTIONS, timeMap: null, error: "" };
+  try {
+    const timeMap = createTimeMap(project);
+    return { segments: timeMap.segments, captions: deriveCaptions(project, options), timeMap, error: "" };
+  } catch {
+    return { segments: NO_SEGMENTS, captions: NO_CAPTIONS, timeMap: null, error: "The preview is not available for this project." };
+  }
+}
+
+export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, draft = null }: EditorProps) {
+  const [view, setView] = useState<View>(DEFAULT_VIEW);
+  const [leftTab, setLeftTab] = useState<"script" | "media">("script");
+  const [zoom, setZoom] = useState(ZOOM_MIN);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [history, setHistory] = useState<History | null>(null);
+  const [save, setSave] = useState<SaveState>("saved");
+  const [msg, setMsg] = useState("");
+  const [note, setNote] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  // Words picked for cutting: click one, Shift+click another to pick everything between them.
+  const [pick, setPick] = useState<{ anchor: string; to: string } | null>(null);
+  const [raw, setRaw] = useState<{ assetId: string; durationMs: number } | null>(null);
+  // The clip picked on the timeline (Delete removes it).
+  const [clipPick, setClipPick] = useState<string | null>(null);
+  const saver = useRef<ReturnType<typeof createSaver> | null>(null);
+  const path = `/api/projects/${projectId}/document`;
+
+  useEffect(() => {
+    let live = true;
+    api<{ version: number | null; document: unknown }>(path).then((r) => {
+      if (!live) return;
+      const d = readDocument(r);
+      saver.current = createSaver(d.saved, (body) => api(path, { method: "PUT", body }), setSave);
+      setHistory(createHistory(d.project));
+    }).catch(() => live && setMsg("Could not load the script. Reload the page."));
+    const warn = (e: BeforeUnloadEvent) => { if (saver.current?.dirty()) { void saver.current.flush(); e.preventDefault(); } };
+    window.addEventListener("beforeunload", warn);
+    return () => { live = false; window.removeEventListener("beforeunload", warn); saver.current?.dispose(); };
+  }, [path]);
+
+  const loaded = history !== null;
+  const wanted = transcribed.join(",");
+  useEffect(() => {
+    if (!loaded) return;
+    void (async () => {
+      // One at a time, so clips always join the sequence in the order they were transcribed.
+      for (const id of wanted.split(",").filter(Boolean)) {
+        if (history.present.tokens.some((t) => t.assetId === id)) continue;
+        try {
+          const r = await api<{ tokens: Token[] }>(`/api/assets/${id}/transcript`);
+          setHistory((h) => h && mergeTranscript(h, id, r.tokens));
+        } catch (e) { setMsg(code(e)); }
+      }
+    })();
+    // Only when the set of transcripts changes, not on every edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, wanted]);
+
+  const project = history?.present;
+  useEffect(() => { if (project) saver.current?.schedule(project); }, [project]);
+  const items = useMemo(() => (project ? scriptItems(project) : []), [project]);
+  const clipIndex = useMemo(() => buildSourceIndex(items, "clipId"), [items]);
+  // The template decides how long captions may be (SPEC 7), so everything that splits or joins captions uses its limits too.
+  // Session 17: the output shape being looked at. A view, like the safe zones: it is not saved; it decides what Export makes.
+  const [ratio, setRatio] = useState<Ratio>("9:16");
+  const baseTemplate = useMemo(() => resolveTemplate(styleForRatio(project?.captionStyle, ratio)), [project?.captionStyle, ratio]);
+  // Session 16: while the caption box is being dragged, the preview draws it at the pointer; nothing is saved until the drag ends.
+  const [dragBox, setDragBox] = useState<CaptionBox | null>(null);
+  const [zoneId, setZoneId] = useState<ZoneId | null>(null);
+  const size = RATIO_SIZE[ratio];
+  const template = useMemo(() => (dragBox ? resolveTemplate(styleForRatio(withBox(project?.captionStyle, dragBox, ratio), ratio)) : baseTemplate), [dragBox, baseTemplate, project?.captionStyle, ratio]);
+  const options = useMemo(() => captionOptionsOf(baseTemplate), [baseTemplate]);
+  const font = useTemplateFont(baseTemplate);
+  // "Listen" plays the project as it would be with one suggestion applied. Nothing is changed or saved.
+  const [preview, setPreview] = useState<{ id: string; of: Project; project: Project } | null>(null);
+  const previewing = preview && preview.of === project ? preview : null;
+  const shownProject = previewing?.project ?? project;
+  const derived = useMemo(() => derive(shownProject, options), [shownProject, options]);
+  const rawList = useMemo(() => (raw ? rawSegments(raw.assetId, raw.durationMs) : null), [raw]);
+  const segments = rawList ?? derived.segments;
+  const captions = raw ? NO_CAPTIONS : derived.captions;
+  const starts = useMemo(() => new Map<string, StartReason>(derived.captions.map((c) => [`${c.clipId}:${c.firstTokenId}`, c.startReason])), [derived.captions]);
+
+  // Crop keys per clip, read by the player at every frame (Session 14). A clip without keys is Fit.
+  const reframeMap = useMemo(() => new Map<string, readonly ReframeKey[]>((shownProject?.sequence ?? []).flatMap((c) => { const keys = framingKeys(c, ratio); return keys ? [[c.id, keys] as const] : []; })), [shownProject, ratio]);
+  const reframeOf = useCallback((clipId: string) => reframeMap.get(clipId) ?? null, [reframeMap]);
+  const player = usePlayer({
+    reframeOf,
+    ratio,
+    segments,
+    captions,
+    fetchUrl: async (assetId) => (await api<{ videoUrl: string }>(`/api/assets/${assetId}/playback`)).videoUrl,
+    activeOf: (f) => (f.clipId ? wordAtSource(clipIndex, f.clipId, f.srcMs)?.key ?? null : null),
+    template,
+    renderEpoch: font.epoch,
+  });
+  // Handlers run before the next render, so a move that needs the new segment list waits for it here.
+  const afterSegments = useRef<(() => void) | null>(null);
+  const duckBlocks = useMemo(() => (shownProject && shownProject.music && !raw && derived.timeMap ? projectDuckBlocks(shownProject) : []), [shownProject, raw, derived.timeMap]);
+  const musicNow = shownProject?.music && !raw ? shownProject.music : null;
+  const musicPreview = useMusicPreview({
+    music: musicNow, blocks: duckBlocks, durationMs: derived.timeMap?.duration ?? 0, playing: player.playing, at: player.at, rate: player.rate,
+    fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
+  });
+  useEffect(() => { const f = afterSegments.current; afterSegments.current = null; f?.(); }, [segments]);
+  const firstShown = useRef(false);
+  useEffect(() => {
+    if (firstShown.current || raw || derived.segments.length === 0) return;
+    firstShown.current = true;
+    void player.seek(0); // show the first frame and its caption
+  }, [derived.segments, raw, player]);
+
+  const listen = useCallback((s: CleanupSuggestion | null, fillers: CleanupSuggestion[] = []) => {
+    player.pause();
+    if (!s || !project) { setPreview(null); return; }
+    const next = applyCleanup(project, s.kind === "pause" ? [...fillers, s] : [s]);
+    const tm = createTimeMap(next);
+    const from = Math.max(0, timelineOfSource(tm, s.clipId, s.srcMs) - 1000);
+    setRaw(null);
+    setPreview({ id: s.id, of: project, project: next });
+    afterSegments.current = () => void player.seek(from).then(() => player.play());
+  }, [project, player]);
+
+  // The Play button of a clip in the list.
+  const lastRequest = useRef(0);
+  useEffect(() => {
+    if (!request || !loaded || request.n === lastRequest.current) return;
+    lastRequest.current = request.n;
+    const inScript = derived.segments.find((s) => s.assetId === request.assetId);
+    const go = (ms: number) => void player.seek(ms).then(() => player.play());
+    if (inScript) {
+      if (raw) { setRaw(null); afterSegments.current = () => go(inScript.tlStart); } else go(inScript.tlStart);
+      return;
+    }
+    const durationMs = durations[request.assetId];
+    if (!durationMs) { setMsg("This clip is still being prepared."); return; }
+    setRaw({ assetId: request.assetId, durationMs });
+    afterSegments.current = () => go(0);
+  }, [request, loaded, derived.segments, raw, durations, player]);
+
+  const wordByKey = useMemo(() => new Map(items.filter((it) => it.kind === "word").map((it) => [it.key, it] as const)), [items]);
+  const chosen = player.active ? wordByKey.get(player.active) ?? null : null;
+
+  // Read through a ref so the callback keeps one identity and the memoised words do not re-render on every edit.
+  const now = useRef({ timeMap: derived.timeMap, raw, player });
+  now.current = { timeMap: derived.timeMap, raw, player };
+  const jump = useCallback((it: ScriptItem) => {
+    setMsg(""); setNote("");
+    const go = () => { const { timeMap, player: pl } = now.current; if (timeMap) void pl.seek(timelineOfSource(timeMap, it.clipId, it.start)); };
+    if (now.current.raw) { setRaw(null); afterSegments.current = go; } else go();
+  }, []);
+
+  // Clicking a word jumps to it and starts a pick; Shift+click extends the pick; clicking a cut word brings that cut back.
+  const histRef = useRef(history);
+  histRef.current = history;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const click = useCallback((it: ScriptItem, shift: boolean) => {
+    const h = histRef.current;
+    if (it.kind === "gap") {
+      if (!h || now.current.raw) return;
+      // One click undoes what was done to a pause; on an untouched pause it holds it, or lets go.
+      const shortened = restorePause(h.present, it.clipId, it.tokenId);
+      const cutBack = it.removed ? restoreCutAt(h.present, itemsRef.current, it.key) : null;
+      const next = cutBack?.project ?? (shortened !== h.present ? shortened : setHold(h.present, it.tokenId, !it.held));
+      setPick(null); setMsg("");
+      setNote(cutBack ? "Brought the cut back." : shortened !== h.present ? "The pause has its full length again." : it.held ? "This pause can be shortened again." : "Pause held: clean-up will leave it alone.");
+      setHistory(commit(h, next));
+      return;
+    }
+    if (it.removed && h && !now.current.raw) {
+      const r = restoreCutAt(h.present, itemsRef.current, it.key);
+      if (r) { setPick(null); setMsg(""); setNote(`Brought back ${r.words} ${r.words === 1 ? "word" : "words"}.`); setHistory(commit(h, r.project)); }
+      return;
+    }
+    setPick((cur) => (shift && cur && rangeOf(itemsRef.current, cur.anchor, it.key) ? { anchor: cur.anchor, to: it.key } : { anchor: it.key, to: it.key }));
+    jump(it);
+  }, [jump]);
+
+  const capKey = useCallback((which: "split" | "merge") => {
+    if (!history || raw) return;
+    const r = (which === "split" ? splitAtWord : mergeAtWord)(history.present, chosen?.clipId ?? "", chosen?.tokenId ?? null, options);
+    setMsg("");
+    if (r.changed) { setNote(""); setHistory(commit(history, r.project)); } else setNote(r.note ? CAPTION_KEY_MESSAGE[r.note] : "");
+  }, [history, raw, chosen, options]);
+
+  /** Template, case and punctuation are one edit each: undoable, autosaved, and they never touch words or breaks. */
+  const chooseStyle = useCallback((next: CaptionStyleSetting) => {
+    setNote("");
+    setHistory((h) => (!h || sameStyle(h.present.captionStyle, next) ? h : commit(h, setCaptionStyle(h.present, { ...next }))));
+  }, []);
+
+  // Session 16: caption box and safe zones. The box is a STYLE override (one undo step); zones are only a view.
+  // The zone figures are measured on 9:16 screens, so they are offered for that shape only.
+  const zone = zoneId && ratio === "9:16" ? zoneById(zoneId) ?? null : null;
+  const boxNow = useMemo(() => ownBox(baseTemplate), [baseTemplate]);
+  const slowCaptions = useDeferredValue(captions);
+  const worstNow = useMemo(() => worstBlock(makeMeasure(baseTemplate), slowCaptions, size, baseTemplate), [slowCaptions, baseTemplate, font.epoch, size]);
+  const boxIsSet = (ratio === "9:16" ? normalizeCaptionStyle(project?.captionStyle).box : normalizeCaptionStyle(project?.captionStyle).boxes?.[ratio]) !== undefined;
+  const commitBox = useCallback((b: CaptionBox) => chooseStyle(withBox(history?.present.captionStyle, b, ratio)), [chooseStyle, history, ratio]);
+  const nudgeCaption = useCallback((d: Dir) => commitBox(nudgeBox(boxNow, d)), [commitBox, boxNow]);
+  const resetBox = useCallback(() => chooseStyle(withBox(history?.present.captionStyle, null, ratio)), [chooseStyle, history, ratio]);
+  const keepInside = useCallback(() => {
+    if (!zone) return;
+    const worst = worstBlock(makeMeasure(baseTemplate), captions, size, baseTemplate);
+    if (!worst) { setNote("There are no captions to place yet."); return; }
+    const fix = fixForZone(zone, boxNow, worst, baseTemplate);
+    if (!fix.ok) { setNote(BOX_TEXT.tooBig); return; }
+    if (fix.box.cx === boxNow.cx && fix.box.cy === boxNow.cy && fix.box.w === boxNow.w) { setNote(BOX_TEXT.alreadyClear(zone.label)); return; }
+    commitBox(fix.box);
+    setNote(BOX_TEXT.fixed(zone.label));
+  }, [zone, captions, baseTemplate, boxNow, commitBox, size]);
+  const zoneProblem = zone && worstNow ? touchesZone(zone, boxNow, worstNow, baseTemplate) : false;
+
+  // Checks (Session 16, SPEC 13.2): rules with numbers; whatever has to be measured from the video is measured here in the browser.
+  type Measured = Pick<HookInput, "faceFirstMs" | "soundHitMs" | "motion" | "loop" | "why">;
+  const [measured, setMeasured] = useState<Measured>({ why: {} });
+  const [measuring, setMeasuring] = useState(false);
+  const [measuredFor, setMeasuredFor] = useState("");
+  const firstSeg = segments[0], lastSeg = segments[segments.length - 1];
+  const pieceKey = firstSeg && lastSeg && !raw && !previewing ? `${firstSeg.assetId}:${firstSeg.srcStart}:${lastSeg.assetId}:${lastSeg.srcEnd}` : "";
+  useEffect(() => {
+    if (!pieceKey || !firstSeg || !lastSeg) return;
+    let stop = false;
+    const first = { assetId: firstSeg.assetId, srcStart: firstSeg.srcStart, srcEnd: firstSeg.srcEnd };
+    const last = { assetId: lastSeg.assetId, srcStart: lastSeg.srcStart, srcEnd: lastSeg.srcEnd };
+    const t = setTimeout(() => {
+      setMeasuring(true);
+      measureHook(first, last, liveMeasureDeps).catch(() => ({ why: {} }) as Measured).then((m) => { if (!stop) { setMeasured(m); setMeasuring(false); setMeasuredFor(pieceKey); } });
+    }, 800);
+    return () => { stop = true; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pieceKey]);
+  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...measured }), [captions, measured]);
+  const pacing = useMemo(() => pacingReport(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; })), [segments, reframeOf]);
+  const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
+  const preflightList = useMemo(() => preflight({
+    fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
+    pausesLeft: cleanupLeft.filter((x) => x.kind === "pause").length,
+    durationMs: segments.length ? segments[segments.length - 1]!.tlEnd : 0,
+    platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, boxNow, worstNow, baseTemplate) : null })),
+  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio]);
+  const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
+  const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
+  const headSource = useMemo(() => {
+    const s = segments.find((x) => player.timelineMs >= x.tlStart && player.timelineMs < x.tlEnd) ?? segments[segments.length - 1];
+    return s && !raw ? { assetId: s.assetId, srcMs: Math.round(s.srcStart + Math.min(player.timelineMs, s.tlEnd) - s.tlStart) } : null;
+  }, [segments, player.timelineMs, raw]);
+  const readScopes = useCallback(async () => {
+    if (!headSource) return;
+    setScopes((o) => ({ ...o, state: "reading" }));
+    try {
+      const url = (await liveMeasureDeps.playback(headSource.assetId)).videoUrl;
+      const g = await grabFrames(url, [headSource.srcMs / 1000], { w: 160 });
+      setScopes(g.ok ? { state: "ok", frame: g.frames[0]!, why: "" } : { state: "unavailable", frame: null, why: g.reason === "cors" ? MEASURE_TEXT.cors : MEASURE_TEXT.noPicture });
+    } catch { setScopes({ state: "unavailable", frame: null, why: MEASURE_TEXT.noPicture }); }
+  }, [headSource]);
+  // Once the scopes have been read, they follow the playhead when it is parked (not while playing).
+  useEffect(() => {
+    if (scopes.state !== "ok" || player.playing) return;
+    const t = setTimeout(() => void readScopes(), 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [headSource?.assetId, headSource?.srcMs, player.playing]);
+
+  const picked = useMemo(() => {
+    if (!pick) return new Set<string>();
+    return new Set((rangeOf(items, pick.anchor, pick.to) ?? []).map((x) => x.key));
+  }, [pick, items]);
+
+  /** Cut the picked words, or the word being spoken when none is picked. The pauses between picked words go with them. */
+  const cut = useCallback(() => {
+    if (!history || raw) return;
+    const run = pick ? rangeOf(items, pick.anchor, pick.to) : chosen ? [chosen] : null;
+    const next = run ? cutRange(history.present, run) : null;
+    setPick(null);
+    if (!run || !next) { setNote(run ? "Those words are already cut." : "Click the word you want to cut first."); return; }
+    setMsg("");
+    const n = run.filter((x) => x.kind === "word" && !x.removed).length;
+    setNote(`Cut ${n} ${n === 1 ? "word" : "words"}. Click a crossed-out word to bring the cut back.`);
+    setHistory(commit(history, next));
+  }, [history, raw, pick, items, chosen]);
+
+  const restoreAll = useCallback(() => {
+    if (!history) return;
+    const next = restoreAllCuts(history.present);
+    setPick(null);
+    if (!next) return;
+    setNote("Every cut is back.");
+    setHistory(commit(history, next));
+  }, [history]);
+
+  const applySuggestions = useCallback((chosen: CleanupSuggestion[]) => {
+    setPreview(null); setPick(null); setMsg("");
+    setNote(`Removed ${chosen.length}. Click a crossed-out word or a shortened pause to bring it back, or Undo to bring back all of them.`);
+    setHistory((h) => h && commit(h, applyCleanup(h.present, chosen)));
+  }, []);
+  const chooseAudio = useCallback((next: AudioSettings) => {
+    setHistory((h) => h && commit(h, setAudioSettings(h.present, next)));
+  }, []);
+  // Music (Session 13): each change is one undo step and autosaved, like the sound settings.
+  const chooseTrack = useCallback((assetId: string | null) => {
+    setHistory((h) => h && commit(h, assetId === null ? removeMusic(h.present) : setMusicTrack(h.present, assetId)));
+  }, []);
+  const chooseLevels = useCallback((change: { gainDb?: number; duckOn?: boolean; duckAmountDb?: number }) => {
+    setHistory((h) => h && commit(h, setMusicLevels(h.present, change)));
+  }, []);
+
+  // How long each shortened pause now plays, for the script.
+  const shortened = useMemo(() => {
+    const out = new Map<string, number>();
+    const tm = derived.timeMap;
+    if (!tm || !shownProject) return out;
+    const marked = new Set(shownProject.sequence.flatMap((c) => (c.tightened ?? []).map((id) => `${c.id}:${id}`)));
+    if (marked.size === 0) return out;
+    for (const it of items) {
+      if (it.kind !== "gap" || it.removed || it.held) continue;
+      const ms = playedMs(tm, it.clipId, it.start, it.end);
+      if (ms < it.end - it.start) out.set(it.key, ms);
+    }
+    return out;
+  }, [derived.timeMap, shownProject, items]);
+
+  // Timeline edits (Session 12). Each is one undo step, autosaved, and says why when nothing happens.
+  const selectedClip = project?.sequence.some((c) => c.id === clipPick) ? clipPick : null;
+  const timelineEdit = useCallback((run: (p: Project) => TimelineResult, done: string) => {
+    if (!history || raw || previewing) return;
+    const r = run(history.present);
+    setMsg("");
+    if (r.changed) { setNote(done); setPick(null); setHistory(commit(history, r.project)); } else setNote(timelineMessage(r));
+  }, [history, raw, previewing]);
+  const splitNow = useCallback(() => {
+    if (!history) return;
+    const at = splitTokenAt(history.present, keys.current.player.at());
+    if (!at) { setNote("Move the playhead into a clip, away from its very start or end, then press S."); return; }
+    timelineEdit((p) => splitClip(p, at.clipId, at.tokenId, newClipId(p)), "Split the clip at the playhead. Nothing moved, and the captions are unchanged.");
+  }, [history, timelineEdit]);
+  const removeClip = useCallback((id: string | null) => {
+    if (!history || !id) return;
+    if (history.present.sequence.length < 2) { setNote("A project needs at least one clip. Cut words in the script instead."); return; }
+    setClipPick(null);
+    timelineEdit((p) => rippleDeleteClip(p, id), "Removed the clip and closed the gap. Undo brings it back.");
+  }, [history, timelineEdit]);
+  const trimEdge = useCallback((id: string, edge: "start" | "end", tokenId: string) => timelineEdit((p) => trimClip(p, id, edge, tokenId), "Trimmed the clip. Undo brings back what was cut off."), [timelineEdit]);
+  const stepEdge = useCallback((id: string, edge: "start" | "end", direction: "longer" | "shorter") => timelineEdit((p) => stepTrim(p, id, edge, direction), "Trimmed the clip by one word edge. Undo brings it back."), [timelineEdit]);
+  const moveClip = useCallback((id: string, to: number) => {
+    if (!history || to < 0 || to >= history.present.sequence.length) return;
+    timelineEdit((p) => reorderClip(p, id, to), "Moved the clip. Every caption moved with it.");
+  }, [history, timelineEdit]);
+
+  // Framing (Session 14). The panel acts on the clip selected on the timeline, else the clip under the playhead.
+  const atHead = useMemo(() => {
+    if (raw || segments.length === 0) return null;
+    const s = segments.find((x) => player.timelineMs >= x.tlStart && player.timelineMs < x.tlEnd) ?? segments[segments.length - 1]!;
+    return { clipId: s.clipId, srcMs: Math.round(s.srcStart + Math.min(player.timelineMs, s.tlEnd) - s.tlStart) };
+  }, [raw, segments, player.timelineMs]);
+  const targetId = selectedClip ?? atHead?.clipId ?? null;
+  const targetClip = project?.sequence.find((c) => c.id === targetId) ?? null;
+  const targetSrcMs = atHead && atHead.clipId === targetId ? atHead.srcMs : null;
+  const [auto, setAuto] = useState<AutoState>({ kind: "idle", text: "" });
+  const autoStop = useRef({ cancelled: false });
+  useEffect(() => () => { autoStop.current.cancelled = true; }, []);
+  const reframeEdit = useCallback((run: (p: Project) => ReframeResult, done: string) => {
+    if (!history || raw || previewing) return;
+    const r = run(history.present);
+    setMsg("");
+    if (r.changed) { setNote(done); setHistory(commit(history, r.project)); } else setNote(r.note ? REFRAME_MESSAGE[r.note] : "");
+  }, [history, raw, previewing]);
+  const fillClip = useCallback(() => {
+    if (!project || !targetClip) return;
+    const range = clipSourceRange(project, targetClip);
+    if (range) reframeEdit((p) => setReframeKey(p, targetClip.id, range.start, X_SCALE / 2, ratio), "Filling the frame. Move the position slider to choose what shows.");
+  }, [project, targetClip, reframeEdit, ratio]);
+  const fitClip = useCallback(() => { if (targetClip) reframeEdit((p) => setReframeKeys(p, targetClip.id, null, ratio), "Back to the whole picture. Undo brings the crop positions back."); }, [targetClip, reframeEdit, ratio]);
+  const followClip = useCallback(() => { if (targetClip && ratio !== "9:16") reframeEdit((p) => followNineSixteen(p, targetClip.id, ratio), `${ratio} uses the 9:16 framing again.`); }, [targetClip, reframeEdit, ratio]);
+  // The exact playhead at this moment (the shown time moves in tenths of a second), as a time in this clip's video.
+  const exactSrcMs = useCallback(() => {
+    if (!targetClip) return null;
+    const ms = keys.current.player.at();
+    const s = segments.find((x) => x.clipId === targetClip.id && ms >= x.tlStart && ms <= x.tlEnd);
+    return s ? Math.round(s.srcStart + ms - s.tlStart) : targetSrcMs;
+  }, [targetClip, targetSrcMs, segments]);
+  const setCropPercent = useCallback((pct: number) => {
+    const at = exactSrcMs();
+    if (targetClip && at !== null) reframeEdit((p) => setReframeKey(p, targetClip.id, at, xOfPercent(pct), ratio), "Set the crop position at the playhead.");
+  }, [targetClip, exactSrcMs, reframeEdit, ratio]);
+  const setCropHeight = useCallback((pct: number) => {
+    const at = exactSrcMs();
+    if (!targetClip || at === null) return;
+    const x = clampX(pathAt(framingKeys(targetClip, ratio) ?? [], at));
+    reframeEdit((p) => setReframeKey(p, targetClip.id, at, x, ratio, xOfPercent(pct)), "Set the crop height at the playhead.");
+  }, [targetClip, exactSrcMs, reframeEdit, ratio]);
+  const removeCropKey = useCallback((t: number) => { if (targetClip) reframeEdit((p) => removeReframeKey(p, targetClip.id, t, ratio), "Removed that crop position."); }, [targetClip, reframeEdit, ratio]);
+  const goCropKey = useCallback((t: number) => { const tm = derived.timeMap; if (tm && targetClip) void player.seek(timelineOfSource(tm, targetClip.id, t)); }, [derived.timeMap, targetClip, player]);
+  const autoReframe = useCallback(async () => {
+    if (!targetClip || !history || raw || previewing || auto.kind === "working") return;
+    const clipId = targetClip.id;
+    autoStop.current = { cancelled: false };
+    setAuto({ kind: "working", text: "" });
+    const r = await findFaces(targetClip.assetId, liveDeps, autoStop.current);
+    if (autoStop.current.cancelled) return;
+    if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
+    const path = planReframe(r.track, size.width, size.height);
+    if (!path) { setAuto({ kind: "problem", text: REFRAME_TEXT.noFace }); return; }
+    // The newest history (the edit may have moved on while the faces were being found), read now, not inside an updater.
+    const h = histRef.current;
+    const res = h ? applyReframePath(h.present, clipId, path, ratio) : null;
+    if (h && res?.changed) setHistory(commit(h, res.project));
+    setAuto(res?.changed ? { kind: "done", text: "The crop now follows the main face. Adjust any position, or Undo to go back." } : { kind: "problem", text: "That clip is no longer in the timeline." });
+  }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
+
+  // The draft (Session 15): built once the transcript is in the project, as ONE commit, so one Undo takes all of it back.
+  const [draftInfo, setDraftInfo] = useState<{ report: DraftReport; note: string; result: Project | null; rejected: ReadonlySet<string>; problem: NonNullable<HookResult["note"]> | null } | null>(null);
+  const draftDone = useRef(0);
+  useEffect(() => {
+    if (!draft || !history || draft.n === draftDone.current) return;
+    if (!history.present.tokens.some((t) => t.assetId === draft.assetId)) return; // the transcript is still being merged: runs again when it is
+    draftDone.current = draft.n;
+    const r = applyDraft(history.present, draft.assetId, draft.faces);
+    if (r.changed) setHistory(commit(history, r.project));
+    setDraftInfo({ report: r.report, note: draft.note, result: r.changed ? r.project : null, rejected: new Set(), problem: null });
+    setLeftTab("script");
+  }, [draft, history]);
+  const hook = useMemo(() => (project && draftInfo ? suggestHooks(project, draftInfo.rejected, 1)[0] ?? null : null), [project, draftInfo]);
+  const rejectHook = useCallback((c: HookCandidate) => setDraftInfo((d) => d && { ...d, rejected: new Set([...d.rejected, c.id]), problem: null }), []);
+  const useHook = useCallback((c: HookCandidate) => {
+    const h = histRef.current;
+    if (!h || raw || previewing) return;
+    const r = acceptHook(h.present, c);
+    if (r.changed) { setHistory(commit(h, r.project)); setNote("Moved to the start. Undo puts it back."); setDraftInfo((d) => d && { ...d, problem: null }); }
+    else setDraftInfo((d) => d && { ...d, problem: r.note ?? "no_change" });
+  }, [raw, previewing]);
+  const undoDraft = useCallback(() => setHistory((h) => (h && draftInfo?.result && h.present === draftInfo.result ? undo(h) : h)), [draftInfo]);
+
+  const finish = useCallback((tokenId: string, text: string | null) => {
+    setEditing(null);
+    if (text === null) return;
+    setHistory((h) => {
+      if (!h) return h;
+      const r = tryEditWord(h.present, tokenId, text);
+      setMsg(r.error ? WORD_EDIT_MESSAGE[r.error] : "");
+      return commit(h, r.project);
+    });
+  }, []);
+
+  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip });
+  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip };
+  useEffect(() => {
+    const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
+    // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
+    const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || !!t.closest(".script, .stage") || t.matches("input[type='range']");
+    const down = (e: KeyboardEvent) => {
+      if (typing(e.target)) return;
+      if (e.ctrlKey || e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k !== "z" && k !== "y") return;
+        e.preventDefault();
+        setHistory((h) => h && (k === "y" || e.shiftKey ? redo(h) : undo(h)));
+        return;
+      }
+      if (e.altKey || e.repeat) return;
+      // A focused pause button keeps Enter and Space for itself, so it works from the keyboard.
+      if ((e.key === "Enter" || e.key === " ") && e.target instanceof HTMLElement && e.target.matches(".gap")) return;
+      const { capKey: ck, player: pl, cut: cutNow, splitNow: splitHere, removeClip: dropClip, selectedClip: pickedClip } = keys.current;
+      const k = e.key.toLowerCase();
+      if (e.key === "Enter" && ours(e.target)) { e.preventDefault(); ck("split"); }
+      else if (e.key === "Backspace" && ours(e.target)) { e.preventDefault(); ck("merge"); }
+      else if (e.key === "Delete" && (ours(e.target) || (e.target instanceof HTMLElement && !!e.target.closest(".timeline")))) {
+        e.preventDefault();
+        if (pickedClip && e.target instanceof HTMLElement && e.target.closest(".timeline")) dropClip(pickedClip); else cutNow();
+      }
+      else if (k === "s") splitHere();
+      else if (e.key === " " && ours(e.target)) { e.preventDefault(); pl.toggle(); }
+      else if (k === "k") pl.pause();
+      else if (k === "l") { if (pl.isPlaying()) pl.setRate(pl.rate >= 2 ? 1 : pl.rate + 0.5); else void pl.play(); }
+      else if (k === "j") void pl.seek(Math.max(0, pl.at() - 1000));
+    };
+    // A focused button also "clicks" on Space-up; stop that for words.
+    const up = (e: KeyboardEvent) => { if (e.key === " " && e.target instanceof HTMLElement && e.target.closest(".script") && !e.target.matches(".gap")) e.preventDefault(); };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
+  }, []);
+
+  // The stage (video and canvas) is always on the page, even while the script loads: the player attaches to it once, on mount.
+  const duration = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
+  const shown = derived.error || (player.problem ? PLAYER_TEXT[player.problem] : "") || msg || (font.problem ? FONT_TEXT : "");
+  // What the chosen template says by itself, shown in the "template's own" choices.
+  const ownText = (templateById(template.id) ?? template).text;
+  const ready = !!history && items.length > 0;
+  const saveClass = save === "saved" || save === "saving" || save === "unsaved" ? "muted" : "error";
+  return (
+    <section aria-label="Preview and script" className="shell" data-view={view}>
+      <header className="topbar" onKeyDown={(e) => { if (e.key === "Escape" && exportOpen) { setExportOpen(false); } }}>
+        <a className="brand" href="/" title="Back to your projects">Reelwright</a>
+        {name && <span className="name" title={name}>{name}</span>}
+        <span className={saveClass} role="status">{SAVE_TEXT[save]}</span>
+        <div className="seg" role="group" aria-label="View">
+          {VIEWS.map((v) => <button key={v.id} aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>)}
+        </div>
+        <span className="spacer" />
+        <button className="secondary" disabled={!history?.past.length} onClick={() => history && setHistory(undo(history))}>Undo</button>
+        <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>
+        <ThemeSwitch />
+        <button aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
+        {ready && history && (
+          <div id="export-pop" className="export-pop" hidden={!exportOpen}>
+            <ExportPanel ratio={ratio} onMeasured={setLastExport} projectId={projectId} ready={save === "saved" && !raw && !derived.error && !!derived.timeMap}
+              whyNot={raw ? "Go back to the script to export." : derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
+              savedVersion={() => saver.current?.version() ?? null} />
+          </div>
+        )}
+      </header>
+
+      <div className="cols">
+        <aside className="panel left" aria-label="Script panel" hidden={!showsScript(view)}>
+          <div className="tabs" role="tablist" aria-label="Left panel">
+            <button role="tab" aria-selected={leftTab === "script"} onClick={() => setLeftTab("script")}>Script</button>
+            {media && <button role="tab" aria-selected={leftTab === "media"} onClick={() => setLeftTab("media")}>Media</button>}
+          </div>
+          <div hidden={leftTab !== "script"}>
+            <h2>Script</h2>
+            {!history && !msg && <p className="muted">Loading script…</p>}
+            {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
+            {history && items.length > 0 && (
+              <>
+                <div className="row">
+                  <button className="secondary" disabled={!!raw || (!pick && !chosen)} onClick={() => cut()} title="Delete">{picked.size > 1 ? "Cut the picked words" : "Cut this word"}</button>
+                  <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("split")} title="Enter">Start a caption on this word</button>
+                  <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("merge")} title="Backspace">Join with the caption before</button>
+                  <button className="secondary" disabled={!hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
+                </div>
+                {draftInfo && (
+                  <DraftCard report={draftInfo.report} note={draftInfo.note} hook={hook} canUndoDraft={!!draftInfo.result && history.present === draftInfo.result} disabled={!!raw || !!previewing}
+                    hookProblem={draftInfo.problem} onUndoDraft={undoDraft} onAcceptHook={useHook} onRejectHook={rejectHook} onDismiss={() => setDraftInfo(null)} />
+                )}
+                <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
+                <div className="script">
+                  {items.map((it, i) => (
+                    <Fragment key={it.key}>
+                      <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />
+                    </Fragment>
+                  ))}
+                </div>
+                <details className="help">
+                  <summary>Keys and tips</summary>
+                  <p className="muted">
+                    Click a word to jump to it; Shift+click another to pick everything between. Delete cuts the picked words (or the word being spoken); a crossed-out word is a cut, and one click brings it back. Enter starts a caption on the word being spoken; Backspace joins its caption to the one before.
+                    Space plays and pauses, K pauses, L plays (again to speed up), J goes back a second. Double-click or F2 fixes a spelling. Click a pause to hold it, or to bring back a removed one.
+                  </p>
+                </details>
+              </>
+            )}
+          </div>
+          {media && <div hidden={leftTab !== "media"}>{media}</div>}
+        </aside>
+
+        <section className="panel center" aria-label="Preview">
+          <div className="preview-head">
+            <h2>Preview</h2>
+            <div className="seg" role="group" aria-label="Shape">
+              {RATIOS.map((r) => <button key={r} aria-pressed={ratio === r} onClick={() => { setRatio(r); setDragBox(null); }}>{r}</button>)}
+            </div>
+          </div>
+          <div className="stage-wrap">
+            <div className="stage" data-testid="stage" data-ratio={ratio} style={{ "--ar": size.width / size.height } as React.CSSProperties}>
+              <video ref={player.video} playsInline preload="metadata" aria-label="Video preview" />
+              <video ref={player.video2} playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="standby-video" />
+              <audio ref={musicPreview.audio} preload="auto" data-testid="music-audio" hidden />
+              <canvas ref={player.canvas} width={player.size.width} height={player.size.height} aria-hidden="true" data-testid="captions" />
+              {zone && <ZoneOverlay zone={zone} />}
+              {ready && !raw && (
+                <CaptionFrame box={dragBox ?? boxNow} height={player.block ? (player.block.bottom - player.block.top) / size.height : 0.08}
+                  top={player.block && !dragBox ? player.block.top / size.height : null} disabled={!!previewing}
+                  onDraft={setDragBox} onCommit={commitBox} />
+              )}
+            </div>
+          </div>
+          <div className="row transport">
+            <button disabled={duration === 0} onClick={() => player.toggle()}>{player.playing ? "Pause" : "Play"}</button>
+            <input type="range" aria-label="Position" min={0} max={duration} step={10} value={Math.min(player.timelineMs, duration)} disabled={duration === 0}
+              onChange={(e) => void player.seek(Number(e.currentTarget.value))} />
+            <span className="muted time" data-testid="time">{fmt(player.timelineMs)} / {fmt(duration)}{player.rate !== 1 ? ` · ${player.rate}×` : ""}</span>
+          </div>
+          <div className="stage-tools">
+            <div className="speed" role="group" aria-label="Playback speed">
+              {SPEEDS.map((r) => <button key={r} aria-pressed={player.rate === r} disabled={duration === 0} onClick={() => player.setRate(r)}>{r}×</button>)}
+            </div>
+            {ratio === "9:16" ? <ZoneSwitch zone={zoneId} onChange={setZoneId} /> : <span className="muted zones">Safe zones are for 9:16.</span>}
+          </div>
+          {shown && <p className="error status-line" role="alert">{shown}</p>}
+          {note && <p className="muted status-line" role="status">{note}</p>}
+        </section>
+
+        <aside className="panel inspector" aria-label="Inspector">
+          {history && items.length > 0 ? (
+            <>
+              <section aria-label="Caption style">
+                <h2>Caption style</h2>
+                <div className="field"><label htmlFor="cap-template">Template</label>
+                  <select id="cap-template" value={normalizeCaptionStyle(history.present.captionStyle).templateId} onChange={(e) => chooseStyle(withTemplate(history.present.captionStyle, e.currentTarget.value))}>
+                    {TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select></div>
+                <div className="field"><label htmlFor="cap-letters">Letters</label>
+                  <select id="cap-letters" value={normalizeCaptionStyle(history.present.captionStyle).case ?? ""} onChange={(e) => chooseStyle(withCase(history.present.captionStyle, e.currentTarget.value === "" ? null : (e.currentTarget.value as CaseMode)))}>
+                    <option value="">Template's own ({CASE_LABEL[ownText.case]})</option>
+                    {CASE_MODES.map((m) => <option key={m} value={m}>{CASE_LABEL[m]}</option>)}
+                  </select></div>
+                <div className="field"><label htmlFor="cap-punctuation">Punctuation</label>
+                  <select id="cap-punctuation" value={normalizeCaptionStyle(history.present.captionStyle).punctuation ?? ""} onChange={(e) => chooseStyle(withPunctuation(history.present.captionStyle, e.currentTarget.value === "" ? null : (e.currentTarget.value as PunctuationMode)))}>
+                    <option value="">Template's own ({PUNCT_LABEL[ownText.punctuation]})</option>
+                    {PUNCTUATION_MODES.map((m) => <option key={m} value={m}>{PUNCT_LABEL[m]}</option>)}
+                  </select></div>
+                <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
+              </section>
+              <section aria-label="Caption position">
+                <h2>Caption position</h2>
+                <p className="muted">Drag the frame on the preview, or use the buttons. This is a style only: your words and breaks do not change.</p>
+                <div className="nudges" role="group" aria-label="Move the caption box">
+                  {([["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["narrower", "Narrower"], ["wider", "Wider"]] as const).map(([d, label]) => (
+                    <button key={d} className="secondary" disabled={!!previewing} onClick={() => nudgeCaption(d)}>{label}</button>
+                  ))}
+                </div>
+                <div className="row">
+                  <button className="secondary" disabled={!boxIsSet || !!previewing} onClick={resetBox}>{ratio === "9:16" ? "Template's own place" : "Same place as 9:16"}</button>
+                  {zone && <button className="secondary" disabled={!!previewing} onClick={keepInside}>Keep captions clear of {zone.label}</button>}
+                </div>
+                {zone && zoneProblem && <p className="warn" role="status" data-testid="zone-warning">The longest caption reaches into the {zone.label} area (hatched on the preview).</p>}
+                {zone && !zoneProblem && worstNow && <p className="muted" role="status" data-testid="zone-ok">Every caption stays clear of the {zone.label} area.</p>}
+                {zone && <p className="muted">{zone.label} figures: {zone.basis} Checked on {zone.checkedOn}.</p>}
+              </section>
+              <ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} preflight={preflightList}
+                loudness={lastExport ? { loudness: lastExport.loudness, stale: lastExport.docVersion < (history?.present.version ?? 0) } : null}
+                scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} />
+              <section aria-label="Framing">
+                <h2>Framing</h2>
+                <ReframePanel clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
+                  onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
+              </section>
+              <section aria-label="Sound">
+                <h2>Sound</h2>
+                <AudioPanel project={history.present} setAudio={chooseAudio} />
+              </section>
+              <section aria-label="Music">
+                <h2>Music</h2>
+                <MusicPanel project={history.present} files={musicFiles} setTrack={chooseTrack} setLevels={chooseLevels} problem={musicPreview.problem ? MUSIC_TEXT.playFailed : ""} />
+              </section>
+            </>
+          ) : <p className="muted">Caption and sound settings appear here once there is a script.</p>}
+        </aside>
+      </div>
+
+      <section className="bottom" aria-label="Timeline panel" hidden={!showsTimeline(view)}>
+        <div className="tl-toolbar">
+          <button className="secondary" disabled={!ready || !!raw || !derived.timeMap} onClick={() => splitNow()} title="S">Split clip at the playhead</button>
+          <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => removeClip(selectedClip)} title="Delete, with a clip selected on the timeline">Remove the selected clip</button>
+          <span className="zoom">
+            <label>Zoom <input type="range" aria-label="Timeline zoom" min={ZOOM_MIN} max={ZOOM_MAX} step={ZOOM_STEP} value={zoom} onChange={(e) => setZoom(clampZoom(Number(e.currentTarget.value)))} /></label>
+            <span className="muted time" data-testid="zoom-text">{zoomText(zoom)}</span>
+            <button className="secondary" aria-pressed={zoom === ZOOM_MIN} onClick={() => setZoom(ZOOM_MIN)}>Fit</button>
+          </span>
+        </div>
+        {history && !raw && derived.timeMap && shownProject && (
+          <Timeline ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
+            music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
+            select={setClipPick} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} />
+        )}
+      </section>
+    </section>
+  );
+}
+
+interface WordProps { it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; selected: boolean; editing: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null) => void }
+
+const Word = memo(function Word({ it, shortMs, startReason, active, selected, editing, click, edit, finish }: WordProps) {
+  const cancelled = useRef(false);
+  if (it.kind === "gap") {
+    const len = `${((it.end - it.start) / 1000).toFixed(1)}s`;
+    const short = shortMs === null ? null : `${(shortMs / 1000).toFixed(2)}s`;
+    const state = it.removed ? "cut" : short ? "shortened" : it.held ? "held" : "";
+    const title = it.removed ? "Pause (cut). Click to bring it back" : short ? "Shortened pause. Click for its full length" : it.held ? "Held pause. Click to let clean-up shorten it" : "Pause. Click to hold it";
+    return (
+      <>
+        <button className={`gap ${state}`} title={title} data-key={it.key} aria-label={`Pause ${len}${state ? `, ${state}` : ""}${short ? ` to ${short}` : ""}`}
+          onClick={() => click(it, false)}>{short ? `${len} → ${short}` : it.held && !it.removed ? `${len} held` : len}</button>{" "}
+      </>
+    );
+  }
+  const marker = startReason ? <span className={`capbreak ${startReason}`} title={`A caption starts here: ${START_TEXT[startReason]}`} data-caption-start={startReason} /> : null;
+  if (editing) {
+    return (
+      <>
+        {marker}
+        <input autoFocus defaultValue={it.text} aria-label="Edit word" size={Math.max(3, it.text.length + 1)}
+          onFocus={(e) => { cancelled.current = false; e.currentTarget.select(); }}
+          onBlur={(e) => finish(it.tokenId, cancelled.current ? null : e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") cancelled.current = true;
+            if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
+          }} />
+      </>
+    );
+  }
+  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}`;
+  return (
+    <>
+      {marker}
+      <button className={cls} title={it.removed ? "Cut. Click to bring it back" : it.lowConfidence ? "The transcriber was unsure of this word" : undefined} data-key={it.key}
+        {...(it.removed ? { "aria-label": `${it.text} (cut, click to bring back)`, "data-cut": "true" } : {})}
+        onClick={(e) => click(it, e.shiftKey)} onDoubleClick={() => edit(it.key)} onKeyDown={(e) => { if (e.key === "F2") edit(it.key); }}>{it.text}</button>{" "}
+    </>
+  );
+});

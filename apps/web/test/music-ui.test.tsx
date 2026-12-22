@@ -103,8 +103,7 @@ describe("the Music panel", () => {
     await waitFor(() => expect(track().value).toBe("M"));
     expect(screen.getByTestId("music-level-text").textContent).toBe("-18 dB");
     expect(screen.getByTestId("music-duck-text").textContent).toBe("12 dB");
-    await waitFor(() => expect(puts).toBeGreaterThan(0), { timeout: 8000 });
-    expect(lastMusic()).toEqual({ assetId: "M", gainDb: -18, duck: { on: true, amountDb: 12 } });
+    await waitFor(() => expect(lastMusic()).toEqual({ assetId: "M", gainDb: -18, duck: { on: true, amountDb: 12 } }), { timeout: 8000 });
   });
 
   it("the level and the duck settings change the project; switching ducking off disables the amount", async () => {

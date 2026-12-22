@@ -104,8 +104,10 @@ describe("Fit and Fill", () => {
     expect(btn("Fill the frame").getAttribute("aria-pressed")).toBe("true");
     expect(slider().value).toBe("50");
     expect(screen.getAllByTestId("tl-key")).toHaveLength(1);
-    await waitFor(() => expect(puts).toBeGreaterThan(0), { timeout: 8000 });
-    expect(keysInSaved()).toEqual([{ t: 0, x: 5000 }]);
+    // Wait for the save that holds this edit, not just for any save.
+    await waitFor(() => {
+      expect(keysInSaved()).toEqual([{ t: 0, x: 5000 }]);
+    }, { timeout: 8000 });
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(fitOf()).toBe("contain"));
     expect(screen.queryAllByTestId("tl-key")).toHaveLength(0);
@@ -144,11 +146,13 @@ describe("keys and the position control", () => {
     expect(screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled")).toBe(true);
     fireEvent.pointerUp(slider());
     await waitFor(() => expect(screen.getAllByTestId("tl-key")).toHaveLength(2));
-    await waitFor(() => expect(puts).toBeGreaterThan(0), { timeout: 8000 });
-    const k = keysInSaved()!;
-    expect(k).toHaveLength(2);
-    expect(k[1]!.x).toBe(8000);
-    expect(Math.abs(k[1]!.t - 1200)).toBeLessThanOrEqual(40);
+    // Wait for the save that holds this edit, not just for any save.
+    await waitFor(() => {
+      const k = keysInSaved()!;
+      expect(k).toHaveLength(2);
+      expect(k[1]!.x).toBe(8000);
+      expect(Math.abs(k[1]!.t - 1200)).toBeLessThanOrEqual(40);
+    }, { timeout: 8000 });
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(screen.getAllByTestId("tl-key")).toHaveLength(1));
   });
@@ -196,9 +200,11 @@ describe("Auto-reframe", () => {
     expect(fitOf()).toBe("cover");
     expect(screen.getByTestId("reframe-status").textContent).toContain("main face");
     // the face moves from the left third to the right third: the crop ends to the right of where it started
-    await waitFor(() => expect(puts).toBeGreaterThan(0), { timeout: 8000 });
-    const k = keysInSaved()!;
-    expect(k[k.length - 1]!.x).toBeGreaterThan(k[0]!.x + 2000);
+    // Wait for the save that holds this edit, not just for any save.
+    await waitFor(() => {
+      const k = keysInSaved()!;
+      expect(k[k.length - 1]!.x).toBeGreaterThan(k[0]!.x + 2000);
+    }, { timeout: 8000 });
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(fitOf()).toBe("contain"));
     expect(screen.queryAllByTestId("tl-key")).toHaveLength(0);

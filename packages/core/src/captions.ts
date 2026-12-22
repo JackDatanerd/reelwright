@@ -124,8 +124,10 @@ export function deriveCaptions(p: Project, options?: CaptionOptions): Caption[] 
     });
     // Hold: stay up a little after the last word, never into the next caption or past the clip.
     const clipEnd = tm.clipEnd(clip.id);
+    const ends = new Set(tokens.filter((t) => t.estimated).map((t) => t.id));
     mine.forEach((c, k) => {
-      if (opts.exact) return;
+      // An estimated end was not measured: it is the cue's own end (SRT paste, 18b) or a hand-added word. Add nothing to it.
+      if (opts.exact || ends.has(c.lastTokenId)) return;
       const limit = mine[k + 1]?.start ?? clipEnd;
       c.hold = Math.max(0, Math.min(opts.holdMs, limit - c.wordEnd));
       c.end = c.wordEnd + c.hold;

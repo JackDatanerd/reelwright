@@ -32,3 +32,4 @@ export * from "./hook";
 export * from "./draft";
 export * from "./checks";
 export * from "./sections";
+export * from "./paste";

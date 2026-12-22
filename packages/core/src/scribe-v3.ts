@@ -98,7 +98,8 @@ export class ScribeV3Transcriber implements Transcriber {
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.modelId = opts.modelId ?? SCRIBE_MODEL_ID;
     this.tagAudioEvents = opts.tagAudioEvents ?? true;
-    this.fetchImpl = opts.fetch ?? fetch;
+    // Wrapped, not stored: calling the global fetch as a method of this object throws "Illegal invocation" in Cloudflare Workers.
+    this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init));
     this.timeoutMs = opts.timeoutMs ?? 8 * 60 * 1000;
   }
 

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildTokens, parseScribeResponse, ScribeV3Transcriber, TranscriberError } from "../src";
 
 const fixture = JSON.parse(readFileSync(new URL("../fixtures/scribe-v3-invented.json", import.meta.url), "utf8"));
@@ -135,5 +135,17 @@ describe("ScribeV3Transcriber timeout", () => {
     const err = await new ScribeV3Transcriber({ apiKey: "k", fetch: f, timeoutMs: 20 }).transcribe({ audio }).catch((e) => e);
     expect(err).toBeInstanceOf(TranscriberError);
     expect(err.code).toBe("network");
+  });
+});
+
+describe("the default fetch", () => {
+  it("is not called with the transcriber as `this` (Cloudflare Workers refuses that)", async () => {
+    let self: unknown = "never called";
+    vi.stubGlobal("fetch", function (this: unknown) { self = this; return Promise.resolve(new Response("no", { status: 401 })); });
+    try {
+      const t = new ScribeV3Transcriber({ apiKey: "k" });
+      await expect(t.transcribe({ audio: { data: new Uint8Array([1]), mimeType: "audio/wav", filename: "a.wav" } })).rejects.toMatchObject({ code: "http", status: 401 });
+      expect(self === undefined || self === globalThis).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

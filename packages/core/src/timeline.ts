@@ -98,6 +98,14 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
     let first: Clip = { ...baseClip, removed: baseClip.removed.filter(inA) };
     let second: Clip = { ...baseClip, id: newClipId, firstTokenId: tokenId, removed: baseClip.removed.filter((id) => !inA(id)) };
     first.lastTokenId = prevTok.id;
+    if (baseClip.cutAt) {
+      // Each half keeps the nudged ends of its own words.
+      for (const [half, mine] of [[first, true], [second, false]] as const) {
+        const own = Object.entries(baseClip.cutAt).filter(([id]) => inA(id) === mine);
+        if (own.length) half.cutAt = Object.fromEntries(own);
+        else delete half.cutAt;
+      }
+    }
     first = withoutKeys(first, ["tightened", "spanEnd", "reframe", "reframeAt"]);
     second = withoutKeys(second, ["tightened", "spanStart", "reframe", "reframeAt"]);
     if (baseClip.reframe) {
@@ -163,6 +171,11 @@ export function trimClip(p: Project, clipId: string, edge: "start" | "end", toke
     removed: clip.removed.filter((id) => keep.has(id)),
   };
   delete next.tightened;
+  if (clip.cutAt) {
+    const own = Object.entries(clip.cutAt).filter(([id]) => keep.has(id));
+    if (own.length) next.cutAt = Object.fromEntries(own);
+    else delete next.cutAt;
+  }
   const tight = (clip.tightened ?? []).filter((id) => keep.has(id));
   if (tight.length) next.tightened = tight;
   delete next[edge === "start" ? "spanStart" : "spanEnd"];

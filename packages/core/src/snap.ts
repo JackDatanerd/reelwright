@@ -8,7 +8,7 @@ import type { Project } from "./types";
 /** A drag within this many ms of a snap point lands exactly on it. */
 export const SNAP_TOLERANCE_MS = 80;
 
-export type SnapKind = "zero" | "clip_start" | "clip_end" | "caption_start" | "caption_end" | "playhead";
+export type SnapKind = "zero" | "clip_start" | "clip_end" | "caption_start" | "caption_end" | "playhead" | "beat";
 
 export interface SnapPoint {
   ms: number;
@@ -21,6 +21,8 @@ export interface SnapOptions {
   /** Points that belong to this clip are left out (so a clip being dragged does not snap to itself). */
   excludeClipId?: string;
   captions?: CaptionOptions;
+  /** Session 19: beat times, when snap to beats is on. */
+  beats?: readonly number[];
 }
 
 export function snapPoints(p: Project, options: SnapOptions = {}): SnapPoint[] {
@@ -34,6 +36,7 @@ export function snapPoints(p: Project, options: SnapOptions = {}): SnapPoint[] {
     if (c.clipId === options.excludeClipId) continue;
     out.push({ ms: c.start, kind: "caption_start", clipId: c.clipId }, { ms: c.wordEnd, kind: "caption_end", clipId: c.clipId });
   }
+  for (const ms of options.beats ?? []) if (ms <= tm.duration) out.push({ ms, kind: "beat" });
   if (options.playheadMs !== undefined) out.push({ ms: options.playheadMs, kind: "playhead" });
   return out;
 }

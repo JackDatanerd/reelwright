@@ -1,7 +1,7 @@
 import { CoreError } from "./errors";
 import { assertValidProject } from "./validate";
 import { quietStretches, tightHole } from "./quiet";
-import type { Clip, Project } from "./types";
+import type { Clip, Project, Token } from "./types";
 
 // SPEC 4: all mapping between source and timeline time goes through this module.
 //
@@ -106,7 +106,49 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
     cursor = Math.max(cursor, he);
   }
   if (spanEnd > cursor) out.push([cursor, spanEnd]);
+
+  // Session 19: nudged cuts.
+  if (clip.cutAt) {
+    out.forEach((piece, i) => {
+      const word = lastWordIn(p, clip.id, piece[0], piece[1]);
+      const end = word ? clip.cutAt![word.id] : undefined;
+      if (word === null || end === undefined) return;
+      const { lo, hi } = cutBounds(p, word);
+      const next = out[i + 1];
+      if (end >= lo && end <= hi && end > piece[0] && (next === undefined || end < next[0])) piece[1] = end;
+    });
+  }
   return out;
+}
+
+/** The last surviving word of a clip that is heard in the source span [from, to). */
+export function lastWordIn(p: Project, clipId: string, from: number, to: number): Token | null {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip) return null;
+  const first = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
+  const cut = new Set(clip.removed);
+  for (let i = p.tokens.findIndex((t) => t.id === clip.lastTokenId); i >= first; i--) {
+    const t = p.tokens[i]!;
+    if (t.kind === "word" && !cut.has(t.id) && t.start < to && t.end > from) return t;
+  }
+  return null;
+}
+
+/**
+ * How far the end of the piece that ends with `word` may be moved (source ms): no earlier than the word's end (or the
+ * end of a held pause after it), and no later than one crossfade before the next word starts, whether that word is
+ * cut or not. So it only ever moves through silence. `lo > hi` means there is no room at all.
+ */
+export function cutBounds(p: Project, word: Token): { lo: number; hi: number; nextWord: Token | null } {
+  let lo = word.end;
+  let last = word.end;
+  for (let i = p.tokens.indexOf(word) + 1; i < p.tokens.length && p.tokens[i]!.assetId === word.assetId; i++) {
+    const t = p.tokens[i]!;
+    if (t.kind === "word") return { lo, hi: t.start - CROSSFADE_MS, nextWord: t };
+    if (t.hold === true) lo = t.end;
+    last = t.end;
+  }
+  return { lo, hi: last, nextWord: null };
 }
 
 export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap {

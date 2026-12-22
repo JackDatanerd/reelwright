@@ -2,6 +2,8 @@
 // is a score or a prediction of how a video will do. Pure: whatever has to be measured from a picture, the sound or the
 // faces is measured elsewhere and handed in; a missing measurement is "unknown", never a guess.
 
+import { BEAT_TOLERANCE_MS } from "./beat-cuts";
+
 export type CheckStatus = "pass" | "fail" | "unknown";
 export interface Check { id: string; label: string; status: CheckStatus; detail: string }
 
@@ -90,6 +92,8 @@ export interface HookInput {
   soundHitMs?: number | null;
   motion?: number;
   loop?: number;
+  /** Session 19: how far the last cut is from the nearest beat (ms). Absent = no music beat, so no such check; null = no cut. */
+  lastCutOffMs?: number | null;
   /** Why something is unknown, shown instead of a pass or a fail. */
   why?: { face?: string; sound?: string; motion?: string; loop?: string };
 }
@@ -120,6 +124,11 @@ export function hookChecks(i: HookInput): Check[] {
         : i.loop <= L.loopMax ? { status: "pass" as const, detail: `The last frame is close to the first (difference ${i.loop.toFixed(1)}; the rule: at most ${L.loopMax}).` }
           : { status: "fail" as const, detail: `The last frame differs from the first (difference ${i.loop.toFixed(1)}; the rule: at most ${L.loopMax}), so a loop will jump.` }),
     },
+    ...(i.lastCutOffMs === undefined ? [] : [
+      i.lastCutOffMs === null
+        ? { id: "last-cut", label: "Last cut on a beat", status: "unknown" as const, detail: "There are no cuts in the video." }
+        : { id: "last-cut", label: "Last cut on a beat", status: i.lastCutOffMs <= BEAT_TOLERANCE_MS ? "pass" as const : "fail" as const, detail: `The last cut is ${i.lastCutOffMs} ms from the nearest beat (the rule: at most ${BEAT_TOLERANCE_MS} ms).` },
+    ]),
   ];
 }
 

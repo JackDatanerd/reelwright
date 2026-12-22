@@ -1,0 +1,177 @@
+// Session 19 (SPEC 13.6): cuts against the beat. Pure. The music starts with the video and does not repeat, so a beat
+// time in the track IS a timeline time.
+//
+// A CUT is a place where the picture and sound jump: two pieces of the timeline that do not play straight through.
+// Clips are laid end to end, so a cut can only be moved by making the piece BEFORE it longer or shorter, which moves
+// everything after it too. A nudge does that inside the silence after the last word of that piece, and never anywhere
+// else; the new end is stored as Clip.cutAt[thatWord] and applied by the time map (see cutBounds there).
+import { createTimeMap, cutBounds, lastWordIn, type TimeMap } from "./timemap";
+import type { Project } from "./types";
+
+/** A cut this close to a beat is on it. */
+export const BEAT_TOLERANCE_MS = 50;
+
+export interface Cut {
+  /** Timeline ms. */
+  at: number;
+  clipId: string;
+  /** The last word heard before the cut; null when the piece before it holds no word (then it cannot be nudged). */
+  wordId: string | null;
+  /** Source ms where the piece before the cut ends. */
+  srcEnd: number;
+}
+
+export function cutsOf(tm: TimeMap, p: Project): Cut[] {
+  const out: Cut[] = [];
+  for (let i = 0; i + 1 < tm.segments.length; i++) {
+    const a = tm.segments[i]!, b = tm.segments[i + 1]!;
+    if (a.assetId === b.assetId && a.srcEnd === b.srcStart) continue;
+    out.push({ at: b.tlStart, clipId: a.clipId, wordId: lastWordIn(p, a.clipId, a.srcStart, a.srcEnd)?.id ?? null, srcEnd: a.srcEnd });
+  }
+  return out;
+}
+
+/** Index of the nearest value in an ascending list, or -1 when it is empty. */
+function nearestIndex(sorted: readonly number[], v: number): number {
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m]! < v) lo = m + 1; else hi = m; }
+  if (lo === sorted.length) return lo - 1;
+  return lo > 0 && v - sorted[lo - 1]! <= sorted[lo]! - v ? lo - 1 : lo;
+}
+
+export const nearestBeat = (beats: readonly number[], ms: number): number | null => beats[nearestIndex(beats, ms)] ?? null;
+export const onBeat = (beats: readonly number[], ms: number, toleranceMs = BEAT_TOLERANCE_MS): boolean => {
+  const b = nearestBeat(beats, ms);
+  return b !== null && Math.abs(b - ms) <= toleranceMs;
+};
+
+export interface BeatSync { cuts: number; onBeat: number; /** Exactly 100 * onBeat / cuts; null when there is no cut. */ percent: number | null }
+
+export function beatSync(cutTimes: readonly number[], beats: readonly number[], toleranceMs = BEAT_TOLERANCE_MS): BeatSync {
+  const hit = cutTimes.filter((t) => onBeat(beats, t, toleranceMs)).length;
+  return { cuts: cutTimes.length, onBeat: hit, percent: cutTimes.length ? (100 * hit) / cutTimes.length : null };
+}
+
+export function projectBeatSync(p: Project, beats: readonly number[]): BeatSync {
+  const tm = createTimeMap(p);
+  return beatSync(cutsOf(tm, p).map((c) => c.at), beats);
+}
+
+export type NudgeNote = "no_cut" | "no_beats" | "on_beat" | "no_word" | "estimated" | "no_room";
+
+export interface Nudge {
+  project: Project;
+  changed: boolean;
+  note?: NudgeNote;
+  /** The sentence for the screen when nothing moved. */
+  reason?: string;
+  beatMs?: number;
+  /** How far the cut moved: positive = later. */
+  movedMs?: number;
+}
+
+const NUDGE_TEXT: Record<Exclude<NudgeNote, "no_room">, string> = {
+  no_cut: "That cut is not there any more.",
+  no_beats: "There is no beat to move to.",
+  on_beat: "This cut is already on a beat.",
+  no_word: "There is no word before this cut to work from.",
+  estimated: "The word times next to this cut are estimated, so the silence there is not known.",
+};
+
+/** Move one cut, named by its clip and the word before it, onto the nearer of the two beats around it that it can reach. */
+export function nudgeCut(p: Project, clipId: string, wordId: string | null, beats: readonly number[]): Nudge {
+  const same = (note: Exclude<NudgeNote, "no_room">): Nudge => ({ project: p, changed: false, note, reason: NUDGE_TEXT[note] });
+  const tm = createTimeMap(p);
+  const cut = cutsOf(tm, p).find((c) => c.clipId === clipId && c.wordId === wordId);
+  if (!cut) return same("no_cut");
+  if (beats.length === 0) return same("no_beats");
+  if (onBeat(beats, cut.at)) return same("on_beat");
+  if (cut.wordId === null) return same("no_word");
+  const word = p.tokens.find((t) => t.id === cut.wordId)!;
+  const bounds = cutBounds(p, word);
+  if (word.estimated || bounds.nextWord?.estimated) return same("estimated");
+  const i = nearestIndex(beats, cut.at);
+  const other = beats[i]! < cut.at ? i + 1 : i - 1;
+  for (const beat of [beats[i]!, beats[other]]) {
+    if (beat === undefined) continue;
+    const moved = beat - cut.at;
+    const end = cut.srcEnd + moved;
+    if (end < bounds.lo || end > bounds.hi) continue;
+    const at = p.sequence.findIndex((c) => c.id === clipId);
+    const sequence = p.sequence.slice();
+    sequence[at] = { ...sequence[at]!, cutAt: { ...sequence[at]!.cutAt, [word.id]: end } };
+    const project: Project = { ...p, sequence, version: p.version + 1 };
+    // Only if the cut really is where it was meant to go (it is gone if the two sides now play straight through).
+    const after = cutsOf(createTimeMap(project), project).find((c) => c.clipId === clipId && c.wordId === wordId);
+    if (after?.at === beat) return { project, changed: true, beatMs: beat, movedMs: moved };
+  }
+  const earlier = Math.max(0, cut.srcEnd - bounds.lo), later = Math.max(0, bounds.hi - cut.srcEnd);
+  const near = beats[i]! - cut.at;
+  return {
+    project: p, changed: false, note: "no_room",
+    reason: `The nearest beat is ${Math.abs(near)} ms ${near < 0 ? "earlier" : "later"}. The silence here lets the cut move ${earlier} ms earlier or ${later} ms later, so it cannot reach a beat without going into a word.`,
+  };
+}
+
+export interface BeatSuggestion {
+  id: string;
+  clipId: string;
+  wordId: string;
+  /** The word before the cut, for the list. */
+  word: string;
+  /** Where the cut is when its turn comes (after the chosen nudges above it) and where it goes. */
+  fromMs: number;
+  toMs: number;
+  chosen: boolean;
+}
+
+export interface BeatPlan {
+  suggestions: BeatSuggestion[];
+  /** The project with the chosen suggestions applied (the same object when none are). */
+  project: Project;
+  before: BeatSync;
+  after: BeatSync;
+}
+
+/**
+ * Auto-cut to beat: nudge every off-beat cut that can be nudged, first to last (each one moves all the cuts after it,
+ * so order matters). Nothing is changed; `skip` holds the ids the person unticked. When doing all of them would not put
+ * more cuts on the beat than now, nothing is suggested.
+ */
+export function suggestBeatCuts(p: Project, beats: readonly number[], skip: ReadonlySet<string> = new Set()): BeatPlan {
+  const before = projectBeatSync(p, beats);
+  const cuts = cutsOf(createTimeMap(p), p);
+  const run = (skipped: ReadonlySet<string>): BeatPlan => {
+    let cur = p;
+    const suggestions: BeatSuggestion[] = [];
+    for (const c of cuts) {
+      if (c.wordId === null) continue;
+      const r = nudgeCut(cur, c.clipId, c.wordId, beats);
+      if (!r.changed) continue;
+      const id = `${c.clipId}:${c.wordId}`;
+      const chosen = !skipped.has(id);
+      suggestions.push({ id, clipId: c.clipId, wordId: c.wordId, word: p.tokens.find((t) => t.id === c.wordId)!.text ?? "", fromMs: r.beatMs! - r.movedMs!, toMs: r.beatMs!, chosen });
+      if (chosen) cur = r.project;
+    }
+    // One undo step, one version step.
+    const project = cur === p ? p : { ...cur, version: p.version + 1 };
+    return { suggestions, project, before, after: projectBeatSync(project, beats) };
+  };
+  const all = run(new Set());
+  if (all.after.onBeat <= before.onBeat) return { suggestions: [], project: p, before, after: before };
+  return skip.size === 0 ? all : run(skip);
+}
+
+export type LoopUnit = "beat" | "four";
+
+/** The stretch Loop beat repeats: the beat, or the group of four beats counted from the first one, around `ms`. */
+export function loopRange(beats: readonly number[], ms: number, unit: LoopUnit, durationMs: number): { start: number; end: number } | null {
+  if (beats.length < 2) return null;
+  let i = 0;
+  while (i + 1 < beats.length && beats[i + 1]! <= ms) i++;
+  const size = unit === "beat" ? 1 : 4;
+  const from = Math.floor(i / size) * size;
+  const start = beats[from]!;
+  const end = Math.min(durationMs, beats[from + size] ?? beats[beats.length - 1]!);
+  return end - start >= 100 ? { start, end } : null;
+}

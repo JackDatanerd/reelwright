@@ -39,6 +39,12 @@ export interface Clip {
   /** Ids of pause tokens whose silence is shortened to TIGHT_PAUSE_MS in this clip (Session 10). Absent when none. */
   tightened?: string[];
   /**
+   * Session 19: where (source ms) the piece of this clip that ends with a given word stops, keyed by that word's id.
+   * Set by Nudge to beat, only ever inside the silence after the word. An entry that no longer fits (the word is no
+   * longer the last one before a cut, or the silence changed) is ignored, not an error. Absent = the normal ends.
+   */
+  cutAt?: Record<string, number>;
+  /**
    * Session 12: where the clip's sound starts and ends in the source, when that is not exactly the first
    * token's start / the last token's end. Only ever reaches INTO the silence next to the clip's tokens
    * (spanStart <= first.start, spanEnd >= last.end), so a split between two words can keep the short

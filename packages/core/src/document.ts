@@ -90,6 +90,12 @@ function parseClip(raw: unknown, i: number): Clip | string {
     if (!Array.isArray(tightened) || tightened.length > DOCUMENT_LIMITS.maxRemoved || !tightened.every(isId)) return `sequence[${i}].tightened is invalid`;
     if (tightened.length) clip.tightened = [...(tightened as string[])];
   }
+  if (raw.cutAt !== undefined) {
+    if (!isRecord(raw.cutAt)) return `sequence[${i}].cutAt is invalid`;
+    const entries = Object.entries(raw.cutAt);
+    if (entries.length > DOCUMENT_LIMITS.maxRemoved || !entries.every(([k, v]) => isId(k) && isMs(v))) return `sequence[${i}].cutAt is invalid`;
+    if (entries.length) clip.cutAt = Object.fromEntries(entries) as Record<string, number>;
+  }
   for (const key of ["spanStart", "spanEnd"] as const) {
     const v = raw[key];
     if (v === undefined) continue;

@@ -1,4 +1,42 @@
 # Progress
+SESSION 19 (beats) built and tested offline, plus real Chromium on an invented click track. No migration. The API Worker must be redeployed (saved projects have a new field). NEEDS YOU: "Your checks (Session 19)".
+
+## Done (Session 19)
+- Core `beats.ts` (new, no dependency): onset strength, tempo, beat tracking; `detectBeats`, `matchBeats`. No steady beat = null, never a guessed BPM.
+- Core `beat-cuts.ts` (new): `cutsOf` (every jump in the picture, between clips or inside one), `beatSync`, `nudgeCut`, `suggestBeatCuts`, `loopRange`. On a beat = within 50 ms.
+- Model (approved): `Clip.cutAt?: Record<wordId, sourceMs>`, where the piece ending with that word stops. Applied by the time map, so preview, captions, music ducking and export follow. Kept by split, trim and duplicate; ignored once it no longer fits.
+- "Never into a word": a cut end stays between the word's end (or the end of a held pause) and 15 ms (the crossfade) before the next word, cut or not.
+- Web: Beats section in the inspector (only when there is music): BPM, sync %, off-beat cuts with Go and Nudge to beat, Auto-cut to beat (tick list, one undo step), Loop beat and Loop 4 beats. Timeline: beat marks on the clips and Snap to beats. "Last cut on a beat" added to the hook checks (left out in Session 16).
+- Detection runs in a Web Worker on the preview copy of the track and is cached in this browser (localStorage), not saved in the project.
+- Script: `pnpm --filter @reelwright/core beats -- <folder>` compares detected beats with Audacity labels.
+
+## Decisions (Session 19)
+- Auto-cut to beat only re-times cuts that exist. It does not add cuts.
+- A move shifts every later cut (the music does not move), so suggestions are worked out first to last. Nothing is suggested unless it puts more cuts on a beat.
+- Nudge refuses next to estimated (SRT) word times.
+- Snap to beats affects clicks on the timeline. Trim handles still land on word edges.
+- "Late cuts" (SPEC 13.2 pre-flight) is still not built: it is not defined.
+
+## Verified (Session 19)
+- Typecheck clean. Tests: core 433, web 333, media 29, templates 139, db-tests 35, workers 163, renderer 81 (9 browser-match run with RW_CHROMIUM), media-worker 68 (+1 opt-in skipped).
+- Real Chromium: 47 specs (+5 in e2e/beats.spec.ts). Web build, OpenNext build and media-worker smoke pass.
+- Detector on invented drum tracks 72 to 174 BPM: at least 95% of beats within 50 ms. Silence, noise, a tone and random hits give no beat.
+
+## Not verified (Session 19)
+- Beat accuracy on real music (SPEC 11 test 10). Expect failures on swung, syncopated, tempo-changing or drumless tracks, and possible half or double tempo.
+- How often Nudge can reach a beat on real speech. Tight speech leaves little silence.
+- How a nudged cut sounds, and an exported MP4 with one (the export plan is tested, no new FFmpeg run for it).
+- Safari and Firefox (decoding, the worker), and staging. Loop is approximate: it jumps back on an animation frame.
+- Auto-cut takes about 1.3 s on an invented 10-minute project with 250 cuts.
+
+## Your checks (Session 19)
+1. Redeploy the API Worker (Deploy staging). An old Worker drops `cutAt` on save, so nudges vanish on reload.
+2. Label five tracks in Audacity into clips/beats/ and run the script. Send me its table.
+3. On staging: add music, cut a few words, Nudge and Auto-cut, reload (the moves must stay), export, and listen to the moved cuts.
+4. Try Loop beat with a real track and say whether the jump is acceptable.
+
+---
+
 SESSION 18b (paste a transcript or SRT) built and tested offline, plus real Chromium on a test video. No migration, no Worker or container API change. NEEDS YOU: "Your checks (Session 18b)".
 
 ## Done (Session 18b)

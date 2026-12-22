@@ -121,6 +121,11 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
       first.reframeAt = { ...first.reframeAt, [ratio]: a! };
       second.reframeAt = { ...second.reframeAt, [ratio]: b! };
     }
+    if (second.fx?.whip) {
+      // The whip belongs to the start of the clip, which stays with the first half.
+      const { whip: _w, ...rest } = second.fx;
+      if (Object.keys(rest).length) second.fx = rest; else delete second.fx;
+    }
     if (m !== prevTok.end) first.spanEnd = m;
     if (m !== nextTok.start) second.spanStart = m;
     const t1 = (baseClip.tightened ?? []).filter(inA);

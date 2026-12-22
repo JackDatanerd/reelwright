@@ -13,6 +13,8 @@ export interface CaptionWord {
   /** Timeline ms. */
   start: number;
   end: number;
+  /** Session 20: marked for emphasis. */
+  emphasis?: true;
 }
 
 export interface Caption {
@@ -111,7 +113,7 @@ export function deriveCaptions(p: Project, options?: CaptionOptions): Caption[] 
         firstTokenId: first.id,
         lastTokenId: last.id,
         tokenIds: tokens.slice(s.index, endIdx + 1).map((t) => t.id),
-        words: words.slice(s.index, endIdx + 1).map((w, i) => ({ tokenId: tokens[s.index + i]!.id, text: w.text, start: w.start, end: w.end })),
+        words: words.slice(s.index, endIdx + 1).map((w, i) => ({ tokenId: tokens[s.index + i]!.id, text: w.text, start: w.start, end: w.end, ...(tokens[s.index + i]!.emphasis ? { emphasis: true as const } : {}) })),
         text: words.slice(s.index, endIdx + 1).map((w) => w.text).join(" "),
         startReason: s.reason,
         srcStart: first.start,

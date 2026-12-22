@@ -1,3 +1,4 @@
+import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
@@ -60,7 +61,7 @@ function parseToken(raw: unknown, i: number): Token | string {
     if (raw.break !== "force" && raw.break !== "forbid") return `tokens[${i}].break is invalid`;
     t.break = raw.break;
   }
-  for (const flag of ["captionHidden", "hold", "estimated"] as const) {
+  for (const flag of ["captionHidden", "hold", "estimated", "emphasis"] as const) {
     const v = raw[flag];
     if (v === undefined) continue;
     if (typeof v !== "boolean") return `tokens[${i}].${flag} is invalid`;
@@ -89,6 +90,14 @@ function parseClip(raw: unknown, i: number): Clip | string {
   if (tightened !== undefined) {
     if (!Array.isArray(tightened) || tightened.length > DOCUMENT_LIMITS.maxRemoved || !tightened.every(isId)) return `sequence[${i}].tightened is invalid`;
     if (tightened.length) clip.tightened = [...(tightened as string[])];
+  }
+  if (raw.fx !== undefined) {
+    const x = raw.fx;
+    const when = (v: unknown): v is "beat" | "hit" | undefined => v === undefined || v === "beat" || v === "hit";
+    const flag = (v: unknown) => v === undefined || typeof v === "boolean";
+    if (!isRecord(x) || !flag(x.punch) || !flag(x.whip) || !when(x.shake) || !when(x.flash)) return `sequence[${i}].fx is invalid`;
+    const fx = { ...(x.punch ? { punch: true } : {}), ...(x.whip ? { whip: true } : {}), ...(x.shake ? { shake: x.shake as "beat" | "hit" } : {}), ...(x.flash ? { flash: x.flash as "beat" | "hit" } : {}) };
+    if (Object.keys(fx).length) clip.fx = fx;
   }
   if (raw.cutAt !== undefined) {
     if (!isRecord(raw.cutAt)) return `sequence[${i}].cutAt is invalid`;
@@ -132,7 +141,14 @@ export function parseMusic(raw: unknown): MusicSettings | null | string {
   const inRange = (v: unknown, [lo, hi]: readonly [number, number]): v is number => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
   if (!inRange(gainDb, MUSIC_BOUNDS.gainDb)) return "music.gainDb is invalid";
   if (!isRecord(duck) || typeof duck.on !== "boolean" || !inRange(duck.amountDb, MUSIC_BOUNDS.duckAmountDb)) return "music.duck is invalid";
-  return { assetId, gainDb, duck: { on: duck.on, amountDb: duck.amountDb } };
+  const out: MusicSettings = { assetId, gainDb, duck: { on: duck.on, amountDb: duck.amountDb } };
+  if (raw.triggers !== undefined) {
+    const t = raw.triggers;
+    const times = (v: unknown): v is number[] => Array.isArray(v) && v.length <= TRIGGER_LIMIT && v.every((x, i) => isMs(x) && (i === 0 || x > (v[i - 1] as number)));
+    if (!isRecord(t) || !times(t.beats) || !times(t.hits)) return "music.triggers is invalid";
+    out.triggers = { beats: [...t.beats], hits: [...t.hits] };
+  }
+  return out;
 }
 
 /** Check and rebuild a saved document from untrusted JSON. Never throws. */

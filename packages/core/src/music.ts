@@ -121,7 +121,9 @@ export const clampDuckAmountDb = (v: number, fallback: number = MUSIC_DEFAULTS.d
 /** Put a track under the video with the default level. Replacing keeps the user's own levels. */
 export function setMusicTrack(p: Project, assetId: string): Project {
   if (p.music && p.music.assetId === assetId) return p;
-  const next: MusicSettings = p.music ? { ...p.music, duck: { ...p.music.duck }, assetId } : { ...MUSIC_DEFAULTS, assetId, duck: { ...MUSIC_DEFAULTS.duck } };
+  // Another track has other beats: the saved times go.
+  const { triggers: _old, ...levels } = p.music ?? { ...MUSIC_DEFAULTS };
+  const next: MusicSettings = p.music ? { ...levels, duck: { ...p.music.duck }, assetId } : { ...MUSIC_DEFAULTS, assetId, duck: { ...MUSIC_DEFAULTS.duck } };
   return { ...p, music: next, version: p.version + 1 };
 }
 
@@ -135,6 +137,7 @@ export function setMusicLevels(p: Project, change: { gainDb?: number; duckOn?: b
   const m = p.music;
   if (m === null) return p;
   const next: MusicSettings = {
+    ...(m.triggers ? { triggers: m.triggers } : {}),
     assetId: m.assetId,
     gainDb: change.gainDb === undefined ? m.gainDb : clampMusicGainDb(change.gainDb, m.gainDb),
     duck: {

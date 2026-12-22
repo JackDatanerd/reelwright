@@ -4,6 +4,7 @@ import { REFRAME_LIMITS, copyKey, joinKeys, keysInRange, keysProblem, type Refra
 import type { CaptionOptions } from "./chunker";
 import { audioSettings } from "./cleanup";
 import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
+import { TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
 import { createTimeMap } from "./timemap";
 import { validateProject } from "./validate";
 import type { AudioSettings, Project } from "./types";
@@ -29,6 +30,9 @@ export const EXPORT_LIMITS = {
   maxPlanBytes: 4_000_000,
 } as const;
 
+/** More spans than a saved project can have clips. */
+const DOCUMENT_CLIPS = 500;
+
 export interface PlanSegment {
   assetId: string;
   /** Source span in ms. */
@@ -44,7 +48,7 @@ export interface PlanSegment {
    */
   crop?: ReframeKey[];
 }
-export interface PlanCaptionWord { text: string; start: number; end: number }
+export interface PlanCaptionWord { text: string; start: number; end: number; emphasis?: true }
 export interface PlanCaption { start: number; end: number; words: PlanCaptionWord[] }
 
 export interface ExportPlan {
@@ -67,6 +71,8 @@ export interface ExportPlan {
    * pauses), worked out here from the project so the container needs no project to duck the music.
    */
   music?: PlanMusic;
+  /** Session 20. The effects, one span per clip (see fx.ts). Absent = none. */
+  fx?: FxSpan[];
 }
 export interface PlanMusic {
   assetId: string;
@@ -111,8 +117,9 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
   const captions: PlanCaption[] = derived.map((c) => ({
     start: c.start,
     end: c.end,
-    words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end })),
+    words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.emphasis ? { emphasis: true as const } : {}) })),
   }));
+  const fx = fxSpans(project, tm);
 
   return {
     ok: true,
@@ -126,6 +133,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       captions,
       captionStyle: JSON.parse(JSON.stringify(project.captionStyle)) as Record<string, unknown>,
       audio: { ...audioSettings(project) },
+      ...(fx.length ? { fx } : {}),
       ...(project.music
         ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project) } }
         : {}),
@@ -194,7 +202,7 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     for (let k = 0; k < c.words.length; k++) {
       const w: unknown = c.words[k];
       if (!isRecord(w) || typeof w.text !== "string" || [...w.text].length > 100 || !isMs(w.start) || !isMs(w.end) || w.end < w.start) return bad(`captions[${i}].words[${k}] is invalid`);
-      words.push({ text: w.text, start: w.start, end: w.end });
+      words.push({ text: w.text, start: w.start, end: w.end, ...(w.emphasis === true ? { emphasis: true as const } : {}) });
     }
     captions.push({ start: c.start, end: c.end, words });
     prevEnd = c.end;
@@ -203,6 +211,11 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     planVersion: 1, ...RATIO_SIZE[ratio], fps: EXPORT_FPS, durationMs: total, segments, captions,
     captionStyle: JSON.parse(JSON.stringify(input.captionStyle)) as Record<string, unknown>,
   };
+  if (input.fx !== undefined) {
+    const fx = parsePlanFx(input.fx, total);
+    if (typeof fx === "string") return bad(fx);
+    plan.fx = fx;
+  }
   const a = input.audio;
   if (a !== undefined) {
     if (!isRecord(a) || typeof a.loudness !== "boolean" || typeof a.denoise !== "boolean") return bad("audio is invalid");
@@ -215,6 +228,29 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     plan.music = m;
   }
   return { ok: true, plan };
+}
+
+function parsePlanFx(raw: unknown, total: number): FxSpan[] | string {
+  if (!Array.isArray(raw) || raw.length > DOCUMENT_CLIPS) return "fx is invalid";
+  const out: FxSpan[] = [];
+  let prevEnd = 0;
+  let triggers = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const s: unknown = raw[i];
+    if (!isRecord(s) || !isMs(s.start) || !isMs(s.end) || s.end < s.start || s.start < prevEnd || s.end > total) return `fx[${i}] is invalid`;
+    const span: FxSpan = { start: s.start, end: s.end };
+    if (s.punch === true) span.punch = true;
+    if (s.whip === true) span.whip = true;
+    for (const key of ["shake", "flash"] as const) {
+      const v = s[key];
+      if (v === undefined) continue;
+      if (!Array.isArray(v) || (triggers += v.length) > 2 * TRIGGER_LIMIT || !v.every((t, k) => isMs(t) && t >= (s.start as number) && t < (s.end as number) && (k === 0 || t > (v[k - 1] as number)))) return `fx[${i}].${key} is invalid`;
+      span[key] = [...(v as number[])];
+    }
+    out.push(span);
+    prevEnd = s.end;
+  }
+  return out;
 }
 
 function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {

@@ -12,14 +12,37 @@ export interface BeatGrid {
   bpm: number;
 }
 
+/** Strong single onsets ("hits"), whether or not the track has a steady beat. */
+export function detectHits(samples: Float32Array, sampleRate: number): number[] {
+  if (!(sampleRate >= 8000) || samples.length < sampleRate / 2) return [];
+  const hop = Math.round(sampleRate / FRAMES_PER_SEC);
+  const o = normalise(onsetStrength(samples, sampleRate, hop));
+  if (!o) return [];
+  const reach = BEAT_LIMITS.hitGapFrames;
+  const out: number[] = [];
+  let last = -Infinity;
+  for (let i = 0; i < o.length; i++) {
+    if (o[i]! < BEAT_LIMITS.hitStrength || i - last < reach) continue;
+    let peak = true;
+    for (let k = Math.max(0, i - reach); k <= Math.min(o.length - 1, i + reach); k++) if (o[k]! > o[i]!) { peak = false; break; }
+    if (!peak) continue;
+    const ms = Math.round((onAttack(samples, sampleRate, i * hop) / sampleRate) * 1000);
+    if (out.length === 0 || ms > out[out.length - 1]!) { out.push(ms); last = i; }
+  }
+  return out;
+}
+
 /** Changes when the detector does, so a cached grid from an older detector is not reused. */
-export const BEAT_DETECTOR_VERSION = 1;
+export const BEAT_DETECTOR_VERSION = 2;
 export const BEAT_LIMITS = {
   minBpm: 60,
   maxBpm: 200,
   /** Share of the onset signal that must repeat at the chosen period, or the track has "no steady beat". */
   minPeriodicity: 0.1,
   minBeats: 8,
+  /** A hit is an onset at least this many standard deviations strong, and the strongest within this many frames (10 ms each). */
+  hitStrength: 2.5,
+  hitGapFrames: 15,
 } as const;
 
 const FRAMES_PER_SEC = 100;

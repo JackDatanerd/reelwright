@@ -19,6 +19,8 @@ export interface Token {
    */
   break?: "force" | "forbid";
   captionHidden?: boolean;
+  /** Session 20: marked for emphasis (highlight, pop on stress). Styling only. */
+  emphasis?: boolean;
   /** A held gap (e.g. a silent shot) that silence removal must skip. */
   hold?: boolean;
   /** Timing was not measured from audio: a hand-added word, or a neighbour whose span was shared with one (SPEC 5). */
@@ -44,6 +46,8 @@ export interface Clip {
    * longer the last one before a cut, or the silence changed) is ignored, not an error. Absent = the normal ends.
    */
   cutAt?: Record<string, number>;
+  /** Session 20: this clip's effects (see fx.ts). Absent = none. */
+  fx?: ClipFx;
   /**
    * Session 12: where the clip's sound starts and ends in the source, when that is not exactly the first
    * token's start / the last token's end. Only ever reaches INTO the silence next to the clip's tokens
@@ -80,6 +84,18 @@ export interface MusicSettings {
   gainDb: number;
   /** Lower the music while someone speaks, from the word times (see music.ts). */
   duck: { on: boolean; amountDb: number };
+  /** Session 20: beat and hit times of this track (ms), saved when effects use them. Dropped when the track changes. */
+  triggers?: { beats: number[]; hits: number[] };
+}
+
+/** Session 20: effects on one clip. */
+export interface ClipFx {
+  /** Zoomed in for the whole clip. */
+  punch?: boolean;
+  /** Whip-pan from the clip before into this one. */
+  whip?: boolean;
+  shake?: "beat" | "hit";
+  flash?: "beat" | "hit";
 }
 
 export interface Project {

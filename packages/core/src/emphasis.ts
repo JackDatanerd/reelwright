@@ -1,0 +1,51 @@
+// Session 20 (SPEC 13.7): words marked for emphasis. A mark is styling only: it never changes a word, a time or a
+// break. Suggestions come from a RULE (numbers, names, repeated words), each with its reason, and are only suggestions.
+import { normWord } from "./lexicon";
+import type { Project } from "./types";
+
+/** Mark or unmark words. Same project back when nothing changes. */
+export function setEmphasis(p: Project, tokenIds: readonly string[], on: boolean): Project {
+  const ids = new Set(tokenIds);
+  let changed = false;
+  const tokens = p.tokens.map((t) => {
+    if (!ids.has(t.id) || t.kind !== "word" || (t.emphasis === true) === on) return t;
+    changed = true;
+    const { emphasis: _old, ...rest } = t;
+    return on ? { ...rest, emphasis: true } : rest;
+  });
+  return changed ? { ...p, tokens, version: p.version + 1 } : p;
+}
+
+export interface EmphasisSuggestion { tokenId: string; text: string; reason: "number" | "name" | "repeated" }
+
+const NUMBER_WORDS = new Set("two three four five six seven eight nine ten eleven twelve twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion".split(" "));
+/** Words too common to be worth highlighting because they come back. English and Swahili. */
+const COMMON = new Set("that this with have your just they them then than what when where which there here about from will would could should because really going know like want need make made more some very also into over only even much many been being were does doing done hapa sana kwamba lakini hiyo hizo yangu yako sasa kama kwa".split(" "));
+/** A word this often said (and not a common one) counts as repeated. */
+export const REPEAT_AT = 3;
+
+export function suggestEmphasis(p: Project): EmphasisSuggestion[] {
+  const used = new Set<string>();
+  const cut = p.sequence.map((c) => new Set(c.removed));
+  p.sequence.forEach((c, i) => {
+    const a = p.tokens.findIndex((t) => t.id === c.firstTokenId);
+    const b = p.tokens.findIndex((t) => t.id === c.lastTokenId);
+    for (const t of p.tokens.slice(a, b + 1)) if (t.kind === "word" && !cut[i]!.has(t.id)) used.add(t.id);
+  });
+  const words = p.tokens.filter((t) => used.has(t.id));
+  const count = new Map<string, number>();
+  for (const t of words) { const w = normWord(t.text ?? ""); count.set(w, (count.get(w) ?? 0) + 1); }
+  const out: EmphasisSuggestion[] = [];
+  words.forEach((t, i) => {
+    if (t.emphasis) return;
+    const text = t.text ?? "";
+    const w = normWord(text);
+    const before = words[i - 1]?.text ?? "";
+    const startsSentence = i === 0 || words[i - 1]!.assetId !== t.assetId || /[.!?…]["'”’)]*$/.test(before);
+    const reason = /\p{N}/u.test(text) || NUMBER_WORDS.has(w) ? "number"
+      : !startsSentence && /^[^\p{L}]*\p{Lu}\p{Ll}/u.test(text) && !/^I(['’]|$)/.test(text) ? "name"
+        : w.length >= 4 && !COMMON.has(w) && count.get(w)! >= REPEAT_AT ? "repeated" : null;
+    if (reason) out.push({ tokenId: t.id, text, reason });
+  });
+  return out;
+}

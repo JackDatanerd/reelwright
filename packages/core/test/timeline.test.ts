@@ -25,7 +25,7 @@ import {
   trimClip,
   validateProject,
   type Caption,
-  type Project,
+  type Project, setLabels,
 } from "../src";
 import { projectFrom } from "./helpers";
 
@@ -437,7 +437,8 @@ type Op =
   | { k: "delete"; clip: number }
   | { k: "reorder"; clip: number; to: number }
   | { k: "cut"; clip: number; tok: number }
-  | { k: "tighten"; clip: number; tok: number };
+  | { k: "tighten"; clip: number; tok: number }
+  | { k: "label"; clip: number; to: number };
 
 const arbOp: fc.Arbitrary<Op> = fc.oneof(
   { weight: 4, arbitrary: fc.record({ k: fc.constant("split" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
@@ -446,6 +447,7 @@ const arbOp: fc.Arbitrary<Op> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ k: fc.constant("reorder" as const), clip: fc.nat(9), to: fc.nat(9) }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("cut" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("tighten" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
+  { weight: 2, arbitrary: fc.record({ k: fc.constant("label" as const), clip: fc.nat(9), to: fc.nat(9) }) },
 );
 
 const arbSpeech = fc.record({
@@ -498,7 +500,13 @@ describe("property: captions stay locked after every operation", () => {
           const durBefore = tmBefore.duration;
           const wordsBefore = wordTimes(p);
           let r: { project: Project; changed: boolean } = { project: p, changed: false };
+          const labelsBefore = new Map(p.sequence.map((c) => [c.id, c.label]));
           switch (op.k) {
+            case "label": {
+              r = setLabels(p, { [clip.id]: ["Hook", "CTA", "", "Mine"][op.to % 4]! });
+              for (const c of p.sequence) expect(rel(r.project, c.id)).toEqual(rel(p, c.id));
+              break;
+            }
             case "split": {
               r = splitClip(p, clip.id, inClip.id, `n${n++}`);
               if (!r.changed) { seen.refused++; break; }
@@ -539,6 +547,11 @@ describe("property: captions stay locked after every operation", () => {
               break;
           }
           p = r.project;
+          // Session 18: a label stays on its clip through everything; a split gives both halves the same one
+          for (const c of p.sequence) {
+            if (op.k === "label" && c.id === clip.id) continue;
+            expect(c.label).toBe(labelsBefore.has(c.id) ? labelsBefore.get(c.id) : labelsBefore.get(clip.id));
+          }
           // whatever happened: the project is valid and captions are locked to the sound
           expect(validateProject(p)).toEqual([]);
           expect(captionSyncProblems(p)).toEqual([]);

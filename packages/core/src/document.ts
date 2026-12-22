@@ -1,3 +1,4 @@
+import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
@@ -78,6 +79,12 @@ function parseClip(raw: unknown, i: number): Clip | string {
   if (!isId(id) || !isId(assetId) || !isId(firstTokenId) || !isId(lastTokenId)) return `sequence[${i}] has an invalid id`;
   if (!Array.isArray(removed) || removed.length > DOCUMENT_LIMITS.maxRemoved || !removed.every(isId)) return `sequence[${i}].removed is invalid`;
   const clip: Clip = { id, assetId, firstTokenId, lastTokenId, removed: [...(removed as string[])] };
+  const { label } = raw;
+  if (label !== undefined) {
+    if (typeof label !== "string" || label.length > LABEL_MAX) return `sequence[${i}].label is invalid`;
+    const clean = cleanLabel(label);
+    if (clean) clip.label = clean;
+  }
   const { tightened } = raw;
   if (tightened !== undefined) {
     if (!Array.isArray(tightened) || tightened.length > DOCUMENT_LIMITS.maxRemoved || !tightened.every(isId)) return `sequence[${i}].tightened is invalid`;

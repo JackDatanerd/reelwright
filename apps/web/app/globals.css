@@ -172,3 +172,9 @@ details.help summary { cursor: pointer; color: var(--fg-muted); }
 /* Session 17: the shape switch sits beside the preview's heading. */
 .preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
 .preview-head button { padding: 4px 10px; font-size: var(--text-sm); }
+
+/* Paste a transcript or SRT (Session 18b) */
+details.paste { margin-bottom: var(--space-3); }
+details.paste summary { cursor: pointer; }
+details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--space-3) 0; resize: vertical; font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface-2); color: inherit; }
+.paste-review ul { max-height: 16rem; overflow: auto; padding: 0; list-style: none; }

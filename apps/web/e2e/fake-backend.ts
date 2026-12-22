@@ -57,6 +57,8 @@ export interface FakeOptions {
   loudness?: unknown;
   /** Use this address for the video instead of the mocked one (a real local server, to get the browser's real CORS rules). */
   videoUrl?: string;
+  /** Clip A has no transcript and no transcription job (Session 18b). */
+  untranscribed?: boolean;
 }
 
 export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptions = {}) {
@@ -73,8 +75,8 @@ export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptio
       const clip = { id: "A", filename: "a.webm", status: "ready", error: null, size_bytes: statSync(videoFile).size, duration_ms: 2400, has_audio: true };
       return json(route, opts.musicFile ? [clip, { id: "M", filename: "song.wav", status: "ready", error: null, size_bytes: statSync(opts.musicFile).size, duration_ms: 6000, has_audio: true, kind: "audio" }] : [clip]);
     }
-    if (url.includes("/rest/v1/jobs")) return json(route, [{ asset_id: "A", status: "done", error: null }]);
-    if (url.includes("/rest/v1/transcripts")) return json(route, [{ asset_id: "A" }]);
+    if (url.includes("/rest/v1/jobs")) return json(route, opts.untranscribed ? [] : [{ asset_id: "A", status: "done", error: null }]);
+    if (url.includes("/rest/v1/transcripts")) return json(route, opts.untranscribed ? [] : [{ asset_id: "A" }]);
     return json(route, {});
   });
   await page.route(`${FAKE.api}/**`, async (route) => {

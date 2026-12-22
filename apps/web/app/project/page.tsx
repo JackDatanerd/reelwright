@@ -31,6 +31,8 @@ function Inner() {
   const [drafting, setDrafting] = useState<{ assetId: string; stage: DraftStage } | null>(null);
   const [draftReq, setDraftReq] = useState<DraftRequest | null>(null);
   const draftStop = useRef({ cancelled: false });
+  // Videos that have words in the script (Session 18b: some may come from a pasted SRT, with no transcript).
+  const [inScript, setInScript] = useState<string[]>([]);
   useEffect(() => () => { draftStop.current.cancelled = true; }, []);
 
   const load = useCallback(async () => {
@@ -100,6 +102,7 @@ function Inner() {
   function transcriptControl(a: Asset) {
     if (transcribed.includes(a.id)) return <span className="muted">Transcribed</span>;
     if (a.has_audio === false) return <span className="muted">No sound</span>;
+    if (inScript.includes(a.id)) return <span className="muted">Script from SRT</span>;
     const job = jobs.find((j) => j.asset_id === a.id); // newest first
     if (job && (job.status === "queued" || job.status === "running")) return <span className="muted">Transcribing…</span>;
     return (
@@ -115,6 +118,11 @@ function Inner() {
   const musicAssets = assets.filter((a) => a.kind === "audio");
   const musicFiles: MusicFile[] = musicAssets.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms }));
   const durations = Object.fromEntries(clips.map((a) => [a.id, a.duration_ms]));
+  const pasteTargets = clips.filter((a) => a.status === "ready" && !!a.duration_ms && !transcribed.includes(a.id) && drafting?.assetId !== a.id
+    && !jobs.some((j) => j.asset_id === a.id && (j.status === "queued" || j.status === "running")))
+    .map((a) => ({ id: a.id, filename: a.filename, durationMs: a.duration_ms! }));
+  // A pasted script has estimated times: a draft would transcribe (and pay) for words the script would then ignore.
+  const pasted = (id: string) => inScript.includes(id) && !transcribed.includes(id);
   if (!id) return <main className="page"><p>Missing project. <a href="/">Back</a></p></main>;
   // The upload and the clip list: the Media tab of the editor (Session 12b).
   const media = (
@@ -154,7 +162,7 @@ function Inner() {
             <span>
               {a.status === "ready" ? <span className="row">{transcriptControl(a)}
                 {drafting?.assetId === a.id ? <span className="muted" role="status">{drafting.stage === "transcribing" ? "Draft: transcribing…" : "Draft: looking for faces…"}</span>
-                  : <button disabled={!!drafting || a.has_audio === false} title={a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
+                  : <button disabled={!!drafting || a.has_audio === false || pasted(a.id)} title={pasted(a.id) ? "This clip's script came from an SRT. A draft needs a transcription." : a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
                 <button onClick={() => play(a.id)}>Play</button></span>
                 : a.status === "failed" ? <span className="error">{explain(a.error ?? "")}</span>
                 : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>}
@@ -166,7 +174,7 @@ function Inner() {
     </>
   );
   if (!name) return <main className="page"><p><a href="/">← Projects</a></p><h1>Project</h1>{msg && <p className="error" role="alert">{msg}</p>}</main>;
-  return <Editor key={id} projectId={id} name={name} media={media} transcribed={transcribed} durations={durations} request={request} music={musicFiles} draft={draftReq} />;
+  return <Editor key={id} projectId={id} name={name} media={media} transcribed={transcribed} durations={durations} request={request} music={musicFiles} draft={draftReq} pasteTargets={pasteTargets} onScript={setInScript} />;
 }
 
 function Language({ value, onChange }: { value: string; onChange: (v: string) => void }) {

@@ -16,6 +16,7 @@ import { createSaver, mergeTranscript, readDocument, type SaveState } from "../.
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { ChecksPanel, type ScopesState } from "./checks-panel";
 import { ScriptLines } from "./script-lines";
+import { PastePanel, type PasteTarget } from "./paste-panel";
 import { useThumbs } from "../../lib/use-thumbs";
 import { liveMeasureDeps } from "../../lib/measure-live";
 import { measureHook, MEASURE_TEXT } from "../../lib/measure";
@@ -71,12 +72,17 @@ export interface EditorProps {
   music?: readonly MusicFile[];
   /** Build a draft from this video (Session 15). */
   draft?: DraftRequest | null;
+  /** Clips that can take a pasted SRT as their script (Session 18b). */
+  pasteTargets?: readonly PasteTarget[];
+  /** Told which videos have words in the script, so a pasted one is not transcribed (and paid for) on top. */
+  onScript?: (assetIds: string[]) => void;
 }
 
 const SPEEDS = [0.5, 1, 1.5, 2] as const;
 const NO_SEGMENTS: readonly Segment[] = [];
 const NO_CAPTIONS: readonly Caption[] = [];
 const NO_MUSIC: readonly MusicFile[] = [];
+const NO_TARGETS: readonly PasteTarget[] = [];
 
 function fmt(ms: number): string {
   const s = Math.max(0, Math.round(ms / 100) / 10);
@@ -94,7 +100,7 @@ function derive(project: Project | undefined, options: ReturnType<typeof caption
   }
 }
 
-export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, draft = null }: EditorProps) {
+export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   const [leftTab, setLeftTab] = useState<"script" | "media">("script");
   const [zoom, setZoom] = useState(ZOOM_MIN);
@@ -145,6 +151,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
 
   const project = history?.present;
   useEffect(() => { if (project) saver.current?.schedule(project); }, [project]);
+  const scriptAssets = project ? [...new Set(project.tokens.map((t) => t.assetId))].join(",") : "";
+  useEffect(() => { onScript?.(scriptAssets ? scriptAssets.split(",") : []); }, [scriptAssets, onScript]);
   const items = useMemo(() => (project ? scriptItems(project) : []), [project]);
   const clipIndex = useMemo(() => buildSourceIndex(items, "clipId"), [items]);
   // The template decides how long captions may be (SPEC 7), so everything that splits or joins captions uses its limits too.
@@ -377,6 +385,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setHistory(commit(history, next));
   }, [history]);
 
+  const applyPaste = useCallback((next: Project, done: string) => {
+    setPreview(null); setPick(null); setRaw(null); setMsg(""); setNote(done);
+    setHistory((h) => h && commit(h, next));
+  }, []);
   const applySuggestions = useCallback((chosen: CleanupSuggestion[]) => {
     setPreview(null); setPick(null); setMsg("");
     setNote(`Removed ${chosen.length}. Click a crossed-out word or a shortened pause to bring it back, or Undo to bring back all of them.`);
@@ -612,6 +624,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             <h2>Script</h2>
             {!history && !msg && <p className="muted">Loading script…</p>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
+            {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}
             {history && items.length > 0 && (
               <>
                 <div className="row">

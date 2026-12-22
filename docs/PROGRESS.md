@@ -1,4 +1,28 @@
 # Progress
+SESSION 18b (paste a transcript or SRT) built and tested offline, plus real Chromium on a test video. No migration, no Worker or container API change. NEEDS YOU: "Your checks (Session 18b)".
+
+## Done (Session 18b)
+- Core (packages/core/src/paste.ts, new): `parseSrt`, `addPastedCues`, `reviewSpelling`, `applySpelling`, `PASTE_LIMITS`.
+- Spelling: pasted words are aligned to transcribed words in recording order, or script order if that fits better. Same letters, or a near match (not for words under 3 letters or with digits), is listed with a tick box. Applying is one undo step and changes text only. Extra and missing words are reported, never added or cut.
+- SRT without a transcription: word times spread evenly inside each cue, marked `estimated`; `break` "force" on each cue's first word and "forbid" inside, so one cue is one caption even past the template's limits. The clip starts at the video's start.
+- Changed behaviour: a caption whose last word is `estimated` gets no 250 ms hold (also applies to hand-added words, which no screen creates yet). This keeps SRT end times exact.
+- Web: `app/project/paste-panel.tsx` in the Script tab. A clip with a pasted script shows "Script from SRT"; its Transcribe button is hidden and "Make a draft" is off, so nothing is paid for that the script would ignore.
+- Tests: core 410, web 319, plus e2e/paste.spec.ts (42 Chromium specs pass). Round trip is checked through the real export plan and `toSrt`, on fixtures/paste-invented.srt and random cue lists.
+
+## Decisions (Session 18b)
+- Round trip means: clean SRT in, same cue times and words out (no overlaps, no cuts, a template that keeps case and punctuation).
+- Overlapping cues: the later one starts where the earlier ends, and the panel says how many.
+- To replace a pasted script with a real transcription, Undo the paste first. After a reload there is no Undo, and no screen removes a script.
+
+## Not verified (Session 18b)
+- A real SRT from another tool, a real transcript of your speech, the deployed site, Safari and phones.
+- The finished MP4 of a pasted project (the export plan and SRT are tested; no FFmpeg render of one).
+
+## Your checks (Session 18b)
+- Deploy the Worker and then the web app, and reload open tabs. The Worker builds the export plan, so it needs the new hold rule. The container does not change.
+- Paste your own correct text over a transcribed clip and read the review list: are the names right, is anything offered that should not be?
+- Paste a real SRT on a clip you have not transcribed, play it, export it, and compare captions with the sound.
+
 SESSION 18 (script lines) built and tested offline, plus real Chromium on a test video. The script shows one line per clip with a thumbnail and a section label; lines move by dragging the thumbnail or with up/down buttons. NEEDS YOU: deploy the Worker BEFORE the web app (see "Your checks (Session 18)"). No migration.
 
 ## Done (Session 18)

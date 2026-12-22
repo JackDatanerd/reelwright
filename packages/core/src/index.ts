@@ -31,3 +31,4 @@ export * from "./reframe-edit";
 export * from "./hook";
 export * from "./draft";
 export * from "./checks";
+export * from "./sections";

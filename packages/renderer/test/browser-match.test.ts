@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "@playwright/test";
+import { createCanvas } from "@napi-rs/canvas";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FONT_FILES, TEMPLATES } from "@reelwright/templates";
@@ -22,7 +23,10 @@ beforeAll(async () => {
   registerFonts(fonts);
   try {
     // RW_CHROMIUM: path to a Chromium to use when Playwright's own download is not installed (a sandbox, say).
-    browser = await chromium.launch(process.env.RW_CHROMIUM ? { executablePath: process.env.RW_CHROMIUM } : {});
+    // No font hinting: headless Chromium on some Linux machines (GitHub's runners) rounds letter widths to whole pixels,
+    // which the exporter's canvas does not do.
+    browser = await chromium.launch({ args: ["--font-render-hinting=none"], ...(process.env.RW_CHROMIUM ? { executablePath: process.env.RW_CHROMIUM } : {}) });
+    console.log(`browser-match: Chromium ${browser.version()}`);
     page = await browser.newPage({ viewport: { width: 400, height: 300 } });
     const out = buildSync({ entryPoints: [join(__dirname, "browser-entry.ts")], bundle: true, write: false, format: "iife", globalName: "RW", platform: "browser", target: "es2022" });
     await page.setContent("<!doctype html><html><body></body></html>");
@@ -105,12 +109,27 @@ function inkDelta(node: Uint8ClampedArray, box: { x: number; y: number; w: numbe
   return Math.max(...a.map((v, i) => Math.abs(v - b[i]!)));
 }
 
+/** With RW_DIFF_DIR set, a moment that is over a limit is saved: exporter's crop on the left, browser's on the right. */
+function saveDiff(name: string, node: Uint8ClampedArray, box: { x: number; y: number; w: number; h: number }, px: Uint8ClampedArray) {
+  const dir = process.env.RW_DIFF_DIR;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  const c = createCanvas(box.w * 2 + 8, box.h);
+  const g = c.getContext("2d");
+  const left = g.createImageData(box.w, box.h);
+  for (let y = 0; y < box.h; y++) { const from = ((box.y + y) * W + box.x) * 4; left.data.set(node.subarray(from, from + box.w * 4), y * box.w * 4); }
+  const right = g.createImageData(box.w, box.h);
+  right.data.set(px);
+  g.putImageData(left, 0, 0);
+  g.putImageData(right, box.w + 8, 0);
+  writeFileSync(join(dir, `${name}.png`), c.toBuffer("image/png"));
+}
+
 const moments = [100, 130, 200, 600, 1000, 1300, 2100, 2600];
   for (const t of TEMPLATES) {
     it(`${t.name}: a Chromium canvas draws the same pixels as the exporter's canvas`, async (ctx) => {
       if (!page) { console.warn(`browser-match skipped: ${launchError}`); ctx.skip(); return; }
       const style = { templateId: t.id };
-      const rows: string[] = [];
       let compared = 0;
       for (const ms of moments) {
         const node = drawFrame(captions, style, ms);
@@ -119,14 +138,16 @@ const moments = [100, 130, 200, 600, 1000, 1300, 2100, 2600];
         if (!box) continue; // the pop-in starts fully transparent
         const px = await browserCrop(style, ms, box);
         const r = compare(node.rgba, box, px);
-        rows.push(`${t.id} @${ms}ms mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}% max ${r.max.toFixed(0)} coverage ${(r.coverage * 100).toFixed(1)}%`);
-        expect(r.coverage, `@${ms}ms the caption is really drawn`).toBeGreaterThan(0.01);
-        expect(r.mean, `@${ms}ms mean difference`).toBeLessThan(MEAN_LIMIT);
-        expect(r.bigFraction, `@${ms}ms share of clearly different pixels`).toBeLessThan(BIG_LIMIT);
-        expect(inkDelta(node.rgba, box, px), `@${ms}ms the ink lands on the same pixels (box edges, px)`).toBeLessThanOrEqual(1);
+        const row = `${t.id} @${ms}ms mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}% max ${r.max.toFixed(0)} coverage ${(r.coverage * 100).toFixed(1)}%`;
+        const ink = inkDelta(node.rgba, box, px);
+        console.log(`${row} edges ${ink}px`);
+        if (r.mean >= MEAN_LIMIT || r.bigFraction >= BIG_LIMIT || ink > 1) saveDiff(`${t.id}-${ms}ms`, node.rgba, box, px);
+        expect.soft(r.coverage, `@${ms}ms the caption is really drawn`).toBeGreaterThan(0.01);
+        expect.soft(r.mean, `@${ms}ms mean difference`).toBeLessThan(MEAN_LIMIT);
+        expect.soft(r.bigFraction, `@${ms}ms share of clearly different pixels`).toBeLessThan(BIG_LIMIT);
+        expect.soft(ink, `@${ms}ms the ink lands on the same pixels (box edges, px)`).toBeLessThanOrEqual(1);
         compared++;
       }
-      if (process.env.RW_VERBOSE) console.log(rows.join("\n"));
       expect(compared).toBeGreaterThanOrEqual(6);
     }, 120_000);
   }

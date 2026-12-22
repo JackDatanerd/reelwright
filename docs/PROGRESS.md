@@ -1,4 +1,26 @@
 # Progress
+SESSION 18 (script lines) built and tested offline, plus real Chromium on a test video. The script shows one line per clip with a thumbnail and a section label; lines move by dragging the thumbnail or with up/down buttons. NEEDS YOU: deploy the Worker BEFORE the web app (see "Your checks (Session 18)"). No migration.
+
+## Done (Session 18)
+- Data model (approved): `Clip.label?` (30 characters at most); no schema version change. Split, reuse, trim and reorder carry it. The document parser keeps it and refuses an over-long one.
+- Core: `setLabels` (one version step), `suggestLabels` (by position: Hook, Setup, Proof..., Payoff, CTA; only unlabelled lines; stored only when accepted). "Accept all" is one undo step. Neighbouring lines with the same label share a heading.
+- Web: `app/project/script-lines.tsx`, `lib/use-thumbs.ts` (pictures read in the browser, never stored).
+- Tests: core 390 (the Session 12 property test now also labels lines at random and checks labels stay on their clips), media 29, templates 139, db-tests 35, renderer 81, workers 163, web 317, media-worker 68 (+1 skipped, run file by file). Real Chromium: 41 specs (+1 e2e/sections.spec.ts). Typecheck, web build and media-worker smoke clean.
+- One test changed: draft-ui reads the words of the script only, not the new line headers.
+
+## Decisions (Session 18)
+- A line is a clip. An unsplit recording is one line (press S to split).
+- A label is free text with the five names offered. The browser's list filters by what is in the box, so clear it to see all five.
+
+## Not verified (Session 18)
+- Your deployed site, Safari and phones (dragging by touch is untested; the buttons are the fallback).
+- Thumbnails against your R2: they need the same CORS header as Session 16. Without it a line shows its number.
+- Long projects (many lines).
+
+## Your checks (Session 18)
+- Deploy the Worker, then the web app, then reload open tabs. An old Worker accepts the save and silently drops the labels. The container needs no change.
+- On a real clip: split it into lines, label them, move one, reload, and check the labels and captions.
+
 SESSION 17 (other ratios) built and tested offline, plus real Chromium and real FFmpeg. A 9:16 / 4:5 / 1:1 switch above the preview; 4:5 (1080x1350) and 1:1 (1080x1080) export from the same project with the captions laid out again, and each shape can have its own framing and caption place. 9:16 output is unchanged. NEEDS YOU: run the new migration BEFORE deploying, then deploy the container, the Worker and the web app, in that order (see "Your checks (Session 17)"). Not tried on your deployed site or on a phone.
 
 ## Done (Session 17)

@@ -34,6 +34,8 @@ export interface Clip {
   lastTokenId: string;
   /** Ids of tokens cut from this clip only. Reused lines have their own list. */
   removed: string[];
+  /** Session 18: the section this line belongs to (Hook, Setup, or the owner's own word). Absent = none. */
+  label?: string;
   /** Ids of pause tokens whose silence is shortened to TIGHT_PAUSE_MS in this clip (Session 10). Absent when none. */
   tightened?: string[];
   /**

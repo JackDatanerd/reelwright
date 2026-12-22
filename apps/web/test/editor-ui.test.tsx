@@ -214,9 +214,11 @@ describe("preview and caption keys", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cut the picked words" }));
     await waitFor(() => expect(shown()).toBe("one five six"));
     await screen.findByText(/Cut 3 words/);
-    await waitFor(() => expect(puts).toBeGreaterThan(0), { timeout: 8000 });
-    const doc = lastPut!.document as unknown as { project: { sequence: Array<{ removed: string[] }> } };
-    expect(doc.project.sequence[0]!.removed.length).toBeGreaterThanOrEqual(3);
+    // Wait for the save that holds the cut: on a slow machine the first save seen is the one made when the project loads.
+    await waitFor(() => {
+      const doc = lastPut!.document as unknown as { project: { sequence: Array<{ removed: string[] }> } };
+      expect(doc.project.sequence[0]!.removed.length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 8000 });
 
     fireEvent.click(screen.getByRole("button", { name: "Bring all cuts back" }));
     await waitFor(() => expect(shown()).toBe("one two three four five six"));

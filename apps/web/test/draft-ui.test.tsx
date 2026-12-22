@@ -73,7 +73,7 @@ const load = async (faces: DraftFaces = PATH, note = "") => {
   render(<Editor projectId="p" transcribed={["A"]} durations={{ A: spoken.end }} request={null} draft={{ assetId: "A", n: ++n, faces, note }} />);
   return screen.findByTestId("draft-card");
 };
-const scriptText = () => (document.querySelector(".script")?.textContent ?? "").replace(/\s+/g, " ").trim();
+const scriptText = () => [...document.querySelectorAll(".script .words")].map((el) => el.textContent).join("").replace(/\s+/g, " ").trim(); // words only: line headers have their own text
 const finalSave = () => lastPut?.document.project.sequence ?? [];
 const undoBtn = () => screen.getByRole("button", { name: "Undo" });
 

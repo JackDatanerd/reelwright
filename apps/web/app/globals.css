@@ -30,6 +30,12 @@ button.word.selected { outline: 2px solid var(--accent-text); outline-offset: 0;
 button.word.cut, button.gap.cut { text-decoration: line-through; opacity: .6; }
 button.word.unsure { text-decoration: underline dotted var(--bad); }
 .script input { padding: 0 4px; }
+.script .section { margin: var(--space-3) 0 0; }
+.line { margin-bottom: var(--space-3); }
+.line-head { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: initial; line-height: normal; }
+.line-head input { width: 9em; }
+.thumb { display: inline-flex; justify-content: center; align-items: center; width: 36px; min-height: 36px; cursor: grab; }
+.thumb img { width: 36px; max-height: 64px; object-fit: cover; border-radius: var(--radius-s); }
 button.gap { color: var(--fg-muted); font-size: var(--text-xs); background: none; border: 0; padding: 2px; cursor: pointer; font-weight: 400; }
 button.gap.shortened { text-decoration: underline dotted; }
 button.gap.held { border: 1px solid var(--line); border-radius: var(--radius-s); }

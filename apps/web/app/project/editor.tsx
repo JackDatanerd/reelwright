@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   hookChecks, pacingReport, pathAt, preflight, suggestCleanup, type HookInput,
 } from "@reelwright/core";
 import {
@@ -15,6 +15,8 @@ import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { ChecksPanel, type ScopesState } from "./checks-panel";
+import { ScriptLines } from "./script-lines";
+import { useThumbs } from "../../lib/use-thumbs";
 import { liveMeasureDeps } from "../../lib/measure-live";
 import { measureHook, MEASURE_TEXT } from "../../lib/measure";
 import { grabFrames } from "../../lib/frame-source";
@@ -433,6 +435,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     timelineEdit((p) => reorderClip(p, id, to), "Moved the clip. Every caption moved with it.");
   }, [history, timelineEdit]);
 
+  const labelLines = useCallback((labels: Record<string, string>) => timelineEdit((p) => setLabels(p, labels), "Labelled. Undo takes it back."), [timelineEdit]);
+  const thumbs = useThumbs(project ?? null);
+
   // Framing (Session 14). The panel acts on the clip selected on the timeline, else the clip under the playhead.
   const atHead = useMemo(() => {
     if (raw || segments.length === 0) return null;
@@ -533,7 +538,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   useEffect(() => {
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
     // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
-    const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || !!t.closest(".script, .stage") || t.matches("input[type='range']");
+    const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || (!!t.closest(".script, .stage") && !t.closest(".line-head")) || t.matches("input[type='range']");
     const down = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
       if (e.ctrlKey || e.metaKey) {
@@ -620,13 +625,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                     hookProblem={draftInfo.problem} onUndoDraft={undoDraft} onAcceptHook={useHook} onRejectHook={rejectHook} onDismiss={() => setDraftInfo(null)} />
                 )}
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
-                <div className="script">
-                  {items.map((it, i) => (
-                    <Fragment key={it.key}>
-                      <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />
-                    </Fragment>
-                  ))}
-                </div>
+                <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip}
+                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
                 <details className="help">
                   <summary>Keys and tips</summary>
                   <p className="muted">

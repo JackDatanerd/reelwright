@@ -1,9 +1,0 @@
-**/node_modules
-**/.next
-**/.open-next
-**/.wrangler
-**/dist
-.git
-.env*
-clips
-out

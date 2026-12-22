@@ -1,0 +1,617 @@
+# Progress
+SESSION 18 (script lines) built and tested offline, plus real Chromium on a test video. The script shows one line per clip with a thumbnail and a section label; lines move by dragging the thumbnail or with up/down buttons. NEEDS YOU: deploy the Worker BEFORE the web app (see "Your checks (Session 18)"). No migration.
+
+## Done (Session 18)
+- Data model (approved): `Clip.label?` (30 characters at most); no schema version change. Split, reuse, trim and reorder carry it. The document parser keeps it and refuses an over-long one.
+- Core: `setLabels` (one version step), `suggestLabels` (by position: Hook, Setup, Proof..., Payoff, CTA; only unlabelled lines; stored only when accepted). "Accept all" is one undo step. Neighbouring lines with the same label share a heading.
+- Web: `app/project/script-lines.tsx`, `lib/use-thumbs.ts` (pictures read in the browser, never stored).
+- Tests: core 390 (the Session 12 property test now also labels lines at random and checks labels stay on their clips), media 29, templates 139, db-tests 35, renderer 81, workers 163, web 317, media-worker 68 (+1 skipped, run file by file). Real Chromium: 41 specs (+1 e2e/sections.spec.ts). Typecheck, web build and media-worker smoke clean.
+- One test changed: draft-ui reads the words of the script only, not the new line headers.
+
+## Decisions (Session 18)
+- A line is a clip. An unsplit recording is one line (press S to split).
+- A label is free text with the five names offered. The browser's list filters by what is in the box, so clear it to see all five.
+
+## Not verified (Session 18)
+- Your deployed site, Safari and phones (dragging by touch is untested; the buttons are the fallback).
+- Thumbnails against your R2: they need the same CORS header as Session 16. Without it a line shows its number.
+- Long projects (many lines).
+
+## Your checks (Session 18)
+- Deploy the Worker, then the web app, then reload open tabs. An old Worker accepts the save and silently drops the labels. The container needs no change.
+- On a real clip: split it into lines, label them, move one, reload, and check the labels and captions.
+
+SESSION 17 (other ratios) built and tested offline, plus real Chromium and real FFmpeg. A 9:16 / 4:5 / 1:1 switch above the preview; 4:5 (1080x1350) and 1:1 (1080x1080) export from the same project with the captions laid out again, and each shape can have its own framing and caption place. 9:16 output is unchanged. NEEDS YOU: run the new migration BEFORE deploying, then deploy the container, the Worker and the web app, in that order (see "Your checks (Session 17)"). Not tried on your deployed site or on a phone.
+
+## Done (Session 17)
+- Core (ratio.ts, new): the three shapes and their sizes, and which framing a shape uses. Data model (approved): `clip.reframeAt["4:5" | "1:1"]` is absent (follow 9:16), `{ keys }` or "fit"; a key may carry `y` (up/down, 1/10000); no schema version change. Old documents read as before.
+- Framing: if 9:16 is "Whole picture", a shape that follows it is too. The first edit on a following shape copies the 9:16 keys, then changes them. Removing the last own key gives "Whole picture", not "follow"; "Same as 9:16" goes back. Split and duplicate carry it.
+- Auto-reframe on 4:5 or 1:1 also plans up/down when the picture is cut in height (a tall video).
+- Templates: `captionStyle.boxes["4:5" | "1:1"]`, a caption box per shape; without one, the 9:16 box (or the template's place) is used. Words, breaks and letter size are the same in every shape.
+- Export: `buildExportPlan(project, captionOptions, ratio)`; the plan accepts exactly the three sizes; the FFmpeg crop gets a y expression only when a key has `y`; captions are drawn at the output size.
+- Worker: POST export takes `ratio` (bad value: 400), stores it on the row, names downloads `-4x5` / `-1x1`. The export list limit went to 30.
+- Migration `supabase/migrations/20261221000100_export_ratio.sql`: `exports.ratio`, default '9:16'.
+- Web: the shape switch, the per-shape preview, height slider and up/down buttons for the crop, "Same as 9:16", timeline diamonds per shape, the Export panel shows the latest file for the chosen shape.
+- Tests: core 387, media 29, templates 139, db-tests 35, renderer 81 (all 9 browser-match run, with RW_CHROMIUM), workers 163, web 317, media-worker 68 (+1 opt-in skipped). Real Chromium: 40 specs (+4 in e2e/ratios.spec.ts). Typecheck clean.
+- "Done when": a golden frame per shape from the real exporter matches the shared renderer's picture (apps/media-worker/test/export.test.ts), and e2e/ratios.spec.ts compares a screenshot of the Chromium preview with a frame from the real exporter for 9:16, 4:5, 1:1, a tall video cut to 1:1 near the top, and a whole picture at 4:5. The script it uses is apps/media-worker/scripts/export-file.ts.
+- Mutation checks, all caught: the plan ignoring the shape's framing, the Worker ignoring the shape's caption box, the preview ignoring it, captions drawn at 9:16 size, FFmpeg dropping the up/down position, removing the last key falling back to follow, the panel showing another shape's export.
+- Tests that had to change: layout-ui "nothing is built for features that do not exist yet" no longer lists /9:16/. The exporter's blank-frame threshold in the golden test is 38 dB (measured 39.5 against the earlier 40; two separate encodes).
+
+## Decisions (Session 17)
+- Safe zones (Reels, TikTok, Shorts, Grid) and their pre-flight warnings apply to 9:16 only; the screen says so.
+- One shape is exported at a time. There is no "export all three".
+- The switch is a view. It is not saved; it resets to 9:16 on reload.
+
+## Not verified (Session 17)
+- Anything on your deployed site: the migration, the Worker and the container were run against test doubles (the SQL against a local test database).
+- Safari and phones.
+- Auto-reframe's up/down on real footage.
+- The preview comparison uses black, white and grey bars and one short caption. It does not cover colour or long multi-line captions.
+
+## Your checks (Session 17)
+- Run the migration in Supabase. Then deploy the container, then the Worker, then the web app. An old container refuses a 4:5 or 1:1 plan; an old Worker would make 9:16 and drop a saved per-shape framing. Reload open editor tabs afterwards.
+- On a real clip: press 4:5 and 1:1, Auto-reframe each if the head is cut, export both and watch them on your phone.
+- Still open from Session 16: Grid is 3:4 here, SPEC says 4:5. Tell me which.
+
+SESSION 16 (safe zones, caption box, checks, sound as exported) built and tested offline, plus real Chromium and real FFmpeg. The preview has a Safe zones switch (Reels, TikTok, Shorts, Grid) drawn from one dated table; the caption block can be dragged, resized, nudged and moved out of a platform's covered area. The inspector has a Checks panel: a six-item hook list ("N of 6", no score), pacing, a pre-flight list, scopes, and the loudness and true peak of the FINISHED export. NEEDS YOU: "Your checks (Session 16)" below (R2 CORS, real phones) and "Decisions (Session 16)" (zone figures are third-party-quoted ad numbers; Grid is 3:4).
+
+
+SESSION 15 (One-click draft) built and tested offline, plus real Chromium on the real project page. "Make a draft" on a clip chains: transcribe (skipped if a transcript exists), find faces (skipped for an already tall video), then the editor builds the draft in ONE undo step: fillers cut, long pauses shortened (Session 10), framing on the main face (Session 14). A card says what was done and offers ONE opening line at a time to accept or reject. SPEC 11 was run: see docs/ACCEPTANCE.md. NEEDS YOU: nothing to migrate or redeploy beyond Session 14's (no new job kind, no new field). NOT shown: that a draft of YOUR footage is good, that the real transcription and face services run end to end from this button, and test 1 (word timing on your voice), which needs your labelled clips.
+
+SESSION 14 (Reframe) built and tested offline, plus real Chromium and the real face model on ONE public-domain portrait. A clip can now be "Fill the frame" with a crop that moves along editable keys; "Auto-reframe" finds the main face and plans the keys. Existing projects and exports are unchanged (checked). NEEDS YOU: run the migration, rebuild the container image (it grows by about 330 MB), and run `reframe-report` on your own clips. "Faces stay framed without jitter on my clips" is NOT shown: no real footage was available. What was measured is below.
+
+SESSION 13 (music, ducking, five more templates) built and tested offline, plus a real-Chromium check. The three templates became eight. Music is an uploaded audio file under the video; the exporter mixes it in after noise reduction and before loudness; it is lowered under speech from the word times. NEEDS YOU: run the migration before deploying (see "Your checks (Session 13)"). Nothing was heard by a person: the sound is checked with synthetic tones only.
+
+SESSION 12b (Layout) built and tested: the editor is now the three-column layout (script | preview | inspector, timeline below, preview always visible) with Script / Timeline / Split views, timeline zoom and Fit, preview speed buttons, and dark and light themes from one set of tokens. No feature was added or changed; every existing control moved. First run of the browser specs: a real headless Chromium WAS available this time (see "Browser" below).
+
+SESSION 12 (timeline half only) built and tested offline: trim, split clip, ripple delete, reorder, snapping, and a property test that captions stay locked after every operation. The "fix blocking feedback" half was NOT done: Session 11 is not in this repo and docs/FEEDBACK.md did not exist (a template is now there). Session 10 and earlier checks below are still open.
+
+PLAN UPDATE (docs only, no code changed): the target layout and the features missing from the plan were added. docs/design/ holds the target layout (PDF and PNGs) with a README that maps every screen area to a session. SPEC section 13 lists the planned features, with tags for what is measured, needs outside approval, needs real data, or needs an owner decision. docs/SESSIONS.md has new sessions 12b and 16 to 29, in build order. SPEC 3 gained one principle: no invented numbers. Open questions for you are in SPEC 13.16.
+DECISIONS (from you): paste a transcript or SRT replaces "Add a beat" (new Session 18b); scopes, Loop beat and preview speed buttons are in; TikTok first (Session 26, Reels and Shorts in 26b); dark and light themes; the name is Reelwright. Still open: the command-bar provider (decided by a test in Session 25) and what the Share button is for (not planned). TikTok rules were checked from its official developer docs in December 2026; Session 26 must check again.
+
+## Done (Session 16, part 2)
+- Core (checks.ts, new): the rules, every number written in `HOOK_CHECK_LIMITS` / `PACING_LIMITS`: `hookChecks` (motion, caption by 0.4 s, face by 0.8 s, voice by 0.3 s, sound within 1 s, loop), `firstSoundHit`, `firstFaceMs`, `meanAbsDiff`, `pacingReport`, `preflight`, `summarize`, `parseExportLoudness`, `loudnessCheck`. A measurement that was not taken is "unknown" with its reason, never a pass or a fail. Renamed from HOOK_LIMITS because Session 15 already has that name.
+- Templates (zones.ts): each platform entry also has `maxSeconds` and `lengthBasis` (Reels 180, TikTok 600, Shorts 180; sources disagree, see Decisions).
+- Web: `lib/frame-stats.ts` (histogram, luma waveform, clipping), `lib/frame-source.ts` (reads pictures from a HIDDEN second video element with crossOrigin="anonymous", so playback is never touched), `lib/measure.ts` (measures the first and last piece; every dependency injected), `lib/measure-live.ts`, `app/project/checks-panel.tsx`, wiring in editor.tsx. Faces are read only if already found; nothing here starts a job. Scope canvases exist only after a picture was read.
+- Sound as exported: the container now measures the FINISHED file (loudnorm analysis of the output, not of the mix before normalising: the two differ by 8 LU on the test file, -22.3 versus -14) and uploads `loudness.json` next to the video. Best effort: if it fails the export still succeeds. `keys.exportLoudness`; the gate allows exactly that key for writing and never for reading; the Worker's `/downloads` returns `loudness`, re-validated with `parseExportLoudness` (a damaged file becomes null); the Export panel and the Checks panel show it. No migration.
+- Tests: core 376, media 29, templates 135, db-tests 34, renderer 81, workers 160, web 307, media-worker 61 (+1 opt-in skipped). Real Chromium: 36 specs (+7 in e2e/checks.spec.ts).
+- Chromium on REAL video made to fail each check: frozen picture fails motion and loops cleanly; sound that starts at 1.8 s fails the sound check (peaks computed from the file's real audio); a face at 2 s fails the face check, none found is "not measured"; scopes on flat grey show 0% clipped and on colour bars show both; the exporter's loudness shows and a quiet one is a Fix. Also a REAL local HTTP server with no CORS header: motion, loop and scopes say CORS, sound and faces still run, and playback still works.
+- Real FFmpeg: the loudness report with normalising on (within 1 LU of -14, true peak under -1.5, and matching an independent ffmpeg ebur128 measurement), with it off (a quiet source is reported as quiet), and with no sound (reported silent).
+- Mutation checks, all caught: a limit changed from <= to <, the lookback removed, shot tolerance widened, shots no longer split by clip, unknown counted as pass, the loudness measured from the mix, the report not written, the gate key removed, the Worker not validating, the loop compared with itself, the sound read from the file start.
+- A calibration the real file found: my first threshold for "a sound" was 20% of full scale, which called a standard test tone (peaks 0.125) silent. Real phone recordings can be that quiet. Lowered to 10% (about -20 dBFS; a quiet room is 0.01 to 0.03) and pinned with a test.
+- A test that would have lied: my first Chromium "no CORS" test passed when it should not have, because Chromium does not enforce CORS on responses Playwright fabricates (probed). Replaced by a real local server.
+- Regression found and fixed: two always-present scope canvases broke 24 older specs that use a bare `locator("canvas")`; the canvases now exist only after a read.
+- Tests that had to change: layout-ui "nothing is built for features that do not exist yet" no longer lists hook or scopes (they exist). `/\/100` (a score) stays on the list.
+
+## Decisions (Session 16, part 2)
+- THE HOOK RULES ARE MINE where SPEC gives only names. Numbers I chose and wrote down: motion = mean difference of at least 2 (of 255, small picture) between the first frame and one 200 ms later; loop = last frame within 12 of the first; a sound hit = a peak of at least 10% of full scale that is not the tail of something louder (or sound already there at the first sample); a shot is a stretch with the same framing (crop centre within 3% of where the shot began, same clip), flagged over 5 s. Change them in checks.ts; the screen prints the numbers it used.
+- "A sound hit" counts ANY sound: speaking in the first second passes it. The voice and music are not separated, and effects arrive in Session 23.
+- The face check says a face is THERE in the first 0.8 s of the source piece; it does not check that the crop keeps it in picture.
+- Motion and loop are measured on the SOURCE pictures, before any crop, and only the first and last pieces (the loop compares the last piece's final frame with the first piece's first frame).
+- The pacing "fix" is a button that jumps 5 s into the long shot, plus advice. There is no one-click fix: the crop only moves sideways and punch-in and B-roll are Sessions 20 and 21. I would rather say that than add a fake button.
+- NOT BUILT, because they need things that do not exist yet: "last cut versus the beat" and "late cuts" (beats are Session 19; I could not define "late" without them) and "missing titles" (there is no title field before Session 26). The sound card has no beat sync.
+- Platform length limits are a dated table too, and sources disagree: Reels is quoted as 90 s, 3 minutes, and up to 20 minutes; TikTok 10 minutes; Shorts 3 minutes. I used 180 / 600 / 180 and said so on the screen. Check each in the app.
+- Loudness is measured by the container, not estimated in the browser, so before your first export (and for exports made before this session) the panel says "not measured". It says when the figure is from an older version of the project.
+- One line of product code knows about tests: the frame reader returns "unsupported" under jsdom instead of waiting for a video that can never load.
+
+## Not verified (Session 16, part 2)
+- That reading pictures works against YOUR R2. It needs a CORS header on the video links. Without it the panel shows the CORS message (tested), but I never saw it against R2.
+- The hook rules on real phone footage, and whether 2, 12 and 10% are good numbers. They are first guesses, checked against synthetic video and one real calibration.
+- Safari and phones (the frame reader seeks a hidden video; Safari can be slow or refuse).
+- Long projects: the worst-case caption block and the checks re-run on every edit (the block is deferred, but I measured nothing above a few captions).
+- Loudness of exports made on your real container (only the test FFmpeg here).
+
+## Your checks (Session 16)
+- Open a real project, press Reels, then "Keep captions clear of Reels", and compare with a real Reels post on your phone. Do the same for TikTok and Shorts. Tell me which figures are wrong and I will change the table (one file).
+- Open the editor on your deployed site with a project that has a video. In Checks, do motion and loop say "not measured ... CORS"? If so, add a CORS rule to the R2 bucket allowing GET from your site's address, and reload.
+- Export one video, then open the editor again. Does "Sound as exported" show LUFS and a true peak close to -14 and under -1.5? Export with loudness switched off and check it says quieter.
+- Grid: SPEC says 4:5 and I used 3:4 (see Decisions part 1). Tell me which.
+- Deploy order: the Worker and the container both changed (the gate key and the new file), so deploy both before exporting; an old container just produces no report and everything still works.
+
+## Done (Session 16, part 1)
+- Fixed first: nothing failed at the start. Baseline was green (typecheck; core 317, media 29, templates 114, db-tests 34, renderer 62 + 9 skipped, workers 150, web 240, media-worker 58 + 1 opt-in). My first full test run lost media-worker to a background process being killed when the command returned; I re-ran media-worker in three foreground parts and it passed.
+- Templates (packages/templates/src/zones.ts): the dated zone table. Each entry has inset shares, extra blocked rectangles (the button columns), what the numbers ARE (`basis`), where they came from (`source`) and the day checked (`checkedOn`, 2026-12-21). `coveredRects` (what the overlay draws), `openRect`, `touchesCovered` and `holdInside` all read this one table.
+- Templates (schema.ts, resolve.ts): data model change, the one you approved: `captionStyle.box = { cx, cy, w }` (shares of the frame, rounded to 4 decimals, validated on read, damaged values mean "template's own place"). It resolves into `position.centerYRatio`, `position.maxWidthRatio` and a new optional `position.centerXRatio`. `withBox(style, box | null)`; `sameStyle` compares it; switching template keeps the box. No migration, no schema version change, words and breaks untouched.
+- Renderer (layout.ts, draw.ts): a block with `centerXRatio` is centred there and held inside the template's left and right safe margins. WITHOUT it the layout is exactly what it was (a test pins this, and all 14 golden export tests pass unchanged). `paintKey` includes the position so a move repaints. New `worstBlock`: the widest and the tallest block over all captions.
+- Web: `lib/caption-box.ts` (pure: move, resize an edge, nudge, `fixForZone`, `touchesZone`), `app/project/stage-overlay.tsx` (ZoneSwitch, ZoneOverlay, CaptionFrame), wiring in editor.tsx. A drag shows live and commits ONE undo step on release (none if nothing moved). Inspector "Caption position": Up, Down, Left, Right, Narrower, Wider, "Template's own place", and with a zone chosen "Keep captions clear of <platform>" with a warning or an OK line. Arrow keys on the focused frame nudge 1%, 5% with Shift. Colours are tokens (`--zone-a`, `--zone-b`).
+- The fix uses the WORST case: the widest and tallest caption of the whole project, not the one on screen. It keeps the width you chose and moves the centre. Rounding to 4 decimals once made valid fixes fail by 0.0001; fixed and pinned by a property test (a caption that clearly fits is never refused).
+- Export: golden test with a moved box on real FFmpeg: the finished video matches the shared renderer's picture, the words are centred at 30% across and 25% down, and not where the template would put them.
+- Tests: core 317, media 29, templates 135 (+21), db-tests 34, renderer 81 (+10, all 9 browser-match run), workers 150, web 275 (+35: caption-box 15, zones-ui 20), media-worker 59 (+1). Real Chromium: 29 specs (+4 in e2e/zones.spec.ts).
+- Chromium spec: the overlay of every platform measured against the stage's real pixels; a real mouse drag moves the painted words by the distance dragged as one undo step; dragging the right edge narrows it; after "Keep captions clear" NO painted pixel of the real canvas lies inside any hatched area (Reels), and Undo brings the overlap back.
+- Mutation checks, all caught: holdInside doing nothing (3 templates tests and 5 web tests fail), the renderer ignoring the horizontal centre (the golden export test fails: centre 0.20 instead of 0.30), the rounding step removed (the never-refused property fails).
+- A regression the browser found: my first placement of the Safe zones row above the preview made the preview too short at 1280 x 720 in Timeline view (layout spec failed). The buttons now share the speed-button row. The four buttons are in the layout spec's reachability list at all three sizes.
+- Test that had to change: layout-ui "nothing is built for features that do not exist yet" listed /safe zone/; removed from that list because it now exists (hook, beat, scopes, share, brand stay).
+
+## Decisions (Session 16)
+- ZONE FIGURES ARE NOT FROM THE PLATFORMS' OWN TEXT. I searched on 2026-12-21. Meta states its Reels rule in words; the percentages (14% top, 35% bottom, 6% sides, a 21% x 40% bottom-right block) come from third-party pages quoting Meta's ads guide. TikTok and Google give diagrams or downloadable zips for ads that I could not open; I used the pixel values third parties measured (TikTok In-Feed 240 / 660 / 120 px, button column 300 px from 840 px down; Google's vertical video ad image 288 / 672 / 48 / 192 px). All are AD zones, larger than organic ones, so captions that clear them are safe organically too, but they are stricter than they need to be, and other pages quote smaller organic TikTok margins (about 130 / 480 / 140 px). Each entry says so in `basis` and the panel shows it with the date.
+- GRID IS 3:4, NOT 4:5. SPEC 13.3 says "4:5 profile-grid crop". A third-party size guide says Instagram's profile grid now shows a 3:4 centre crop and the feed shows 4:5. I used 3:4 for the Grid button (one line in zones.ts: `cropRatio`) and flagged it unconfirmed. Tell me if you want 4:5.
+- Captions do NOT move by themselves when you pick a zone. Choosing a platform is a view only (nothing is saved). If the captions reach into the covered area the panel says so, and one button moves them (undoable). I chose this over silently moving them so every automatic decision stays visible and reversible (SPEC principle 3). The cost: an export made without pressing it can have captions under a platform's buttons.
+- The fix can say "too big". With the Subtitle template the longest caption is about 80% of the frame wide; TikTok keeps 22% clear on the sides and Shorts 22%, so there it asks you to press Narrower (and the test proves that works). It does not narrow the box for you, because narrowing changes where the lines wrap.
+- Resizing changes how wide the text may be (wrapping), not the letter size.
+- Zone choice is not saved with the project; it resets on reload.
+
+## Not verified (Session 16, part 1)
+- That any figure matches what the apps really cover today. Nothing was measured on a device. Check each platform on your phone with a test post before trusting a zone.
+- Phones, Safari, touch dragging (the frame sets `touch-action: none` but only a mouse was used), keyboard use in a real browser beyond the jsdom test.
+- The Grid crop (see the decision above).
+- Part 2 of this session: no hook checklist, no sound panel (loudness and peak as exported), no pacing, no pre-flight list, no scopes yet.
+
+## Done (Session 15)
+- Core (packages/core/src/draft.ts): `applyDraft(project, assetId, faces)` is pure. For the clips of ONE video it applies Session 10's suggestions (all fillers and pauses) and, if a face path was found, Session 14's `applyReframePath` to each clip that has no framing yet. It returns the project and a `DraftReport` (fillers cut, pauses shortened, time taken out, framing: followed / kept / tall / no_face / unavailable). The transcript tokens are never touched. A second run changes nothing (same object back).
+- Core (packages/core/src/hook.ts): `suggestHooks(project, rejectedIds, limit)` and `acceptHook(project, candidate)`. It is a RULE over the person's own words, not a model and not a prediction: a sentence (ends . ? ! …) of 3 to 18 words and at most 7 s that asks a question, holds a digit, or uses a strong word (never, stop, nobody, why, how, ...; `HOOK_WORDS`; Swahili list empty on purpose, SPEC 6). Question first, then number, then strong word, then script order. The first sentence of the video is never offered. A line is offered only if accepting it works (dry run). Accepting = two splits and a reorder (existing Session 12 operations), so words keep their times and captions stay locked.
+- A bug the tests found in my first version: after the draft's clean-up, EVERY hook was refused (`timing_would_change`), because a pause shortened by clean-up cannot be split exactly. `acceptHook` now gives the pause at each edge of the line its full length back for the split and shortens it again at the new clip edges. The set of shortened pauses is the same before and after (tested, including 80 random projects with clean-up applied first). Cost: at the two new edges the shortened pause keeps only its 125 ms next to the word (the clip-edge rule), so the opening line starts without the 125 ms lead-in it had.
+- Web (apps/web/lib/draft.ts): `prepareDraft` does what needs the network and is tested with fakes like `findFaces`: has transcript? (never transcribe twice) else start the job and poll every 3 s (give up after 20 min, a retrying job is not a failure, a blip is retried) then faces (skipped when the picture is already 9:16 or taller, from the asset's width and height). A transcription problem stops the draft with a sentence; a face problem does NOT: the draft is made without framing and the card says why.
+- Web (app/project/page.tsx, editor.tsx, draft-card.tsx): a "Make a draft" button next to Transcribe and Play on each ready clip with sound; progress "Draft: transcribing… / looking for faces…" in its place; one draft at a time. The editor applies the draft once the transcript is merged into the project (one commit). The Draft card sits at the top of the Script tab: what was done, "Undo draft" (enabled while the draft is still the newest edit; after that it says to use Undo), "Hide this", and the opening-line suggestion with "Use as the opening" (one undo step) and "Not this one" (next line; rejections last for the session and are not saved). It shows no score or percentage (a test checks the real page).
+- No data model change, no migration, no new Worker route, no container change.
+- Fixed first (before any new code): `reframe-ui.test.tsx` "says so, and changes nothing, when no face was found" failed on every run here: a race in the TEST (it read `object-fit` before the player's next animation frame). Now waits like its neighbours; 3 of 3 full runs pass.
+- SPEC 11: docs/ACCEPTANCE.md maps tests 1 to 9 to the tests that prove them. All run and pass except test 1 (not runnable without your labelled clips). The 9 renderer browser-match tests, skipped in earlier sessions, ran here with RW_CHROMIUM and pass.
+- Tests: core 317 (+14), media 29, templates 114, db-tests 34, renderer 71 (all 9 browser-match run), workers 150, web 240 (+20: draft-lib 14, draft-ui 6), media-worker 58 (1 opt-in skipped). Browser (real Chromium): 25 specs, 1 new (e2e/draft.spec.ts). Typecheck clean; `next build` passes.
+- Mutation check: about 17 deliberate breaks in core and the web library. Caught: filtering clips of other videos, keeping existing framing, the reorder, the second split, rejected lines, the 7 s limit (after I added its test), restoring the pause, shortening it again, paying for a second transcription, ignoring a failed job, the tall-video check, start errors, face failure. Survivor, understood: the "skip the first sentence" guard in `suggestHooks` (acceptHook refuses it anyway; it is a second guard).
+
+## Decisions (Session 15)
+- The hook suggestion is a rule over your own words, labelled as one. No model, so no provider or data-terms question (SPEC 12). It cannot tell a good hook from a bad one; it finds lines that ask a question, hold a number or use a strong word.
+- Accepting MOVES the line to the start (it is not copied, so the line is not heard twice). The Hook lab (Session 24) is where openings are built as copies and compared.
+- "Make a draft" is the consent to pay for a transcription (the button's tooltip says so). If a transcript already exists nothing is paid again.
+- Auto-reframe in a draft runs for every clip of the video, but only where no framing is set yet.
+- After a reload there is no saved "this was a draft" record. Each part has its own control: Bring all cuts back (cleanup), Whole picture (framing), drag or Alt+arrows on the timeline (the moved line). Whole-draft Undo works only in the session that made it, while it is the newest edit.
+- The tab must stay open while a draft is waiting (transcription up to 20 minutes, faces up to 25). Every step checks for finished work first, so pressing the button again continues.
+- Rejected opening lines are forgotten when the page is reloaded.
+
+## Not verified (Session 15)
+- Any real footage, any real transcription: whether scribe_v3 returns "um" and "uh" so the clean-up finds them, whether the shortened pauses sound natural, whether the suggested opening line is one you would use.
+- The button against the real Worker and Supabase: the unit and browser tests use fakes for the transcribe route, the jobs table and the face route. The job status names ("queued", "running", "done", "failed") were taken from the Worker's code.
+- Safari, phones, the stacked layout under 1100 px for the new card (seen at 1280 x 720 in Chromium: the card fits the left column; its buttons are visible without scrolling).
+- Hook suggestions in Swahili: the strong-word list is English only. Questions (?) and numbers work in any language the transcriber punctuates.
+- Test 1 of SPEC 11 (word timing on your voice) and the hosted-database half of test 9.
+
+## Your checks (Session 15)
+1. Upload a raw clip (a landscape one if you have it), open Media, press "Make a draft". Watch "Draft: transcribing…" then "looking for faces…". It should open the Script tab with a Draft card.
+2. Read the card against the video: are the fillers it cut really fillers, do the shortened pauses sound natural, does the crop follow your face? Tell me what to change (the constants are in cleanup.ts, quiet.ts, REFRAME_TUNING).
+3. Press "Undo draft" right away: the plain transcript should come back in one step; Redo brings the draft back.
+4. Look at the suggested opening line. Press "Use as the opening", play it, then Undo; try "Not this one". Tell me whether the rule picks lines you would use; this is the real test of the feature.
+5. Press "Make a draft" a second time on the same clip: it should not transcribe again (check your ElevenLabs usage) and should change nothing.
+6. Close the tab during "transcribing…", reopen the project, press the button again: it should continue, not start a second transcription.
+7. Try a clip with no sound (button disabled) and a portrait phone clip (the card should say the video is already tall).
+8. Run the Session 14 checks you still have open: the migration, the container image, `reframe-report` on your own clips.
+
+## Done (Session 14)
+- Data model (core/reframe.ts, types.ts, document.ts, validate.ts): `Clip.reframe = { keys: [{ t, x }] }`. `t` is source ms; `x` is the crop CENTRE as 1/10 000 of the picture width (the crop is held inside the picture). No keys = Fit, the letterbox of every earlier session. Between keys the position moves in a straight line, so a key added on the line (a split, a plan-segment edge) changes nothing. At most 400 keys per clip, strictly increasing. Optional in saved documents; `DOCUMENT_SCHEMA_VERSION` unchanged. An old Worker would drop the field: deploy Worker, container and web together.
+- ONE function of time and ONE layout: `pathAt` and `cropOrigin` / `objectPositionPercent` (core). The preview and the exporter both use them. Layout is "cover, then a window".
+- Edits (core/reframe-edit.ts): set / move a key, remove a key (the last one goes back to Fit), replace all keys, apply a planned path to a clip. Each is one undo step and says why when nothing happens. Split gives both halves the same path (a key on the line at the split); duplicate copies the keys; trims keep them (a key trimmed away draws no marker and comes back if you trim back).
+- Export plan (core/export.ts): each plan segment may carry `crop` (source ms, running exactly from its start to its end; two keys at one time are a jump). Touching pieces of one video are joined only when both have a path or neither. The parser refuses a path outside its segment, out of order, or over 20 000 keys.
+- FFmpeg (media/ffmpeg.ts): a Fill piece is `fps` first (so the crop is worked out per output frame), then a cover `scale`, then `crop` with `exact=1` and an x expression built from the keys as a balanced `if(lt(t,..))` tree (400 keys cost about 9 comparisons a frame). Fit pieces are untouched: the 13 export golden tests still pass.
+- Planner (core/reframe-plan.ts, pure, no model): chooses ONE face (the largest; another takes over only if it is 1.6 times larger or the first has been missing 1.5 s), median-filters, then a virtual camera that stays still while the face is inside a dead zone (15% of the crop width) and glides (critically damped, speed limit 50% of the width a second) to re-centre when it leaves. The result is simplified to few keys. `reframeMetrics` reports: share of frames with the whole face inside the crop, changes of direction, fastest speed. The constants are in `REFRAME_TUNING` and are NOT measured on real footage.
+- Face job: new job kind `faces`. Worker: `POST /api/assets/:id/faces` (queues; not ready or audio is refused; one live job per asset), `GET /api/assets/:id/faces` (the track, re-checked and rebuilt by `parseFaceTrack`; 404 until a job has written one). Queue handler: three tries for ffmpeg_failed, storage_failed, output_failed; at once for timeout, detector_failed, proxy_missing, not_video, not_ready. Container route `/faces` and a narrow gate (read the one proxy, write the one `faces.json`; no credentials). Migration `20261219000100_faces_jobs.sql` widens the job kinds.
+- Container (apps/media-worker/src/faces.ts, face-detector.ts): decodes the 720p proxy at 5 frames a second (coarser only for very long videos: `faceSampleMs`), 640 px wide, and runs the detector on each frame. The detector is behind a `FaceDetector` interface; the adapter is `@vladmandic/face-api` 1.7.15 (MIT) with its tiny model on the TensorFlow.js WASM backend, input size 416. Only boxes leave the file.
+- Web: a Framing section in the inspector (Whole picture / Fill the frame, Auto-reframe, a position slider that adds a key at the exact playhead when released, 2% nudge buttons, a list of keys with Go and Remove), diamond markers on the timeline, and preview framing applied at every animation frame. The waiting logic for the job (`lib/faces.ts`) gives up after 25 minutes and turns every failure into a sentence.
+- Owner script: `pnpm --filter @reelwright/media-worker reframe-report -- clip.mp4` runs the same detector and planner on your machine, prints the numbers and writes `<clip>.reframe-debug.mp4` with the crop window drawn. Run here on a test video (the portrait sliding across a landscape frame): face inside the crop 100%, 0 changes of direction, fastest camera 10% of the width a second; the green window sat on the face in the frame I looked at.
+- Tests: core 303 (+37), media 29, templates 114, db-tests 34, renderer 62 (9 skipped here), workers 150 (+9), web 220 (+29), media-worker: export golden 13, pipeline 11, gate 7, clicks 1, audio 4, music 9, faces 7 (+1 opt-in), reframe export 6. Browser (real Chromium): 24 specs, 5 new in e2e/reframe.spec.ts.
+- The flaky web test "plays with the video, is lowered under speech" (it failed about 1 run in 5) was a race in the TEST, not the app; it waited on the volume, which was already right at t=0, and read the position before the next frame resynced it. Fixed; 30 of 30 runs pass.
+- Mutation check: about 40 deliberate breaks across core, media, Worker, container and web. Survivors, all understood: the deep copy of keys in duplicate (every edit builds a new array, so it is a guard); a second identical commit in the Auto-reframe apply step (commit is a no-op for the same project); the Worker `StorageGate` class dispatching the faces gate (it imports `cloudflare:workers` and cannot run in unit tests). Four real gaps were found this way and closed with tests: a split leaving the old keys on the first half, a drag committing on every input event, a trimmed-away key drawing a marker at the clip start, and the vertical origin for pictures taller than 9:16.
+- Bugs I made and fixed on the way: a React updater read for a result (it would always have said "no longer in the timeline"); a button named "Fit" clashing with the timeline's zoom Fit; text containing "9:16" (a test guards that the ratio selector, Session 17, is not shown early); an invalid face box in a test fixture.
+
+## Decisions (Session 14)
+- "Speaker tracking" is FACE tracking: it follows the largest steady face. There is no voice or lip data, so with two people it does not know who is talking. The button says "follows the main face".
+- Fill is opt-in (Auto-reframe, or "Fill the frame"); nothing changes for current projects.
+- Horizontal panning only. A picture taller than 9:16 is cropped top and bottom, centred. Punch-in zoom is Session 20; per-ratio keys are Session 17 (the keys will need to become one set per ratio).
+- Linear moves between keys; the planner puts eased ramps into the keys it writes.
+- Auto-reframe acts on the SELECTED clip only (else the clip under the playhead), and reuses a track that already exists; there is no "analyse again" button yet.
+- The crop moves in whole output pixels (1 px steps with `exact=1`; a slow-pan test checks it). Crop positions are worked out per output frame, after the frame-rate filter.
+- The tiny detector at input 416: it found a face from about 12% of the picture's height (16% at input 320, 9% at 512 with low confidence), about 140 ms a frame on one core. Measured on ONE portrait. A smaller face, a profile or a hidden one gives "no face" for that frame and the camera holds.
+- No stage dragging yet (drag the picture to set a key); the slider, nudge buttons and key list do the job.
+- The picture is enlarged when a landscape video fills a tall frame, so it looks softer; the panel says so.
+
+## Not verified (Session 14)
+- ANY real footage. Faces in your clips (glasses, hands, turning away, two people, a dark room), whether the camera feels smooth or jittery to a person, and whether the constants in `REFRAME_TUNING` suit you.
+- The container image: the Dockerfile now installs the detector packages next to the bundle, and I ran the same layout by hand (clean folder, same pinned versions, the production esbuild settings): it loads and finds the face. Docker itself was not run here. Face finding takes about 7 minutes for a 10-minute clip on one core in this sandbox; the container's speed and the Cloudflare Containers time limit for a job that long are unknown.
+- The migration on the real database; the Worker `StorageGate` dispatch for the faces gate; the three new Worker routes against real Supabase row-level security.
+- Safari and phones. The preview shows a wrong crop for at most one frame at a cut between a Fill clip and a Fit clip (the next picture is positioned on the next animation frame). The export is exact.
+- The face model's licence for its TRAINED weights (the code is MIT; the training-data terms are not stated by the package).
+- The planner's numbers (`inCrop` 95%+, direction changes) are my targets, not measured standards.
+
+## Your checks (Session 14)
+1. Run `supabase/migrations/20261219000100_faces_jobs.sql` on staging BEFORE deploying.
+2. Rebuild and deploy the container image (it now installs TensorFlow.js, about 330 MB of node_modules), Worker and web together. Watch the first Auto-reframe on a long clip for the job time and for a timeout.
+3. On your own machine, run `pnpm --filter @reelwright/media-worker reframe-report -- your-clip.mp4` on three to five of your real clips (one steady talker, one who moves, one with two people if you have it). Send me the printed numbers and tell me what the green window in the debug video does wrong. That is the real "done when" for this session.
+4. In the app: upload a landscape clip, press "Fill the frame", move the position slider at different times, press Auto-reframe, press Play. Export, and compare the finished file with the preview. Try Undo after Auto-reframe (one step), and Whole picture.
+5. Open and export an old project that has no reframe: it should be exactly as before.
+6. Decide whether you accept the face model's weights licence, or send me another model (YuNet is MIT but its file is stored with Git LFS on a host the chat could not reach).
+## Done (Session 13)
+- Data model (core/types.ts, music.ts, document.ts): `Project.music` is `null | { assetId, gainDb, duck: { on, amountDb } }`. Whole dB; gainDb -40..0 (default -18), duck amount 0..30 (default 12). Optional in saved documents; `documentAssetIds` includes the music asset. `DOCUMENT_SCHEMA_VERSION` unchanged. An old Worker would drop the field: deploy Worker, container and web together.
+- Ducking (core/music.ts): `speechSpans` = every surviving word on the timeline through the time map; `duckBlocks` joins speech across pauses under 600 ms; `createMusicGain` / `sampleMusicGain` give ONE curve (music level, duck, 1 s fade-out) used by the export and the preview. Ramps: starts falling 150 ms before a block, fully down at its first word, rising from its last word, back in 300 ms. These numbers are tunable constants (`DUCK_TIMING`), not measured.
+- Plan (core/export.ts): `ExportPlan.music` carries the asset, levels and the duck blocks, so the container needs no project. The parser checks ranges, order, a 600 ms gap between blocks, and that the music file is not also a clip.
+- Assets: kind `audio` (mp3, m4a, wav, ogg; 50 MB; 10 min). The kind follows from the extension. Migration `20261217000100_audio_assets.sql` adds `assets.kind`, widens `ext`, and requires kind and ext to agree (db tests run it in PGlite).
+- Worker: upload, playback (an audio asset returns `audioUrl`, not a video), no transcription of music (`not_a_clip`), document save checks the music is an audio asset of the project and no clip is one (only when the document has music), export start and run check each input's kind. Consumer sends `kind: "audio"` to the container and stores no picture size for music.
+- Media worker: `processMusic` (stereo 48 kHz AAC copy and waveform, no proxy; a cover picture is dropped; a video or a file with no sound is refused). Export: the curve is written as raw 1 kHz float, multiplied into the music with `amultiply`, mixed with `amix` (no normalising), then loudness is measured on the mix. Self-test covers the new filters and all eight templates.
+- Web: Music panel in the inspector, music upload and list in the Media tab, music lane (with duck marks) under the clips, preview through a separate `<audio>` element that follows the player clock and uses the same gain curve. Each change is one undo step and is autosaved.
+- Templates: Impact Stack, Editorial Serif, Lime Bar, Typewriter, Hand Marker (names and looks are mine). New OFL fonts: Anton, DM Serif Display, Space Grotesk, Space Mono, Caveat Brush (latin subset, @fontsource 5.3.1, licences beside them). Tests check contrast of text on its outline, box or highlight (at least 4.5), that all eight differ, and that the first three are exactly as Session 7 shipped them.
+- Bugs found by the new tests and fixed: Impact Stack painted about 4 px above its own block (line height 1.05 to 1.14); the music path returned without `await`, so its temp folder was deleted before FFmpeg ran; the level clamp let NaN through.
+- Tests: core 266, media 29, templates 114, db-tests 34, workers 141, web 191, renderer 71 (browser-match runs with RW_CHROMIUM), media-worker pipeline 11, gate 7, clicks 1, audio 4, music 9, export golden 13. Browser (real Chromium): 4 new specs in e2e/music.spec.ts.
+- Mutation check: about 80 deliberate breaks across core, media, Worker, media worker and web. All caught, except two redundant guards on purpose: the cap on the number of duck blocks (a plan cannot hold more than the duration limit allows anyway) and the media worker's own "music is also a clip" check (core's plan parser refuses it first).
+
+## Decisions (Session 13)
+- A track shorter than the video stops (no loop). Longer is cut at the end. Music starts with the video; there is no offset yet.
+- Music is mixed after noise reduction (denoise is for the voice) and before loudness.
+- Ducking is decided only by word times, not by listening to the sound.
+- The preview is an approximation (browser timers and volume); the export is the exact one, and the panel says so.
+- Music is your own upload only. The UI says to use music you have the right to use; nothing about licences is stored.
+
+## Not verified (Session 13)
+- How the music and the ducking SOUND on real music and real speech. The tests use a 1000 Hz "voice" and a 200 Hz "music" tone and measure single-frequency levels.
+- The ducking constants (150 / 300 / 600 ms, 12 dB) on real speech.
+- Safari and phones (audio autoplay rules, the element's volume steps).
+- The migration on the real database; Cloudflare Containers reading the second input file.
+- All 19 browser specs pass in the sandbox Chromium (15 older, 4 new). The web suite had one timeout once under heavy parallel load; it passes alone and in repeated full runs.
+
+## Your checks (Session 13)
+1. Run `supabase/migrations/20261217000100_audio_assets.sql` on staging BEFORE deploying. The project page now selects `assets.kind`.
+2. Deploy Worker, container and web together.
+3. Upload an mp3 in the Media tab: it should go Preparing, then Ready, and appear under Music in the inspector. Try a video renamed to .mp3 (should fail: "not an audio file") and a 60 MB file (too big).
+4. Choose it, press Play: the music should come in with the video, drop under your voice and come back in the pauses. Try the level, "Lower by" and the tick box.
+5. Export and listen to the finished file with headphones: is the music clearly lower under speech, does it come back too slowly or too fast, any clicks? Tell me what to change in DUCK_TIMING.
+6. Cut a sentence out: the music should come back where it was cut.
+7. Check all eight templates in the preview and in an export (look for clipped letters; Impact Stack and Hand Marker are the tallest).
+8. A track shorter than the video should stop, not loop.
+
+## Done (Session 12b)
+- Tokens (apps/web/app/tokens.css): the only place colours, type and spacing are defined. Dark (default, lime accent) and light use the same names. globals.css has no colour of its own (a test enforces that, except the black behind video).
+- Themes (lib/theme.ts, app/theme-switch.tsx): System (follows the device, also while open), Light or Dark; the choice is kept in localStorage; a tiny script in <head> sets the theme before first paint. Blocked storage still works (the choice lasts until reload).
+- Layout (app/project/editor.tsx, globals.css): top bar (home, project name, save state, Script / Timeline / Split, Undo, Redo, Theme, Export), left column (tabs Script | Media), centre preview (always on), right inspector (Caption style, Sound), timeline below with toolbar. Export opens the export panel as a drop-down from the top bar. Wide screens (1100 px and up) are one fixed-height editor and each panel scrolls itself; narrower screens stack in one column (the real phone layout is Session 28).
+- Views: Split = everything; Script = timeline hidden; Timeline = script hidden and a taller timeline (the preview gets smaller there, about 200 px high at 1280 x 800). The preview and inspector are in all three; the player is never rebuilt when you switch.
+- Timeline zoom (lib/zoom.ts, timeline.tsx): slider 1x (Fit) to 8x and a Fit button; zoomed, the strip scrolls sideways and keeps the playhead in view. Zoom is a view setting, not saved, and changes no clip or caption.
+- Speed buttons: 0.5x, 1x, 1.5x, 2x on the existing player rate.
+- Moved, not changed: the word buttons, clean-up and the script are in the left column; caption template, letters and punctuation and the two sound options are in the inspector (CleanupPanel's sound settings are now `AudioPanel`); Split clip and Remove clip are the timeline toolbar. The page's upload and clip list is the Media tab (`media` prop of Editor). Keyboard shortcuts are untouched.
+- Left out on purpose (the features do not exist yet): Hook card, sound and beat card, safe zones, the 9:16 / 4:5 / 1:1 switch, Share, the command bar, B-roll, music and SFX lanes, scopes, the left icon rail.
+- Fixed on the way: the caption selects now use real for/id labels. Playwright's label lookup also reads the option text inside a wrapping label, so "Template" matched three selects and the second browser spec could not run.
+- Tests: web 170 (was 88), total 762 passed, 4 skipped. New: contrast in both themes (reads tokens.css), theme logic and switch, views and zoom helpers, layout UI (views, speed, zoom, export, media, keys in every view, follow-the-playhead), and 13 browser tests.
+- Mutation check: about 55 deliberate breaks in tokens, theme, views, zoom, the editor and the timeline. All caught, except one on purpose: the zoom slider's own clamp (a browser slider cannot send an out-of-range value, so the clamp is a second guard).
+
+## Browser (Session 12b)
+- The sandbox had Chromium 1243 (headless shell) in /opt/pw-browsers, not the version Playwright expects. `PW_CHROMIUM=<path to chrome-headless-shell>` in the environment makes playwright.config.ts use it; leave it unset on a normal machine or in CI.
+- Run: build with the NEXT_PUBLIC_* values from .github/workflows/browser-check.yml, then `pnpm --filter @reelwright/web e2e`. 15 tests pass: the two Session 6 and 7 specs (their first real run) and 13 new ones in e2e/layout.spec.ts.
+- e2e/layout.spec.ts measures real geometry at 1280 x 800, 1440 x 900 and 1280 x 720: three columns side by side, timeline below and inside the window, no page scroll, the preview whole and 9:16, controls reachable, each view. It also checks both themes, speed, zoom following the playhead, the export panel, the Media tab, and the contrast of every visible piece of text on the colours really painted (open panels, a cut word and a split included). Screenshots go to apps/web/test-results/layout/ (not committed).
+- Found by it and fixed: in Timeline view the preview was only 177 to 214 px high; the top row is now 54 percent of the window.
+
+## Decisions (Session 12b)
+- Left column has two tabs, Script and Media; the mock's icon rail waits for features that exist. Below 1100 px the editor stacks in one column. Accent lime is #c8f53c (sampled from the mock); in the light theme text and outlines use a darker olive (#4d6b00) and the lime stays as a button fill with dark text.
+- Speed: pausing puts the speed back to 1x, as the K key always did. So 1.5x lasts until you pause. If you want it to stay, say so; it is a small change.
+- Export is a drop-down in the top bar, not a panel in the inspector.
+
+## Not verified (Session 12b)
+- Safari and Firefox, a touch screen, and any real phone. Only headless Chromium 1243 was used, with a fake backend and a test video (colour bars), not your footage.
+- Widths other than 1280, 1440 and the 1280 x 720 case; the stacked layout under 1100 px was not looked at in a browser.
+- Real project names, long scripts and many clips: the layout was seen with one short clip. A long script scrolls inside its panel by design; not tried with hundreds of words.
+- Drag and drop reorder and pointer trimming (still open from Session 12; a browser is now available, so this can be tested next).
+- Flaky under load: in ONE full `pnpm test` run (all packages at once) two editor-ui tests ("autosaves the split" and the templates DONE WHEN) hit their 4 s wait and failed; the same tests passed on the next three runs (web alone twice, full once). They were not touched by this session; if it repeats on your machine, raise `asyncUtilTimeout` in those test files.
+- The look of the export panel in a finished state (download links): only the failed state was seen in the screenshots.
+
+## Your checks (Session 12b)
+1. Open a project on your real machine at 1280 and 1440 px wide, in Chrome and in Safari, with your own footage and a long script. Look for: three columns side by side, the whole preview, the timeline at the bottom, no page-level scrollbar.
+2. Press Script, Timeline and Split in the top bar. The preview and the right column must stay in all three.
+3. Click 0.5x, 1.5x, 2x while playing; pause and notice the speed goes back to 1x (decision above).
+4. Zoom the timeline with the slider, press play, and see that the playhead stays in view; press Fit.
+5. Switch Theme between System, Light and Dark; reload; it should keep your choice. Set your computer to dark or light with Theme on System and see the page follow.
+6. Press Export in the top bar, make an export, and look at the finished state (download links) in both themes.
+7. Check the old keys once in the new layout: Space, K, L, J, Enter, Backspace, Delete, S, Alt+arrows on a clip, Ctrl+Z and Ctrl+Y.
+8. If you want speed to stay after pausing, or the Timeline view to give the preview more room, say so.
+
+## Done (Session 12)
+- Core (packages/core/src/timeline.ts, snap.ts): `splitClip`, `trimClip`, `nearestTrimToken`, `rippleDeleteClip`, `reorderClip`, `dropIndex`, `splitTokenAt` (the S key), `captionSyncProblems`, `snapPoints`/`snapTime` (80 ms tolerance). All pure, one undo step each. When an operation cannot be done it returns the SAME project and a reason (`TIMELINE_MESSAGE`).
+- Saved format: `Clip.spanStart?` / `Clip.spanEnd?` (source ms), optional, no migration, `DOCUMENT_SCHEMA_VERSION` unchanged. They reach only into the silence next to a clip's own tokens (validated). Needed because silences under 200 ms have no token: without them a split between two words would drop that silence and move every later caption. As with Clip.tightened, an OLD Worker drops unknown fields from the whitelist, so deploy the Worker, media container and web app TOGETHER.
+- Split is exact or refused: it tries two boundaries and PROVES the merged source spans are unchanged before accepting. Cuts and shortened pauses go to the clip they sit in. Export of a split project is identical (touching pieces play straight through), tested.
+- Captions: a clip start always starts a caption, so a split inside a caption breaks it there, the same result as Enter on that word. No break flag is stored, so reused lines are not touched.
+- Trim moves a clip edge to any token of the same video, inside or outside the clip. Cuts and shortened pauses outside the new range are dropped (Undo brings them back).
+- UI (apps/web/app/project/timeline.tsx, lib/timeline.ts): a strip of clip blocks as wide as they play, caption ticks, playhead. Click selects and seeks (snaps to clip edges and caption starts). S splits at the playhead; Delete on a selected clip removes it and closes the gap (Delete in the script still cuts words); Alt+Left/Right or drag reorders; trim handles by drag or arrow keys, one word edge at a time. The last clip cannot be removed. Buttons for split and remove too.
+- "Done when" test (packages/core/test/timeline.test.ts): 400 random sequences of split, trim, delete, reorder, cut and shorten-pause. After EVERY operation the project is valid and captions are locked to the time map (words at the time-map time, in order, no overlap, inside their clip). Split: nothing moves (duration and every word time equal). Other clips: captions unchanged relative to their clip. Reorder, delete: same, and lengths add up. Run it harder with `FC_SCALE=20`.
+- Tests: core 246 (was 218), web 88 (was 72); total 680 passed, 4 skipped (Chromium, as before). Typecheck clean, `next build` fine.
+- Mutation check: about 17 deliberate breaks in core and 11 in the UI. Every one is caught now except those listed under "Not verified".
+
+## Decisions (Session 12)
+- Feedback half skipped, Session 11 left for you (you said OK to this).
+- Trim handles may extend into neighbouring words (that adds words to the captions).
+- Splits only at token edges (word or pause edge), not mid-word.
+- A split is refused (note "timing_would_change") where it cannot be exact: right next to a cut where there is no silence to spare, because the cut's 40 ms fade lives inside the cut word. Pick a spot one word further on. A split between two cut words is refused ("between_cuts").
+- Trimming does not remember cuts that were trimmed away; use Undo.
+
+## Not verified (Session 12)
+- Drag and drop reorder and pointer drag trimming: only the keyboard paths and the pure functions are tested. Real Chrome and Safari (and touch) not tried. The pointer-to-time maths uses block widths, which jsdom reports as zero.
+- No waveform on the strip (needs the waveform data from the API; not built).
+- Playing across a split in a real browser (touching pieces should play straight through; tested in the player logic only).
+- Hold of the last caption before a split at a spot that is not a caption start can end up shorter, since a clip end limits the hold. Sync is checked, the hold length is not.
+- Two mutations survive on purpose: the "not while previewing a clean-up suggestion" guard (buttons are disabled then, key path untested) and snapping on click (needs real layout).
+- Everything from Sessions 9 and 10 that was listed as not verified.
+
+## Your checks (Session 12)
+1. `pnpm install`, `pnpm typecheck`, `pnpm test`: 680 passed, 4 skipped without Chromium.
+2. Deploy Worker, media container and web app together (new optional clip fields).
+3. On a real clip: play, press S in the middle of a caption, check the caption breaks there and nothing else moves; play across the join and listen for a click or jump.
+4. Drag a trim handle on desktop Chrome and on your phone; it should land on word edges. Drag a clip to a new place; Alt+arrows too.
+5. Split next to a cut word. Is the refusal message clear, or should it pick the nearest allowed spot for you?
+6. Export a project with a split, a reorder and a trim; compare with the preview.
+7. Session 11 is still to do, then Session 12's feedback half: put five creators' notes in docs/FEEDBACK.md (template inside).
+
+
+## Done (Session 10)
+- Review before anything changes (apps/web/app/project/cleanup-panel.tsx): "Clean up fillers and pauses" lists suggestions with a tick box and a Listen button each. "Remove N ticked" is ONE undo step. Nothing is saved until then; Listen plays the clip with that one suggestion applied and saves nothing.
+- Fillers (packages/core/src/cleanup.ts): um, uh, er, erm and drawn-out spellings (umm, uhh, uhm), also "Um,". Not proposed: like, you know, "ER" in capitals, "uh-huh". `SWAHILI_FILLERS` is an empty list on purpose (SPEC 6: real recordings only). Removing a filler is the same cut as Session 9 (`clip.removed`), so one click on the crossed-out word restores it.
+- Pauses: new `Clip.tightened` (ids of pause tokens). The whole silence between two kept things (surviving words or held pauses), including the pauses around a cut filler, plays at most 250 ms: 125 ms after the word before and 125 ms before the word after. At the very start or end of a clip, 125 ms next to the word. Never inside a word; the cut only ever takes from the silence. Pauses already within 50 ms of the target are not suggested. In the script a shortened pause shows "2.0s → 0.25s"; one click gives that silence back (`restorePause`). A pause that has a cut filler inside can end a little under 250 ms when the real quiet around the filler is shorter than that.
+- Held pauses: click any pause to hold it (clean-up skips it); click again to let go. `Token.hold` already existed. Keyboard: Enter/Space on a focused pause click it.
+- Sounds that are not words: new transcriptions automatically hold any pause that overlaps a sound event (laughter etc.) by 100 ms or more, because pauses come from word times and a laugh would look like silence. Transcripts made before this session are not changed.
+- Loudness and noise reduction: project setting `audio: { loudness, denoise }` (absent = loudness on, denoise off), two tick boxes in the editor, saved and undoable. EXPORT ONLY: the preview plays the original sound (the editor says so). Loudness is two-pass `loudnorm` to -14 LUFS (true peak -1.5), skipped for silent sound. Noise reduction is FFmpeg `afftdn` (nr 12, floor -50 dB), no model file, no licence issue. The filter delays sound, by 25 ms in FFmpeg 6.1; the exporter measures the delay with a test click in the container's own FFmpeg and trims it, and fails the export rather than ship sound that may be out of step with the picture.
+- Export in batches (packages/media/src/ffmpeg.ts, apps/media-worker/src/export.ts): 40 pieces per FFmpeg run, each with its own caption frames, final-quality picture and uncompressed sound; then one sound file (batches crossfaded exactly as pieces are), loudness, and the pictures joined without re-encoding. Piece limit raised from 300 to 1500. Sound lengths are now whole samples, not rounded milliseconds. One 20-minute deadline for the whole export.
+- Saved format: `Clip.tightened?`, `Project.audio?`, `ExportPlan.audio?`, all optional. No migration, `DOCUMENT_SCHEMA_VERSION` unchanged. The API rebuilds documents from a whitelist, so an OLD Worker would silently drop the new fields: deploy the Worker and the media container together with the web app.
+- Tests: media 21, db 30, core 218, templates 90, workers 126, renderer 52 (+4 skipped), web 72, media-worker 27 = 636 (was 611, which counted the 4 skipped). Typecheck clean; `next build` and the media-worker bundle plus smoke test pass.
+- Real-FFmpeg checks on invented sound: quiet clip comes out at -14 LUFS within 1 (and unchanged with loudness off); silent clip survives; noise reduction takes about 11 dB off steady noise, leaves the tone within 1 dB and the onset within 5 ms; 100 cuts (three batches): every frame present at 1/30 s steps, sound length right, no click at any join (tone detector). Golden-frame and Session 9 click tests still pass.
+- Mutation check: 10 deliberate breaks (padding size, held pauses, restore, plan audio, document parser, duplicate clip, the "ER" rule, the laughter hold, listening with ticked fillers, pause button keys). One survived (copying shortened pauses when a clip is reused); that test now exists and catches it.
+- Measured here (1 CPU): a 60 s 1080p export with 120 cuts, loudness and noise reduction took 125 s and FFmpeg peaked at 1.2 GB (the container has 8 GiB).
+
+## Decisions (Session 10)
+- Defaults: loudness ON, noise reduction OFF. This also changes future exports of existing projects (they get loudness).
+- Preview sound is the original; loudness and noise reduction are export only.
+- 250 ms target, 125 ms per side, 50 ms minimum saving, 100 ms overlap for a held sound: constants in one place each (quiet.ts, cleanup.ts).
+- Pauses are suggested as if the ticked fillers were already cut; unticking a filler can change the pause suggestions.
+- Captions break after a pause over 350 ms measured on the timeline (Session 3 rule), so shortening a long pause to 250 ms can join two captions that a pause used to separate. Break flags you set are kept.
+- "like", "you know" and other sometimes-fillers are not proposed.
+
+## Not verified (Session 10)
+- Everything on real speech. All sound tests use tones and generated noise: whether the suggestions and the shortened pauses sound natural, whether afftdn at these settings is good on your phone clips, and whether -14 LUFS with a -1.5 dB peak ceiling sounds right.
+- Whether scribe_v3 really returns "um" and "uh" as words and sound events with usable times (the adapter was never run against the live API).
+- Listen and the preview in a real browser, Chrome and Safari. Pieces shorter than about a second may not be ready in time for a gapless swap, so dense cuts may fall back to a seek and stutter in the PREVIEW (the export is unaffected).
+- Debian's FFmpeg 5.1 in the container (tests ran FFmpeg 6.1): `loudnorm`, `afftdn`, `acrossfade ns=` and the delay probe. CI's selftest now checks the filters exist.
+- Export speed on long clips: a 10-minute clip is about 10 times the measured 60 s case.
+- The renderer's browser-match tests (4) were skipped here: the sandbox Chromium is the wrong version. CI runs them. This session did not change the renderer.
+
+## Your checks (Session 10)
+1. `pnpm install`, `pnpm typecheck`, `pnpm test`: 636 passed, 4 skipped if Chromium is missing (all pass on CI).
+2. No migration. Deploy the Worker, the media container and the web app TOGETHER. Confirm CI is green, especially the container-image job's /selftest.
+3. Transcribe a NEW rough clip (um, uh, long pauses, a laugh if you can). Open "Clean up fillers and pauses". Do the fillers listed match what you hear? Is anything listed that is not a filler? Is a laugh or a deliberate silence listed as a pause? (It should show as held.) Tell me missed Swahili fillers and I will add them.
+4. Press Listen on three suggestions. Does the cut sound natural? Untick one and Remove the rest. Click a crossed-out word and a shortened pause: do they come back exactly? Undo: does it undo the whole removal?
+5. Hold a pause by clicking it; reopen the list: it is not suggested.
+6. Export with loudness on and noise reduction on, then off. On your phone with headphones: is the level steady and about as loud as other reels? Is the noise reduction better or worse than the original? Any click, clipped word start or sound out of step with the lips or captions?
+7. Time a 5-minute export with many cuts and tell me the minutes. If it nears 20 minutes I will change the batch size or the instance.
+8. Tell me the first thing in the pause or filler list that looks wrong on a real clip; every threshold is one line.
+
+## Done (Session 9)
+- Cut and restore in the script: click a word, Shift+click another to pick the stretch between; Delete or the "Cut" button cuts the picked words (or the word being spoken) and the pauses between them. A cut word shows crossed out; one click on it brings back the whole unbroken cut. "Bring all cuts back" restores everything. Everything is undoable and autosaved. (apps/web/lib/cuts.ts, editor.tsx)
+- Time map (packages/core/src/timemap.ts): each side of a cut keeps up to 40 ms of the cut (never more than a quarter of it per side, so at least half of any cut is really removed; none at the very start or end of a clip). Padding only shrinks a cut, so it can never trim a word that stays. Neighbouring cut words are now one cut together with the short silence between them (before, a sliver of that silence stayed behind each pair).
+- Crossfade: every join that is not "plays straight on" gets 15 ms: `tail` ms of sound after the end of one piece and `lead` ms before the start of the next. The timeline and every word time are exactly what they were without it. Constants CUT_PADDING_MS and CROSSFADE_MS in one place.
+- Export: the plan carries `lead`/`tail` per segment (old plans without them read as 0). FFmpeg joins the sound with equal-power `acrossfade` of exactly tail+lead ms, 5 ms fade at the very start and end; the picture is still hard cuts. The picture is put on whole-frame timestamps before the caption overlay: without this the overlay sometimes paired a picture frame with the previous caption frame (found by the golden test when padding made gaps between captions).
+- Preview: a second, parked video element is made ready for the next piece and swapped in at the cut (with a 15 ms volume blend) instead of seeking; if it cannot be made ready, or the browser refuses to play it, it falls back to the old seek.
+- Tests: 611 (was 580). media 15, db 30, core 206, templates 90, workers 125, renderer 56, web 66, media-worker 23. Typecheck clean.
+- "No clicks" check: five invented tones (180 to 1100 Hz), five cuts each, through the real export: with the crossfade 0 clicks; the same cuts without it click every time (the control).
+- Mutation check: 23 deliberate breaks; all caught except one that I judge equivalent (picture trimmed to the real start vs showing the frame that is on screen 0-8 ms before it: both are within the half-frame limit of Session 8).
+
+## Decisions (Session 9)
+- 40 ms padding, 15 ms crossfade, hard video cut (SPEC says audio crossfade only). Preview and export use the same padded pieces.
+- Where two cuts are separated by a word that stays, its silences stay.
+- Preview crossfade uses timers on two media elements, so it is approximate; the export is the exact one.
+
+## Not verified (Session 9)
+- The preview swap in a real browser (Chrome, Safari): only the controller logic is tested, with fakes, plus the editor in jsdom. Safari may refuse to play the parked element without a tap; the fallback is a seek, as before.
+- Whether the crossfaded joins sound clean on real speech: the test uses pure tones. Everything from Session 8's "not verified" list still stands.
+
+## Your checks (Session 9)
+1. `pnpm install`, `pnpm typecheck`, `pnpm test`: 611 green.
+2. No migration this time. Redeploy staging as usual.
+3. Open a project with a transcript. Click a word, Shift+click a word three words later, press Delete. Play across the cut in Chrome and in Safari: no stall or jump at the cut? Click a crossed-out word: it comes back? Undo works?
+4. Export that project and play the MP4 on your phone with headphones. Listen at each cut on five different clips (speech): any click or pop? Is the beginning of the word after a cut intact (not clipped)? Tell me the cut and the clip if not; padding and crossfade lengths are one line each.
+5. Check a caption at a cut in the exported MP4: it still changes on the beat.
+
+## Done (Session 8)
+- packages/core/src/export.ts: `buildExportPlan` (pure data: segments from the same time map, captions from `deriveCaptions`, captionStyle), strict `parseExportPlan`, limits (15 min, 300 segments, 20,000 captions, 4 MB plan), `frameSchedule` (each segment = whole frames; captions drawn at the plan time of each frame so rounding never builds up), `toSrt` / `toVtt`.
+- packages/renderer/node (`@reelwright/renderer/node`): font registration and a frame generator using the SAME `drawCaption` as the preview, on `@napi-rs/canvas`.
+- apps/media-worker: `POST /export` (renders 1080x1920 H.264/AAC, letterboxed, from original uploads, `removed` words cut), `GET /selftest`. The container gets no URLs or credentials; the storage gate has exact per-job read/write lists and the export can write only `export.mp4`.
+- apps/workers: `exports` API (start with expected version, list, retry, signed downloads), queue consumer with up to 3 attempts for temporary errors; permanent errors (bad plan, font, timeout, empty, too long, too many segments/captions, invalid project, asset not ready) fail at once. Plan, SRT and VTT are written by the Worker.
+- supabase/migrations/20261214000100_exports.sql: `exports` table with a document snapshot (retry renders the same snapshot), one live export per project, owner trigger, select-only RLS, no read access to `document`.
+- apps/web: Export panel (start, progress, downloads for video/SRT/VTT, Try again, "the project changed since" note).
+- Tests: media 15, db 30, core 191, templates 90, workers 125, renderer 56, web 52, media-worker 21 = 580 (was 497). Typecheck clean.
+- "Done when" (golden frame matches preview): media-worker runs real FFmpeg and real fonts and compares exported frames with the shared renderer for all three templates; timing is pinned to one frame at word changes, across 12 short cuts, with source-frame and audio checks. A real-Chromium test compares browser canvas with Node canvas (mean error limit 6, ink box within 1 px) with negative controls (other template, 2 px shift both fail).
+- Mutation check: 20 deliberate breaks, all caught after two extra tests (12-cut golden test; API ownership test with a broken data layer; retry error body pinned).
+
+## Decisions (Session 8)
+- Letterbox, not crop (matches preview; reframing is Session 14). Export from originals, not 720p proxies. `removed` tokens are hard cuts; padding/crossfade stay in Session 9. SRT/VTT use the template's case and punctuation.
+- Known limit: the video can drift up to half a frame per segment from the exact cut times; captions do not.
+
+## Not verified (Session 8)
+- Docker image build and the CI `/selftest` step; Cloudflare Container/Durable Object export run and gate; real Supabase migration; R2 presigned download with a file name; Export panel in a real browser; Safari; speed on long clips (raw frames are 8 MB each through a pipe); A/V sync beyond the tested cases.
+- The browser-match test skips without a browser; CI now installs Chromium for it.
+
+## Your checks (Session 8)
+1. `pnpm install`, `pnpm typecheck`, `pnpm test`: 580 tests green (browser test runs if Chromium is installed).
+2. Run supabase/migrations/20261214000100_exports.sql yourself, then redeploy staging (the container image changes: it now contains fonts and @napi-rs/canvas).
+3. Push; confirm CI is green, especially the container-image job's "can render an export" step. If it fails, send the error text.
+4. On staging, press Export on a 30-60 s clip with a few cuts. Does it finish? Play the MP4 on your phone: is the caption where the preview showed it, with the same template, and do the words change on the beat?
+5. Open the SRT and VTT in a player; check a few cue times against the audio.
+6. Time a 5-minute export and tell me the minutes; if it is slow I will change how frames are piped.
+7. Press Export, change the project, press Retry on a failed one: it should render the old snapshot and show the "changed since" note.
+
+## Done (Session 7)
+- packages/templates (new): the template schema (font, size, colours, outline, box, position, safe zones, case, punctuation, word limits, animation, active word), `validateTemplate` (readable errors), three built-in templates (First Pop Highlight, Boxed Word, Subtitle), the text rules (`displayWords`: case as typed / UPPER / lower / capitalised; punctuation keep / remove all / remove at the end), `resolveTemplate`, `captionOptionsOf` (template limits for the chunker) and `sameStyle`.
+- Fonts: Montserrat 800, Poppins 700, Inter 600, all SIL OFL, Latin subset, copied unchanged from the @fontsource npm packages into packages/templates/fonts with their licences. apps/web copies them to public/fonts before `dev` and `build` (`scripts/sync-fonts.mjs`; the copy is git-ignored). `lib/fonts.ts` loads the chosen template's font; the canvas redraws when it is ready, and a message shows if it fails.
+- packages/renderer: `drawCaption(ctx, caption, size, template, timeMs)`. Words are placed one by one (needed for the spoken word), wrapped, centred, shrunk to fit the width and the safe zone, then moved inside the safe zone. Draws the caption box, the spoken word (colour or box), the outline and the pop/fade animation. `paintKey` says when a redraw is needed. Same code for preview and, in Session 8, export. `PLACEHOLDER_LOOK` and `CaptionLook` are gone.
+- packages/core: `Caption.words` (each visible word with its timeline times), `setCaptionStyle` (changes only `captionStyle`, bumps the version, returns the same project when nothing changes).
+- apps/web: Template, Letters and Punctuation pickers. Each choice is one undoable, autosaved edit. The template's limits now feed captions, the script's caption bars, and Enter/Backspace, so all of them agree. Choosing what is already shown is not an edit.
+- Saved format: `captionStyle` holds only `{ templateId, case?, punctuation? }`. No migration. Unknown or damaged values fall back to Subtitle.
+- Tests: core 172 (+9), renderer 44 (+35, replacing the old 9), templates 90 (new), web 42 (+18), db 22, media 15, media-worker 10, workers 102. Total 497 (was 345). `next build` and the OpenNext (Cloudflare) build both succeed, and the fonts are in the Cloudflare bundle.
+- "Done when" is tested at two levels: core + templates (switch through all templates and back after splits and joins; the captions come back exactly; a property test over random edits and switches, also run 20,000 times once), and the real editor in jsdom (switch, the break stays, the words stay, undo walks back, autosave saves only the choice).
+- Real pixels: the renderer tests draw each template at 1080x1920 in Node with the real font files and check that nothing is painted outside the block or the safe zone, that the spoken word is yellow or on violet, and that the pop-in starts invisible and settles.
+- Mutation check: 25 deliberate breaks (layout, drawing, text rules, resolver, core, editor, player, font loader); all are caught. One survived at first (nothing tested that the caption is redrawn when its font finishes loading); that test now exists.
+- Found by the tests and fixed: (1) the box behind the spoken word stuck out past the text block, so on the first or last word of a line it could cross the safe zone; the block now includes it. (2) `trim_end` on `.'…` needed two passes to finish; it now finishes in one. (3) My own split/join property was stricter than core's documented rule about "dead" flags; the test now follows core's rule.
+
+## Decisions (Session 7)
+- With no template chosen (every project before this session), captions use Subtitle. Its limits (7 words, 32 characters, 3 s) are exactly the old chunker defaults, so existing projects keep their captions. A test checks this. Change `DEFAULT_TEMPLATE_ID` in packages/templates/src/builtin.ts if you want First Pop as the default.
+- The names come from SPEC 7; the looks are my reading of them: First Pop Highlight = heavy UPPER CASE, thick outline, spoken word yellow, quick pop-in. Boxed Word = spoken word in a violet rounded box. Subtitle = plain text on a dark box, punctuation kept.
+- What a user can override: case and punctuation only. They stay when the template changes, and "Template's own" goes back. Limits, colours and positions are not editable yet (the schema has bounds for them, so adding them later is safe).
+- Safe zones (top 12%, bottom 20%, sides 6%) are ESTIMATES of how much of the screen phone apps cover. No platform publishes one exact figure. They are one line per template to tune.
+- The boxed word has no outline (a dark outline inside a coloured box looks dirty).
+- Active word = the last word that has started; it stays lit through short pauses until the next word.
+- Fonts are the Latin subset (English, Swahili). Other scripts use the system font.
+- The chunker balances captions: under First Pop the six words "one two three four five six" become 3 + 3, not 4 + 2, because 18 characters is over that template's ideal of 16. That is the chunker's existing rule, now with the template's numbers.
+
+## Known problems (Session 7)
+- NEVER RUN IN A REAL BROWSER. Chrome and Safari have not drawn these templates. The tests use real fonts in Node and a recording canvas in jsdom; they do not prove how the fonts, the pop-in or the colours look on a phone. The new Playwright test (apps/web/e2e) was not run and may itself be wrong on its first run.
+- The first caption can flash in the system font for a moment while its font loads, then redraw.
+- A template's limits change which captions exist, so a break you set under one template can be "dead" under another (the template would break there anyway). It stays saved and comes back when you switch back; it just looks automatic meanwhile.
+- A web test (autosave, from Session 6) failed once in a full parallel run and passed on every rerun since. I widened its wait to 8 s. If it fails again on CI, send me the name.
+- Safe-zone fit shrinks the text. A very long unbroken word can still end up wider than the zone at the smallest size (the renderer reports `overflow`; nothing shows it to the user yet).
+- Still open from Session 6: letterbox vs crop, Backspace as join, Safari playback permission, split on the first word of a clip, reused lines, transcript warnings.
+
+## Your checks (Session 7)
+1. `pnpm install`, `pnpm typecheck`, `pnpm test`: all green, 497 tests. `pnpm --filter @reelwright/web build` works (it copies the fonts first).
+2. In Chrome, with a transcribed clip: pick each of the three templates. Do they look like what the list above says (First Pop: UPPER CASE, yellow spoken word, pop-in; Boxed Word: violet box on the spoken word; Subtitle: dark box)? Play a few seconds of each.
+3. Is any caption hidden behind where your phone's app would put its buttons? Look at the bottom fifth and the top eighth of the picture; tell me what you see on TikTok, Reels and Shorts (these are the numbers I guessed).
+4. Set a break with Enter on a word. Switch to another template and back: is the break still there, and are the captions the same as before? Reload the page: is the template still chosen?
+5. Try Letters and Punctuation. Does your script text stay exactly as transcribed?
+6. Ctrl+Z after a template change goes back to the previous one.
+7. Repeat 2 and 4 in Safari (desktop, and your phone if you can).
+8. Run "Browser check" under Actions. If it fails, send me the first error (it may be the spec, not the app).
+9. Questions for you: do you want First Pop as the default for new projects? Do the three looks match what you had in mind from the names?
+
+## Done (Session 6)
+- packages/renderer (new): one caption renderer for preview now and export later (Session 8). `drawCaption(ctx, caption, size, look)` clears the frame, wraps and centres the words, outlines then fills them. The look is a placeholder until Session 7 templates. Works with the browser canvas and with @napi-rs/canvas in Node.
+- packages/core: `playback.ts` (which part of the timeline the media is in, when to jump, which caption is up at a time, where a word sits on the timeline, a one-part playlist for a clip with no transcript) and `caption-keys.ts` (`splitAtWord`, `mergeAtWord`: what Enter and Backspace do, with a reason when nothing happens). `buildSourceIndex` can group by clip, so a reused line lights up the copy being played.
+- apps/web: ONE player. The video's audio is the clock; a canvas over it shows the caption from the renderer. `lib/player.ts` is the controller (no React, tested with a fake clock), `lib/use-player.ts` wraps it. The clip list's Play button now drives this same player (a clip with no transcript plays without captions). The script shows where every caption starts (a bar; hover says why). Keys: Enter splits at the word being spoken, Backspace joins its caption to the one before, Space play/pause, K pause, L play (again = faster, up to 2x), J back one second, Ctrl+Z / Ctrl+Y as before.
+- Playwright: spec, fake backend and a MANUAL-ONLY workflow ("Browser check"). It could not be run here (no browser could be downloaded).
+- Tests: core 163 (+17), renderer 9 (new), db 22, media 15, media-worker 10, workers 102, web 24 (+20). Total 345 (was 299). `next build` succeeds.
+- The tests were mutation-checked: 4 breaks in core playback, 4 in the renderer, 5 in the controller, 4 in the editor were tried and all are caught. This found two weak spots (a controller guard no test reached, now tested) and one real bug (below).
+- Bug found by the browser-like test and fixed: while the script loaded, the editor rendered no video or canvas, and the player attached to them only once, so the preview would have stayed dead. The stage is now always on the page.
+
+## Decisions (Session 6)
+- Preview engine: `<video>` as the audio clock plus a canvas for captions (not WebCodecs), as you agreed. The renderer does not depend on this, so it can change later.
+- Clip seams: a jump to a different video, or over a cut in the same video, may stutter for a moment. Gapless is Session 9.
+- Backspace joins a caption to the one before (SPEC names no merge key). It acts on the caption that holds the word being spoken, not only on a caption's first word. Delete stays free for cuts in Session 9.
+- The word being spoken is the chosen word; there is no separate selection. Clicking a word moves the playhead there, so both agree.
+- The 9:16 stage shows the video letterboxed ("contain"). The reframe is Session 14, so a landscape clip has black bars with captions over them.
+- The page publishes the caption on screen as `data-caption` on the canvas, for browser tests.
+
+## Known problems (Session 6)
+- NEVER RUN IN A REAL BROWSER. The editor is tested in jsdom with a fake video clock and a recording canvas: that proves the logic, not Chrome or Safari. The Playwright spec (apps/web/e2e) is untested and may itself be wrong on its first run.
+- Safari may refuse to start playback after the Play button in the clip list, because the video link is fetched first and the click's permission can run out. If so you see "The browser did not allow playback. Press Play again." Pressing Play again works. Needs a check.
+- One test failed once in the full suite and passed 14 times in a row afterwards; I could not reproduce it. I widened the wait in that file. If a web test fails again on CI, send me the name.
+- Opening a project with a transcript fetches a playback link and starts loading the video (metadata only) to show the first frame.
+- Video links are reused for 45 minutes; an expired link shows "The video could not be loaded" and retries on the next click.
+- Captions use the system font and a placeholder look. Real fonts come with templates (Session 7); export needs the same fonts (Session 8).
+- Split and merge on a reused line change both copies (Session 3 problem, still open).
+- A caption cannot be split on the first word of a clip, and nothing says "Enter" is available while the playhead is inside a pause (it says to click a word).
+- J goes back one second; there is no reverse play. Speed is 1x to 2x only.
+- Transcript warnings are still not shown (Session 5).
+
+## Your checks (Session 6)
+1. `pnpm install`, `pnpm typecheck`, `pnpm test`: all green, 345 tests.
+2. In Chrome, with a transcribed clip: press Play. Do the words appear on the video at the moment they are spoken (watch a few, by eye)? Click a word: does the video jump to it?
+3. Click a word in the middle of a caption, press Enter. A bar appears before the word. Play across it: the new caption must start exactly on that word. Press Backspace on a word of the second caption: they join. Reload: your split is still there. Ctrl+Z undoes it.
+4. Press Space, K, L (twice), J. Do they do what the help line says?
+5. Press Play on a clip in the list: it plays in the same picture. Try a clip you have not transcribed: it plays without captions.
+6. Repeat 2, 3 and 5 in Safari (desktop, and your phone if you can). Tell me if you see "The browser did not allow playback".
+7. Run "Browser check" under Actions once. If it fails, send me the first error (it may be the spec, not the app).
+8. Two questions for you: is Backspace OK for "join captions"? Do you want the video letterboxed or cropped to fill in the preview for now?
+
+## Done (Session 5)
+- Backend: transcribe job, raw response kept in R2, transcripts and project_documents tables with RLS, document API with version check.
+- Web: Transcribe button with language choice and job errors; script panel (click to jump, highlight, typo edit, pauses, low-confidence underline); autosave; undo/redo.
+- Deploy sends ELEVENLABS_API_KEY; staging e2e covers transcription, document save, stale write and second user.
+- Tests: core 146, db 22, media 15, media-worker 10, workers 102, web 4.
+
+## Known problems (Session 5)
+- Never run against real ElevenLabs, Supabase, Cloudflare or GitHub. The browser check used a fake backend in Chromium only.
+- If a save succeeds but its reply is lost, the retry reports a false "changed in another tab"; reloading fixes it.
+- Transcript warnings (for example an unexpected language) are stored but not shown.
+- The UI check script is not in the repo (Playwright arrived in Session 6, untested).
+
+## Your checks (Session 5)
+1. Run the second migration (20261213000200) in staging.
+2. Add the GitHub secret STAGING_ELEVENLABS_API_KEY.
+3. Push, confirm CI is green, run "Deploy staging"; it must end with every e2e check passing.
+4. Transcribe one English and one Swahili or mixed clip. Click ten words: does each jump to the right place?
+5. Fix a word, wait for "All changes saved", reload: the fix is still there.
+
+## Decisions
+- Session 1 (timing spike) postponed.
+- Provisional transcriber: ElevenLabs scribe_v3. NOT YET VALIDATED on our clips.
+- Desktop web first. No payments, collaboration or graph editor.
+- Session 2: only packages/core was created. renderer, templates, apps/web, apps/workers come in their own sessions. Playwright is added when there is a UI to test.
+- Scribe `spacing` tokens are dropped; gap tokens come from word times (200 ms threshold, tunable). Audio events (laughter etc.) are kept in the raw output and in `TranscriptResult.audioEvents`, but are not tokens.
+- Time mapping model: a clip plays its source span minus its removed tokens' spans, back to back; clips are laid end to end in sequence order. Silence under the gap threshold is not a token, so it is kept. Segments are half-open: `edge: "start"` = [a,b) for word starts, `edge: "end"` = (a,b] for word ends. 40 ms padding and 15 ms crossfades are Session 9 and will change segment edges only.
+- All edit operations are pure (return a new Project, bump `version`). `removed` is kept in token order so cut then restore is exact.
+- Scribe adapter: `no_verbatim` is never sent (fillers kept). `secondaryLanguages` is NOT sent to the API (no known parameter); it only produces a warning when the detected language is not main or secondary. Word `conf` = exp(logprob), rounded to 3 decimals.
+- Session 3, break flag meaning: `break` on word W is "break BEFORE W". Split and merge act on the word that starts the second caption. A cut or hidden word's flag applies to the next surviving visible word at display time (that word's own flag wins); storage is never moved.
+- Session 3, chunker (src/chunker.ts): user flags, sentence end and a pause over 350 ms (measured on the TIMELINE, so cutting a word closes the gap) are hard breaks; `forbid` beats all of them. Between hard breaks, template limits and readability are decided together by a small search (dynamic programming) over break costs: cheap at a pause, after a comma, before and/but/because/na/lakini; expensive after the/to/of/kwa/ya, before of/to, inside numbers ("twenty five", "$ 5,000") and names ("John Smith"). Limits cost far more than any readability cost, so readability never makes a caption longer than the template allows. Defaults: 7 words, 32 chars, 3000 ms, ideal 20 chars (placeholders until Session 7 supplies templates).
+- Session 3, split/merge: split on own `forbid` clears it if the chunker then breaks there, else sets `force`; otherwise sets `force`. Merge on own `force` clears it, and sets `forbid` if the chunker would still break; on an automatic break it sets `forbid`. Both do nothing (same project object, reason given) when already in that state or at a clip start. Cursor inside a word snaps to the nearer boundary (first half before the word, second half after).
+- Session 3, undo/redo restores content but sets `version` = current + 1, so version never goes backwards (autosave in Session 5 relies on that). No typing coalescing yet.
+- Session 3, hand-added words take time from (1) uncovered silence between the neighbours, (2) an adjacent gap token (keeps 40 ms), (3) a share of a neighbouring word's span by character count; in case 3 both words are marked `estimated`. Re-alignment itself is external: `applyRealignment` applies an aligner's answer or failure (failure keeps old timing and sets `timingFlag: "realign_failed"`).
+- Added to Token: `estimated?: boolean`, `timingFlag?: "realign_failed"` (not in SPEC 4).
+
+## Decisions (Session 4)
+- Worker host: Cloudflare Containers first (your call), Fly.io as the documented fallback. The container speaks plain HTTP (`GET /health`, `POST /run`), so only `apps/workers/src/container.ts` would change. See docs/STAGING-SETUP.md.
+- Container sandbox: no internet; its only route out is `http://storage.internal`, handled by the Worker `StorageGate`, which lets it read one original and write three outputs under one job prefix. No credentials in the container.
+- Object keys are never stored. They are built from (owner, project, asset, ext) ids by packages/media, so a bad row cannot point at another user's file.
+- RLS: users get full CRUD on their own projects and READ-only on assets and jobs. All asset/job writes go through the Worker with the service role, after ownership and limit checks. anon has no table privileges.
+- Worker reads (project, asset) use the USER's token so RLS decides; the API also re-checks `owner_id === verified user` (defence in depth, tested).
+- Limits (packages/media/src/limits.ts): 2 GB per clip, 10 min, 5 GB per user, 50 clips per project, 4096 px side. Upload URL 15 min, playback URL 1 h. Formats: mp4, mov, webm (container checked by ffprobe, not just by extension).
+- Proxy: H.264/AAC, short side 720, constant 30 fps, rotation baked in, +faststart, keyframe each second. Audio: 48 kHz mono AAC, no loudness change yet (Session 10). Waveform: 50 peaks/s, 0..255, JSON.
+- Queue: 1 message per job, max 3 attempts; permanent errors (not a video, too long, ...) fail at once, transient ones retry. Only one live job per asset (unique index), so "complete" is idempotent.
+- Sign-in: email magic link. Playback and upload use signed R2 URLs straight from the browser (Content-Type is part of the upload signature).
+- Web app is deliberately plain (sign in, projects, upload, play). Playwright is still not added.
+
+## Done (Session 4)
+- packages/media: limits, keys, job types, ffprobe parser, FFmpeg argument builders, waveform peaks, storage gate (what the container may touch). 11 tests.
+- supabase/migrations/20261213000100_core_schema.sql: profiles, projects, assets, jobs, RLS, triggers. packages/db-tests runs the real migration in an in-process Postgres (PGlite) with stand-ins for Supabase's auth schema and roles: 9 tests. Six deliberate policy breaks were all caught.
+- apps/workers: API (signed uploads, complete, playback), queue consumer, StorageGate, MediaContainer, PostgREST client, R2 presigning, wrangler config (validated by `wrangler deploy --dry-run`). 35 tests; eleven deliberate security breaks were tried; three survived the first round (the owner re-checks behind RLS and the user-id format check) and are now caught by two added tests.
+- apps/media-worker: pipeline (probe, proxy, audio, waveform, upload), HTTP server, Dockerfile. 10 tests, 7 of them run REAL FFmpeg on synthetic clips: rotated phone clip comes out upright 720x1280, variable frame rate becomes 30 fps constant, no-audio clip, junk/HLS/concat files rejected, audio-only and over-long files rejected, keys outside the job prefix refused. `pnpm --filter @reelwright/media-worker smoke` runs the built server bundle against a fake gate.
+- apps/web: Next.js app, builds with `next build` and with the OpenNext Cloudflare build.
+- apps/workers/scripts/e2e-staging.ts: 18-check staging test (written, typechecked, NOT run) (upload, process, play, tamper, second user locked out).
+- CI: FFmpeg install, media-worker smoke, web build, and a container-image job (build, non-root, /health). .github/workflows/deploy-staging.yml: deploys API+container and web, sets secrets, runs e2e. It never runs migrations.
+- Total tests now 178 (core 111, media 11, db-tests 9, media-worker 10, workers 35, web 2). The Session 3 note said 105 core tests; the real count was 111.
+
+## Done (Session 3)
+- packages/core: lexicon.ts (English and Swahili word lists), chunker.ts, captions.ts (`deriveCaptions`, each caption carries `startReason`: clip_start, user_break, sentence_end, pause, auto), caption-edit.ts (splitCaption, mergeCaption, snapCursor, splitAtCursor, mergeAtCursor, editWordText, applyRealignment, insertWord), history.ts (createHistory, commit, undo, redo).
+- Tests: 64 new (105 total): example tests, one minimal test per readability rule, property tests (random projects, 300 to 600 runs each; also run at 15x, three times, clean): split/merge restore exactly, every word in exactly one caption, no overlap, hold at most 250 ms, flags honoured, limits respected, purity, undo/redo round trip.
+- The tests were mutation-checked: 12 deliberate bugs in the chunker and edit rules are all caught. It found six readability rules that no test pinned down (each now has a minimal test), a clitic rule that could never fire (a bug, now fixed), and duration overflow rounded to 100 ms buckets so a limit could be missed by up to 99 ms (a bug, now fixed).
+- `pnpm --filter @reelwright/core captions -- out/<name>.tokens.json` prints derived captions for a real transcript, with why each starts.
+
+## Done (Session 2)
+- pnpm monorepo, TypeScript strict, Vitest, GitHub Actions CI (.github/workflows/ci.yml).
+- packages/core: types (SPEC 4), buildTokens, validateProject, clip operations (create, remove/restore, duplicate = reuse, move = reorder, delete), time map (toTimeline / toSource), Transcriber interface, ScribeV3Transcriber + parseScribeResponse.
+- Tests (41): tokens/gaps, clip ops, cuts, reorder, reuse, round-trip time mapping (example and property tests), adapter against an invented response.
+- scripts/transcribe.ts: real-run script (see README of packages/core usage below).
+
+## Known problems
+- Session 4 was NOT run against real Cloudflare, Supabase, R2 or GitHub. The Durable Object container code (src/container.ts) follows the docs and type definitions; wrangler accepts the config, but whether a real job runs inside Cloudflare Containers is unknown. `ctx.exports` and `start({image, instance})` are cast because the installed type definitions lag the docs.
+- The Dockerfile was not built here (no Docker daemon in the chat sandbox). CI has a job for it.
+- Session 4 uploads use a single signed PUT (R2 allows up to 5 GB). A flaky mobile connection restarts the upload from zero; resumable multipart upload is a later improvement.
+- A user can upload up to a file's declared size before `complete` runs; `complete` checks the exact size and deletes mismatches. Objects of uploads that never complete are orphaned until Session 11 cleanup, and their rows count toward quota.
+- Deleting a project removes database rows only, not R2 objects (Session 11).
+- Rate limiting per user on the API is not implemented (limits are size, quota and count only).
+- No resumable job heartbeat: a job whose container dies is retried by the queue (3 attempts), not resumed.
+- The web app has no tests beyond error text, and no Playwright.
+- `pnpm install` prints an unmet-peer warning from wrangler (wants vitest 4 for an optional feature). Harmless.
+- The adapter is written from the public docs, which mostly show the Scribe v2 response shape. It has NOT been run against the live scribe_v3 endpoint.
+- CI has not run on GitHub yet.
+- Unknown: whether scribe_v3 returns ISO 639-1 ("en") or 639-3 ("eng") language codes. The adapter accepts both for en and sw only.
+- Break flags live on tokens (SPEC 4), and a reused line is two clips over the same tokens, so a split or merge in one clip also changes the other clip. If you want a reused line captioned differently each time, the flag has to move to the clip (a data model change). Decide before Session 5.
+- Split/merge restore stored state exactly only while a flag is "live" (it changes the result). A dead flag (for example `force` where the chunker would break anyway) comes back as no flag: what you see is restored, only the "user_break" label becomes "auto". Tested and documented.
+- The English and Swahili word lists in src/lexicon.ts are from general knowledge and have NOT been checked on real recordings. Sentence-punctuation rules assume punctuation stays attached to the word text (it does in the invented fixture; unconfirmed on the real API).
+- A sentence end always breaks (SPEC priority 2), so "Yes. I know." gives one-word captions. That is the SPEC order; say so if you want short sentences allowed to join.
+- Filler words (um, uh) are still captioned; filler handling is SPEC 6.
+- Hand-added word after a clip's last token extends only that clip.
+
+## Your checks
+1. Locally: `pnpm install`, `pnpm typecheck`, `pnpm test`. All should pass.
+2. Push and confirm the CI job goes green on GitHub.
+3. Put your key in `.env` at the repo root (ELEVENLABS_API_KEY). Run on one short English clip and one Swahili or mixed clip:
+   `pnpm --filter @reelwright/core transcribe -- path/to/clip.wav --lang en --lang2 sw`
+   Check: it finishes without an error; the language reported is what you expect; the words and gap count look sensible; ten word start times match the audio in Audacity.
+4. If step 3 errors with "bad_response", send me the error text (not the transcript). The raw response is in `out/<name>.raw.json`; look at the shape of `words` (fields `text`, `start`, `end`, `type`) and compare with `packages/core/fixtures/scribe-v3-invented.json`.
+5. Check ElevenLabs pricing and data terms for your account (SPEC 9 asks for this before first release). I did not check them.
+6. Session 3: run `pnpm --filter @reelwright/core captions -- out/<name>.tokens.json` on your real English and Swahili transcripts. Read the output: are breaks at natural places? Tell me the bad ones (text only, no need for audio) and I will tune src/lexicon.ts and the costs.
+7. Do not commit `out/`, `.env`, or real transcripts. `.gitignore` already excludes them.
+
+### Session 4 checks (needed before Session 5)
+8. Follow docs/STAGING-SETUP.md (Supabase, Cloudflare, GitHub). Run the SQL migration yourself.
+9. Push to GitHub; confirm CI is green, especially the `container-image` job (first real Docker build).
+10. Run "Deploy staging". Send me the first error text if it fails. If the container is the problem, say so and I will switch to Fly.io.
+11. The last deploy step is the e2e check. It must print `E2E OK`.
+12. Phone test: upload a clip recorded on your own phone (portrait, with sound) and press Play. Check it plays upright with sound and seeking works. Then sign in as a different user and confirm you see none of it.
+13. Open `wrangler tail --env staging` once during an upload and check there are no stack traces or tokens in the logs.
+14. Decide the FFmpeg licence question and the data region (docs/STAGING-SETUP.md, last section).
+15. Two Session 3 decisions are still open: whether break flags move to the clip (reused lines), and short-sentence joining.

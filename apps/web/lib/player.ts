@@ -67,7 +67,13 @@ export class PlayerController {
   private prep: { segIndex: number; ready: boolean; epoch: number } | null = null;
   private swapping = false;
 
+  /** Session 19: repeat this stretch of the timeline while playing. A move outside it ends the loop. */
+  private range: { start: number; end: number } | null = null;
+
   constructor(private readonly d: PlayerDeps) {}
+
+  get loop(): { start: number; end: number } | null { return this.range; }
+  setLoop(range: { start: number; end: number } | null): void { this.range = range; }
 
   get frame(): Frame | null { return this.last; }
   get timelineMs(): number { return this.lastTl; }
@@ -100,6 +106,7 @@ export class PlayerController {
     const segs = this.d.segments();
     const i = segmentIndexAt(segs, timelineMs);
     if (i < 0) return null;
+    if (this.range && (timelineMs < this.range.start || timelineMs >= this.range.end)) this.range = null;
     const seg = segs[i]!;
     const tl = Math.min(Math.max(timelineMs, seg.tlStart), Math.max(seg.tlStart, seg.tlEnd - 1));
     const srcMs = seg.srcStart + (tl - seg.tlStart);
@@ -166,6 +173,10 @@ export class PlayerController {
     const step = stepPlayback(segs, this.segIndex, srcMs);
     // A hand-over to the parked element is on its way: until it lands, the old element may run a few ms past its piece.
     if (this.swapping && step.kind !== "play") return this.last;
+    if (this.range && this.wantPlay && (step.kind === "end" || step.timelineMs >= this.range.end)) {
+      void this.seek(this.range.start);
+      return this.last;
+    }
     if (step.kind === "play") {
       this.segIndex = step.segIndex;
       this.lastTl = step.timelineMs;

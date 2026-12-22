@@ -4,6 +4,7 @@ import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit,
   hookChecks, pacingReport, pathAt, preflight, suggestCleanup, type HookInput,
 } from "@reelwright/core";
 import {
@@ -39,6 +40,8 @@ import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useTemplateFont } from "../../lib/use-template-font";
 import { BOX_TEXT, fixForZone, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
+import { BeatPanel } from "./beat-panel";
+import { useBeats } from "../../lib/use-beats";
 
 const SAVE_TEXT: Record<SaveState, string> = {
   saved: "All changes saved", unsaved: "Unsaved changes", saving: "Saving…", offline: "Can't save. Retrying…",
@@ -197,6 +200,22 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     music: musicNow, blocks: duckBlocks, durationMs: derived.timeMap?.duration ?? 0, playing: player.playing, at: player.at, rate: player.rate,
     fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
   });
+  // Beats (Session 19): derived from the music track, never saved.
+  const { beats: beatState, retry: retryBeats } = useBeats(musicNow?.assetId ?? null, async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl);
+  const beats = beatState.kind === "ready" ? beatState.grid.beats : null;
+  const [snapBeats, setSnapBeats] = useState(true);
+  const [loopUnit, setLoopUnit] = useState<LoopUnit | null>(null);
+  const chooseLoop = useCallback((unit: LoopUnit | null) => {
+    const total = derived.timeMap?.duration ?? 0;
+    const range = unit && beats ? loopRange(beats, player.at(), unit, total) : null;
+    setLoopUnit(range ? unit : null);
+    player.setLoop(range);
+    if (unit && !range) setNote("There is no beat to loop here.");
+    if (range) void player.seek(range.start).then(() => player.play());
+  }, [beats, derived.timeMap, player]);
+  // An edit or another track changes where the beats fall in the picture: stop looping rather than repeat the wrong stretch.
+  const setPlayerLoop = player.setLoop;
+  useEffect(() => { setPlayerLoop(null); setLoopUnit(null); }, [derived.segments, beats, setPlayerLoop]);
   useEffect(() => { const f = afterSegments.current; afterSegments.current = null; f?.(); }, [segments]);
   const firstShown = useRef(false);
   useEffect(() => {
@@ -326,7 +345,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     return () => { stop = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pieceKey]);
-  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...measured }), [captions, measured]);
+  const lastCutOffMs = useMemo(() => {
+    if (!beats || !project || raw || !derived.timeMap) return undefined;
+    const last = cutsOf(derived.timeMap, shownProject ?? project).at(-1);
+    return last ? Math.abs(nearestBeat(beats, last.at)! - last.at) : null;
+  }, [beats, project, shownProject, raw, derived.timeMap]);
+  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...measured, ...(lastCutOffMs === undefined ? {} : { lastCutOffMs }) }), [captions, measured, lastCutOffMs]);
   const pacing = useMemo(() => pacingReport(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; })), [segments, reframeOf]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
@@ -403,6 +427,19 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   }, []);
   const chooseLevels = useCallback((change: { gainDb?: number; duckOn?: boolean; duckAmountDb?: number }) => {
     setHistory((h) => h && commit(h, setMusicLevels(h.present, change)));
+  }, []);
+
+  const nudge = useCallback((c: Cut) => {
+    if (!history || raw || previewing || !beats) return;
+    const r = nudgeCut(history.present, c.clipId, c.wordId, beats);
+    setMsg("");
+    if (!r.changed) { setNote(r.reason ?? ""); return; }
+    setNote(`Moved the cut ${Math.abs(r.movedMs!)} ms ${r.movedMs! > 0 ? "later" : "earlier"}, onto a beat. Everything after it moved too. Undo puts it back.`);
+    setHistory(commit(history, r.project));
+  }, [history, raw, previewing, beats]);
+  const applyBeatPlan = useCallback((next: Project, moved: number) => {
+    setMsg(""); setNote(`Moved ${moved} ${moved === 1 ? "cut" : "cuts"} onto the beat. Undo puts all of them back.`);
+    setHistory((h) => h && commit(h, next));
   }, []);
 
   // How long each shortened pause now plays, for the script.
@@ -743,6 +780,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <h2>Music</h2>
                 <MusicPanel project={history.present} files={musicFiles} setTrack={chooseTrack} setLevels={chooseLevels} problem={musicPreview.problem ? MUSIC_TEXT.playFailed : ""} />
               </section>
+              {musicNow && (
+                <section aria-label="Beats">
+                  <h2>Beats</h2>
+                  <BeatPanel project={history.present} state={beatState} disabled={!!raw || !!previewing} retry={retryBeats} nudge={nudge} apply={applyBeatPlan}
+                    goTo={(ms) => void player.seek(ms)} loop={player.loop ? loopUnit : null} setLoop={chooseLoop} />
+                </section>
+              )}
             </>
           ) : <p className="muted">Caption and sound settings appear here once there is a script.</p>}
         </aside>
@@ -752,6 +796,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <div className="tl-toolbar">
           <button className="secondary" disabled={!ready || !!raw || !derived.timeMap} onClick={() => splitNow()} title="S">Split clip at the playhead</button>
           <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => removeClip(selectedClip)} title="Delete, with a clip selected on the timeline">Remove the selected clip</button>
+          {beats && <label className="check"><input type="checkbox" checked={snapBeats} onChange={(e) => setSnapBeats(e.currentTarget.checked)} /> Snap to beats</label>}
           <span className="zoom">
             <label>Zoom <input type="range" aria-label="Timeline zoom" min={ZOOM_MIN} max={ZOOM_MAX} step={ZOOM_STEP} value={zoom} onChange={(e) => setZoom(clampZoom(Number(e.currentTarget.value)))} /></label>
             <span className="muted time" data-testid="zoom-text">{zoomText(zoom)}</span>
@@ -759,7 +804,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           </span>
         </div>
         {history && !raw && derived.timeMap && shownProject && (
-          <Timeline ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
+          <Timeline beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
             music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
             select={setClipPick} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} />
         )}

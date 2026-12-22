@@ -28,11 +28,15 @@ export interface TimelineProps {
   ratio?: Ratio;
   /** Session 13: the music lane under the clips. null = no music. */
   music?: { name: string; durationMs: number | null; blocks: readonly Span[]; duckOn: boolean; gainDb: number } | null;
+  /** Session 19: beat times of the music track, drawn as marks on the clips. */
+  beats?: readonly number[];
+  /** Session 19: a click on the timeline also snaps to beats. */
+  snapBeats?: boolean;
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, ratio = "9:16" }: TimelineProps) {
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, beats = [], snapBeats = false, ratio = "9:16" }: TimelineProps) {
   const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
   const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
   const widths = useRef(new Map<string, number>());
@@ -70,7 +74,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
     },
   };
 
-  const points = snapPoints(project, { playheadMs });
+  const points = snapPoints(project, { playheadMs, ...(snapBeats ? { beats } : {}) });
   return (
     <div className="timeline" role="group" aria-label="Timeline" data-testid="timeline">
       <div className="tl-scroll" ref={scroller} data-testid="timeline-scroll">
@@ -116,6 +120,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
                 onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "start", e.key === "ArrowLeft" ? "longer" : "shorter"); } }} />
               <span className="tl-label">{label}</span>
               <span className="tl-len muted">{seconds(len)}</span>
+              {beats.filter((b) => b >= start && b < start + len).map((b) => <span key={`b${b}`} className="tl-beat" data-testid="tl-beat" data-ms={b} style={{ left: `${((b - start) / Math.max(len, 1)) * 100}%` }} />)}
               {mine.map((x) => <span key={`${x.firstTokenId}`} className="tl-cap" style={{ left: `${((x.start - start) / Math.max(len, 1)) * 100}%` }} title={`Caption: ${x.text}`} />)}
               {framingKeys(c, ratio)?.map((k) => {
                 const at = timeMap.toTimeline(c.id, k.t, "start");
@@ -145,7 +150,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
         })()}
       </div>
       <p className="muted tl-help">
-        {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (it snaps to clip edges and caption starts).
+        {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (it snaps to clip edges{snapBeats && beats.length ? ", caption starts and beats" : " and caption starts"}).
         Drag the ends to trim (they land on word edges); drag a clip to move it, or Alt+←/→. S splits at the playhead; Delete removes the selected clip and closes the gap.
       </p>
     </div>

@@ -53,6 +53,7 @@ button.gap.held { border: 1px solid var(--line); border-radius: var(--radius-s);
 /* The timeline */
 .timeline { margin: var(--space-2) 0; }
 .tl-scroll { overflow-x: auto; padding-bottom: var(--space-1); }
+.tl-beat { position: absolute; top: 0; width: 1px; height: 9px; background: var(--accent-text); opacity: .8; pointer-events: none; }
 .tl-strip { display: flex; gap: 3px; align-items: stretch; min-width: 100%; }
 .tl-clip { position: relative; display: flex; flex-direction: column; justify-content: center; min-height: 54px; padding: 4px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); cursor: pointer; overflow: hidden; user-select: none; }
 .tl-clip.selected { outline: 2px solid var(--accent-text); }

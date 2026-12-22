@@ -336,3 +336,37 @@ describe("PlayerController: gapless cuts with a parked element (Session 9)", () 
     expect(standby.discards).toBeGreaterThan(before + 1);
   });
 });
+
+describe("Loop beat (Session 19)", () => {
+  it("goes back to the start of the loop at its end, also across a cut, and keeps playing", async () => {
+    const { media, p, frame } = setup();
+    await p.seek(900);
+    p.setLoop({ start: 900, end: 1200 }); // spans the cut at 1000
+    await p.play();
+    for (let i = 0; i < 80; i++) await frame(16);
+    expect(p.loop).not.toBeNull();
+    expect(p.playing).toBe(true);
+    expect(p.timelineMs).toBeGreaterThanOrEqual(900);
+    expect(p.timelineMs).toBeLessThan(1216);
+    expect(media.paused).toBe(false);
+  });
+
+  it("repeats a loop that ends at the end of the video instead of stopping", async () => {
+    const { p, frame } = setup();
+    await p.seek(2000);
+    p.setLoop({ start: 2000, end: 2300 });
+    await p.play();
+    for (let i = 0; i < 60; i++) await frame(16);
+    expect(p.playing).toBe(true);
+    expect(p.timelineMs).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("ends when the person moves outside it", async () => {
+    const { p } = setup();
+    p.setLoop({ start: 100, end: 600 });
+    await p.seek(300);
+    expect(p.loop).not.toBeNull();
+    await p.seek(1800);
+    expect(p.loop).toBeNull();
+  });
+});

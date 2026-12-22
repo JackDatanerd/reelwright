@@ -59,6 +59,8 @@ export interface FakeOptions {
   videoUrl?: string;
   /** Clip A has no transcript and no transcription job (Session 18b). */
   untranscribed?: boolean;
+  /** Another transcript for clip A (Session 19 needs pauses between words). */
+  tokens?: unknown[];
 }
 
 export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptions = {}) {
@@ -84,7 +86,7 @@ export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptio
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const path = new URL(req.url()).pathname;
     if (path.endsWith("/document")) return json(route, req.method() === "PUT" ? {} : { version: null, document: null });
-    if (path === "/api/assets/A/transcript") return json(route, { tokens });
+    if (path === "/api/assets/A/transcript") return json(route, { tokens: opts.tokens ?? tokens });
     if (path === "/api/assets/A/playback") return json(route, { videoUrl: opts.videoUrl ?? "https://r2.test/A.webm", waveformUrl: opts.waveform ? "https://r2.test/A.wave.json" : null });
     if (path === "/api/assets/A/faces") return opts.faces === undefined ? route.fulfill({ status: 404, headers: cors, body: "{}" }) : json(route, opts.faces);
     if (path === "/api/projects/p1/exports") return json(route, { exports: opts.exports ?? [] });

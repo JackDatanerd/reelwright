@@ -47,6 +47,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   const [active, setActive] = useState<string | null>(null);
   const [problem, setProblem] = useState<PlayerProblem>(null);
   const [rate, setRateState] = useState(1);
+  const [loop, setLoopState] = useState<{ start: number; end: number } | null>(null);
   const drawn = useRef("");
 
   useEffect(() => {
@@ -196,6 +197,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           canvas.current!.dataset.template = tpl.id;
         }
         setActive(of(f));
+        setLoopState(c.loop);
         const bucket = Math.floor(f.timelineMs / 100);
         if (bucket !== lastBucket) { lastBucket = bucket; setTimelineMs(f.timelineMs); }
         if (f.playing !== lastPlaying) { lastPlaying = f.playing; setPlaying(f.playing); }
@@ -211,9 +213,10 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   const pause = useCallback(() => { ctl.current?.setRate(1); setRateState(1); ctl.current?.pause(); }, []);
   const toggle = useCallback(() => (ctl.current?.playing ? pause() : void play()), [pause, play]);
   const setRate = useCallback((r: number) => { ctl.current?.setRate(r); setRateState(r); }, []);
+  const setLoop = useCallback((r: { start: number; end: number } | null) => { ctl.current?.setLoop(r); setLoopState(r); }, []);
   const at = useCallback(() => ctl.current?.timelineMs ?? 0, []);
   /** The controller's own answer, for key handling: the `playing` state above lags by a frame. */
   const isPlaying = useCallback(() => ctl.current?.playing ?? false, []);
 
-  return { video, video2, canvas, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, source, block, size };
+  return { video, video2, canvas, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, source, block, size };
 }

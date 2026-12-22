@@ -23,7 +23,9 @@ beforeAll(async () => {
   registerFonts(fonts);
   try {
     // RW_CHROMIUM: path to a Chromium to use when Playwright's own download is not installed (a sandbox, say).
-    browser = await chromium.launch(process.env.RW_CHROMIUM ? { executablePath: process.env.RW_CHROMIUM } : {});
+    // No font hinting: headless Chromium on some Linux machines (GitHub's runners) rounds letter widths to whole pixels,
+    // which the exporter's canvas does not do.
+    browser = await chromium.launch({ args: ["--font-render-hinting=none"], ...(process.env.RW_CHROMIUM ? { executablePath: process.env.RW_CHROMIUM } : {}) });
     console.log(`browser-match: Chromium ${browser.version()}`);
     page = await browser.newPage({ viewport: { width: 400, height: 300 } });
     const out = buildSync({ entryPoints: [join(__dirname, "browser-entry.ts")], bundle: true, write: false, format: "iife", globalName: "RW", platform: "browser", target: "es2022" });

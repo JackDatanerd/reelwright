@@ -125,14 +125,20 @@ describe("layout: three columns and three views", () => {
 
   it("switching views loses nothing: a cut made in one view is still there in the others, and the video does not reload", async () => {
     await ready();
-    const loads = calls.filter((c) => c.includes("/playback")).length;
+    // Watch the video element itself. Counting /playback requests is not enough: the Checks panel also asks for that link,
+    // 800 ms after an edit, so a slow machine counted its request as a reload.
+    const before = video(), src = before.getAttribute("src");
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load");
     fireEvent.click(word("three"));
     await waitFor(() => expect(word("three").className).toContain("active"));
     fireEvent.keyDown(word("three"), { key: "Delete" });
     await waitFor(() => expect(anyWord("three").getAttribute("data-cut")).toBe("true"));
     view("Timeline"); view("Script"); view("Split");
     expect(anyWord("three").getAttribute("data-cut")).toBe("true");
-    expect(calls.filter((c) => c.includes("/playback")).length).toBe(loads);
+    expect(video()).toBe(before);
+    expect(before.getAttribute("src")).toBe(src);
+    expect(load).not.toHaveBeenCalled();
+    load.mockRestore();
   });
 
   it("the keys work in every view: S splits with the timeline hidden, and with the script hidden", async () => {

@@ -1,4 +1,41 @@
 # Progress
+SESSION 21 (B-roll) built and tested offline, plus real Chromium against the real exporter on invented pictures. No migration, no new routes. Redeploy in this order: media-worker, API Worker, web app (an old container exports WITHOUT the B-roll and says nothing). NEEDS YOU: "Your checks (Session 21)".
+
+## Done (Session 21)
+- Core `broll.ts`: where B-roll shows (`overlaySpans`, `brollAt`), add / swap / change / remove, and what split, copy and delete do to it. Preview and export ask the same `brollAt`.
+- Model (approved): `Project.overlays` (clip, first and last token, video, start in that video, `fit`). Added while building: `fromStart` and `toEnd`, "reaches the line's start / end". Without them a split could change what was on screen. `ExportPlan.broll`.
+- Export: B-roll is laid over the voice's picture before the effects and captions; its sound is never used. B-roll inputs count towards the 40 per FFmpeg run.
+- Worker: a B-roll video must belong to the project and must not be a music file.
+- Web: B-roll section in the inspector (Add to picked words, Swap clip, start time, whole picture, remove), a timeline lane, covered words marked in the script, two muted preview videos.
+- Checks: B-roll starting or ending counts as a new shot; face, motion and loop checks say "not measured" where B-roll covers what they read.
+
+## Decisions (Session 21)
+- One lane: B-roll cannot overlap B-roll. It moves with its words and plays straight through a cut in the voice. If its video is too short, the voice's picture comes back.
+- Effects act on whatever picture shows. Captions stay on top.
+- At most 60 pieces per project (each is one more video open in the exporter).
+- Video only. Fill is a centre crop, the same setting for all three shapes; no position slider.
+- The picker appears once the project has two videos.
+- Beat sync and Nudge still work on the voice's cuts, including ones hidden under B-roll.
+
+## Verified (Session 21)
+- Typecheck clean. Tests: core 463 (the extended lock property also at 50x), web 349, media 35, workers 167, media-worker 73 (+1 opt-in skipped). Templates, renderer and db-tests were not run: nothing in them changed.
+- Real Chromium: all 66 specs, run in groups (9 new in e2e/broll.spec.ts). Web build, media-worker build and smoke pass.
+- Deliberate bugs, one at a time, were each caught: export one frame late, effects under the B-roll, split losing the video offset, line end not reached, delete keeping B-roll, preview ignoring the start point, Worker not checking for music.
+
+## Not verified (Session 21)
+- Real footage, staging, Safari, Firefox, phones. The golden frames are stills of black/white/grey pictures.
+- B-roll in motion on your machine: two more videos decode during playback, and a slow phone may show the voice's picture for a moment before the B-roll comes up.
+- From reading the code, not measured: when B-roll starts between two frames of its source video, the export may show the next source frame where the preview shows the current one.
+- Export time and memory with many pieces of large B-roll. OpenNext build and the Docker image were not built.
+
+## Your checks (Session 21)
+1. Deploy in the order above, open an existing project: nothing should look different.
+2. Upload a second clip (no need to transcribe it), add B-roll to a few words, swap a whole line, play, export, compare by eye.
+3. Cut a word under B-roll, move the line, split it, undo.
+4. Try a phone clip shot in the other orientation, with "Whole picture" on and off.
+
+---
+
 SESSION 20 (effects) built and tested offline, plus real Chromium against the real exporter on an invented grid. No migration. Redeploy BOTH Workers (API and media-worker) and the web app: saved projects and export plans have new fields. NEEDS YOU: "Your checks (Session 20)".
 
 ## Done (Session 20)

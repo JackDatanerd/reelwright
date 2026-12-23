@@ -1,5 +1,5 @@
 import { cssFont, displayWords, type Template } from "@reelwright/templates";
-import { OUTPUT_SIZE, activeWordIndex, animationAt, layoutCaption, type CaptionLayout, type Measure, type RenderCaption, type Size } from "./layout";
+import { OUTPUT_SIZE, activeWordIndex, animationAt, layoutCaption, stressScale, STRESS_POP, type CaptionLayout, type Measure, type RenderCaption, type Size } from "./layout";
 
 // Session 6 made this the one caption renderer; Session 7 gives it a template to draw with.
 // Preview draws with it on a canvas in the browser; Session 8 export calls the same functions with a canvas in Node.
@@ -57,7 +57,9 @@ export function paintKey(caption: RenderCaption | null, t: Template, timeMs: num
   const elapsed = timeMs - caption.start;
   const animating = t.animation.kind !== "none" && elapsed < t.animation.durationMs;
   const active = t.activeWord.mode === "none" ? -1 : activeWordIndex(caption.words, timeMs);
-  return [t.id, t.text.case, t.text.punctuation, t.position.centerXRatio ?? "-", t.position.centerYRatio, t.position.maxWidthRatio, caption.start, caption.words.map((w) => w.text).join(" "), active, animating ? Math.floor(Math.max(0, elapsed) / 16) : "-"].join("|");
+  const marks = caption.words.map((w) => (w.emphasis ? 1 : 0)).join("");
+  const popping = t.emphasis?.pop ? caption.words.map((w) => (w.emphasis && timeMs > w.start && timeMs - w.start < STRESS_POP.durationMs ? Math.floor((timeMs - w.start) / 16) : "-")).join(",") : "-";
+  return [t.id, marks, t.emphasis?.fill ?? "-", popping, t.text.case, t.text.punctuation, t.position.centerXRatio ?? "-", t.position.centerYRatio, t.position.maxWidthRatio, caption.start, caption.words.map((w) => w.text).join(" "), active, animating ? Math.floor(Math.max(0, elapsed) / 16) : "-"].join("|");
 }
 
 /**
@@ -100,6 +102,14 @@ export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Siz
     for (const w of line.words) {
       const isActive = w.index === active;
       const boxed = isActive && t.activeWord.mode === "box";
+      const word = caption.words[w.index]!;
+      const scale = word.emphasis && t.emphasis?.pop ? stressScale(timeMs - word.start) : 1;
+      if (scale !== 1) {
+        ctx.save();
+        ctx.translate(w.x + w.width / 2, line.y);
+        ctx.scale(scale, scale);
+        ctx.translate(-(w.x + w.width / 2), -line.y);
+      }
       if (boxed) {
         ctx.fillStyle = cssColor(t.activeWord.boxFill);
         const h = layout.step * 0.92;
@@ -112,8 +122,10 @@ export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Siz
         ctx.strokeStyle = cssColor(t.stroke);
         ctx.strokeText(w.text, w.x, line.y);
       }
-      ctx.fillStyle = cssColor(isActive && t.activeWord.mode !== "none" ? t.activeWord.fill : t.fill);
+      const marked = word.emphasis && !boxed ? t.emphasis?.fill : null;
+      ctx.fillStyle = cssColor(marked ?? (isActive && t.activeWord.mode !== "none" ? t.activeWord.fill : t.fill));
       ctx.fillText(w.text, w.x, line.y);
+      if (scale !== 1) ctx.restore();
     }
   }
   ctx.restore();

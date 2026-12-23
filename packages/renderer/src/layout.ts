@@ -8,7 +8,7 @@ export const OUTPUT_SIZE = { width: 1080, height: 1920 } as const;
 export interface Size { width: number; height: number }
 
 /** What the renderer needs of a caption. core's Caption fits it; the renderer does not import core. */
-export interface RenderWord { text: string; start: number; end: number }
+export interface RenderWord { text: string; start: number; end: number; emphasis?: boolean }
 export interface RenderCaption { words: readonly RenderWord[]; start: number; end: number }
 
 /** Measures `text` in pixels at a font size. */
@@ -118,6 +118,14 @@ export function activeWordIndex(words: readonly { start: number }[], timeMs: num
 }
 
 export interface Paint { alpha: number; scale: number }
+
+/** Session 20: "Pop on stress". */
+export const STRESS_POP = { durationMs: 220, grow: 0.2 } as const;
+
+/** How big a marked word is `elapsedMs` after it starts being spoken: 1, up, and back to 1. */
+export function stressScale(elapsedMs: number): number {
+  return elapsedMs <= 0 || elapsedMs >= STRESS_POP.durationMs ? 1 : 1 + STRESS_POP.grow * Math.sin((Math.PI * elapsedMs) / STRESS_POP.durationMs);
+}
 
 const easeOutBack = (p: number): number => {
   const c1 = 1.70158;

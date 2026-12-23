@@ -30,6 +30,8 @@ export function normalizeCaptionStyle(raw: unknown): CaptionStyleSetting {
     const b = normalizeBox(boxes[r]);
     if (b) out.boxes = { ...out.boxes, [r]: b };
   }
+  if (o.highlight === false) out.highlight = false;
+  if (o.popStress === true) out.popStress = true;
   return out;
 }
 
@@ -59,7 +61,21 @@ export function resolveTemplate(raw: unknown): Template {
     limits: { ...base.limits },
     animation: { ...base.animation },
     text: { case: s.case ?? base.text.case, punctuation: s.punctuation ?? base.text.punctuation },
+    emphasis: { fill: s.highlight === false ? null : highlightColor(base), pop: s.popStress === true },
   };
+}
+
+/** The template's own accent where it has one that differs from the text, else yellow. */
+export function highlightColor(t: Template): string {
+  const accent = t.activeWord.mode === "box" ? t.activeWord.boxFill : t.activeWord.fill;
+  return t.activeWord.mode !== "none" && accent.toLowerCase() !== t.fill.toLowerCase() ? accent : "#ffd60a";
+}
+
+/** Session 20: the two switches for marked words. */
+export function withEmphasis(raw: unknown, change: { highlight?: boolean; popStress?: boolean }): CaptionStyleSetting {
+  const { highlight, popStress, ...rest } = normalizeCaptionStyle(raw);
+  const on = { highlight: change.highlight ?? highlight !== false, popStress: change.popStress ?? popStress === true };
+  return { ...rest, ...(on.highlight ? {} : { highlight: false as const }), ...(on.popStress ? { popStress: true as const } : {}) };
 }
 
 /** Choose another template. The user's case and punctuation choices stay; breaks and words are not involved at all. */
@@ -106,6 +122,6 @@ export function captionOptionsOf(t: Template): { maxWords: number; maxChars: num
 export function sameStyle(a: unknown, b: unknown): boolean {
   const x = normalizeCaptionStyle(a);
   const y = normalizeCaptionStyle(b);
-  return x.templateId === y.templateId && x.case === y.case && x.punctuation === y.punctuation && JSON.stringify(x.box ?? null) === JSON.stringify(y.box ?? null)
+  return x.templateId === y.templateId && x.highlight === y.highlight && x.popStress === y.popStress && x.case === y.case && x.punctuation === y.punctuation && JSON.stringify(x.box ?? null) === JSON.stringify(y.box ?? null)
     && BOX_RATIOS.every((r) => JSON.stringify(x.boxes?.[r] ?? null) === JSON.stringify(y.boxes?.[r] ?? null));
 }

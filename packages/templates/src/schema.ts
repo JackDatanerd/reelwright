@@ -49,6 +49,8 @@ export interface Template {
   /** Feed the caption chunker (SPEC 5 "template limits"). */
   limits: { maxWords: number; maxChars: number; maxDurationMs: number; idealChars: number };
   animation: { kind: AnimationKind; durationMs: number };
+  /** Session 20: how words the user marked look. Set by resolveTemplate from the user's two switches, never by a built-in. */
+  emphasis?: { fill: Color | null; pop: boolean };
 }
 
 /**
@@ -63,6 +65,10 @@ export interface CaptionStyleSetting {
   box?: CaptionBox;
   /** Session 17: the box for 4:5 and 1:1 output. A shape that is absent uses `box`. */
   boxes?: Partial<Record<BoxRatio, CaptionBox>>;
+  /** Session 20: highlight marked words. On unless false. */
+  highlight?: false;
+  /** Session 20: make marked words pop when spoken. Off unless true. */
+  popStress?: true;
 }
 
 /** The shapes that may have their own caption box. The same list as core's OTHER_RATIOS (a test keeps them equal). */

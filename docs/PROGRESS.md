@@ -1,4 +1,42 @@
 # Progress
+SESSION 20 (effects) built and tested offline, plus real Chromium against the real exporter on an invented grid. No migration. Redeploy BOTH Workers (API and media-worker) and the web app: saved projects and export plans have new fields. NEEDS YOU: "Your checks (Session 20)".
+
+## Done (Session 20)
+- Core `fx.ts`: one function of time, `fxAt`, for punch-in (115%), shake, glow flash and whip-pan. The preview calls it each frame; the exporter calls it for each output frame.
+- Model (approved): `Clip.fx`, `Token.emphasis`, `Project.music.triggers` (beat and hit times; dropped when the track changes). `ExportPlan.fx`.
+- `detectHits` for "on hits". The beat cache version went up, so tracks are analysed again once.
+- Export: `perspective` (zoom, shift), `gblur` (whip), `eq` (flash), switched on only for frames that need them. Container self-test checks the three filters.
+- Highlight keywords (on by default) and Pop on stress (off by default): mark words in the script, or review suggestions (numbers, capitalised names, words said 3 or more times).
+- Pacing fix (a rule): "Punch in from there" splits a long shot at the word 5 s in and changes the zoom of the second part.
+- Golden frames: e2e/effects.spec.ts compares preview and export for every effect, and checks that each comparison would notice the effect missing.
+
+## Decisions (Session 20)
+- Triggers are saved in the project (not sent with the export), so preview and export use the same numbers on any device.
+- Flashes are at least 334 ms apart (no more than three a second), at 60% white at most. Captions are never moved or flashed.
+- A shake and a whip zoom in slightly so no edge of the picture shows.
+- No whip into the first clip. Splitting a clip leaves the whip on the first half.
+
+## Verified (Session 20)
+- Typecheck clean. Tests: core 446, web 342, media 32, templates 139, db-tests 35, workers 163, renderer 84 (with RW_CHROMIUM), media-worker 68 (+1 opt-in skipped).
+- Real Chromium: 57 specs (+10 golden-frame comparisons). Web build, OpenNext build, media-worker build and smoke pass.
+
+## Not verified (Session 20)
+- Real footage, real music, staging, Safari, Firefox, phones. The golden frames are stills on a black/white grid, so colour under a flash and motion during playback were not compared.
+- Whether the effects feel right. Nobody has watched them in motion; all strengths are first guesses (constants at the top of fx.ts).
+- Whip-pan preview shows a thin dark fringe on one side edge at its strongest moment; the export does not.
+- Hit detection has only heard invented sounds.
+- Export is slower with effects. On 2 cores, 20 s at 1080x1920: filters plus encode 8 s plain, 16 s punched, 20 s with punch, shake and flash. The FFmpeg limit is 20 minutes; a long project full of effects could reach it.
+- Found, unchanged (Session 16): splitting a clip clears the long-shot warning even when nothing visible changes.
+
+## Your checks (Session 20)
+1. Deploy both Workers and the web app, then open an existing project (nothing should look different).
+2. On a real clip, try each of the four effects, play it, export it and compare by eye. Say which are too strong or too weak.
+3. With music, set Shake and Glow flash to beats, then to hits. Reload, then export: the timing must match the preview.
+4. Mark a few words, turn on Pop on stress, export and check them.
+5. Watch a whip-pan in the preview on your own browser, and Safari or a phone if you have one.
+
+---
+
 SESSION 19 (beats) built and tested offline, plus real Chromium on an invented click track. No migration. The API Worker must be redeployed (saved projects have a new field). NEEDS YOU: "Your checks (Session 19)".
 
 ## Done (Session 19)

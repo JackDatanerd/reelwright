@@ -111,6 +111,8 @@ export interface ExportSegmentInput {
    * frame (scaled to cover, cropped to follow the path); absent = the letterbox of Sessions 8 to 13.
    */
   crop?: ReadonlyArray<{ t: number; x: number; y?: number }>;
+  /** Session 20. Frames of this segment on which an effect changes the picture. */
+  fx?: readonly SegmentFx[];
 }
 
 const num = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""));
@@ -153,6 +155,67 @@ function coverCropFilter(s: ExportSegmentInput, W: number, H: number): string {
     : `max(0,(ih-${H})/2)`;
   return `scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1`;
 }
+/**
+ * Session 20: what the effects do on one frame of a segment (core's `fxAt`, sampled by the exporter). Only frames
+ * where something happens are listed, in order.
+ */
+export interface SegmentFx { frame: number; zoom: number; dx: number; dy: number; flash: number; blur: number }
+
+const fine = (n: number): string => String(Math.round(n * 1e6) / 1e6);
+
+/** An expression over the frame counter `v` (counting from `base`) giving each listed frame its value; a balanced tree, like the crop path. */
+function byFrame(rows: ReadonlyArray<{ frame: number; value: string }>, v: string, base: number): string {
+  // Frames between two listed ones are not looked at (the filter is switched off there), so equal neighbours merge.
+  const runs: Array<{ from: number; value: string }> = [];
+  for (const r of rows) if (runs[runs.length - 1]?.value !== r.value) runs.push({ from: r.frame + base, value: r.value });
+  const tree = (lo: number, hi: number): string => {
+    if (lo === hi) return runs[lo]!.value;
+    const mid = (lo + hi + 1) >> 1;
+    return `if(lt(${v},${runs[mid]!.from}),${tree(lo, mid - 1)},${tree(mid, hi)})`;
+  };
+  return tree(0, runs.length - 1);
+}
+
+/** `between(n,a,b)+...` over the listed frames. */
+function onFrames(frames: readonly number[]): string {
+  const ranges: Array<[number, number]> = [];
+  for (const f of frames) {
+    const last = ranges[ranges.length - 1];
+    if (last && f === last[1] + 1) last[1] = f;
+    else ranges.push([f, f]);
+  }
+  return ranges.map(([a, b]) => `between(n,${a},${b})`).join("+");
+}
+
+/**
+ * The effect filters for one segment, after it has been cut to its frames (so frame 0 is its first): zoom and shift
+ * (`perspective`, which samples the source rectangle that lands on the frame), then the horizontal blur, then the flash
+ * (mixing towards white). The same order as the preview, where the flash sheet lies over the moved, blurred video.
+ */
+export function fxFilters(fx: readonly SegmentFx[], W: number): string {
+  const out: string[] = [];
+  const moved = fx.filter((f) => f.zoom !== 1 || f.dx !== 0 || f.dy !== 0);
+  if (moved.length) {
+    // `on` counts from 1, `n` (for enable) from 0.
+    const edge = (side: string, value: (f: SegmentFx) => number) => `${side}*(${byFrame(moved.map((f) => ({ frame: f.frame, value: fine(value(f)) })), "on", 1)})`;
+    const left = edge("W", (f) => 0.5 - (0.5 + f.dx) / f.zoom);
+    const right = edge("W", (f) => 0.5 + (0.5 - f.dx) / f.zoom);
+    const top = edge("H", (f) => 0.5 - (0.5 + f.dy) / f.zoom);
+    const bottom = edge("H", (f) => 0.5 + (0.5 - f.dy) / f.zoom);
+    out.push(`perspective=x0='${left}':y0='${top}':x1='${right}':y1='${top}':x2='${left}':y2='${bottom}':x3='${right}':y3='${bottom}':interpolation=linear:sense=source:eval=frame:enable='${onFrames(moved.map((f) => f.frame))}'`);
+  }
+  for (const level of [...new Set(fx.map((f) => f.blur).filter((b) => b > 0))]) {
+    out.push(`gblur=sigma=${fine(level * W)}:sigmaV=0:enable='${onFrames(fx.filter((f) => f.blur === level).map((f) => f.frame))}'`);
+  }
+  const lit = fx.filter((f) => f.flash > 0);
+  if (lit.length) {
+    const a = `(${byFrame(lit.map((f) => ({ frame: f.frame, value: fine(f.flash) })), "n", 0)})`;
+    // Limited-range luma: towards 235, not 255, hence the 0.4216 (= (235 - 127.5) / 255).
+    out.push(`eq=contrast='1-${a}':saturation='1-${a}':brightness='0.421569*${a}':eval=frame:enable='${onFrames(lit.map((f) => f.frame))}'`);
+  }
+  return out.join(",");
+}
+
 export interface ExportShape { width: number; height: number; fps: number }
 
 const sec = (ms: number): string => (ms / 1000).toFixed(3);
@@ -192,7 +255,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
       : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},`;
     parts.push(
       `[${i}:v:0]trim=start=${sec(s.leadMs)},setpts=PTS-STARTPTS,` + picture +
-      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p[v${i}]`,
+      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p${s.fx?.length ? `,${fxFilters(s.fx, W)}` : ""}[v${i}]`,
     );
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
     const source = s.hasAudio ? `[${i}:a:0]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;

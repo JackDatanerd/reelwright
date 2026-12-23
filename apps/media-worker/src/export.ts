@@ -2,11 +2,11 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXPORT_LIMITS, MUSIC_CURVE_HZ, frameSchedule, parseExportPlan, planAssetIds, sampleMusicGain } from "@reelwright/core";
+import { EXPORT_LIMITS, MUSIC_CURVE_HZ, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, sampleMusicGain } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
   EXPORT_BATCH_SEGMENTS, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, plainKey,
-  type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput,
+  type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput, type SegmentFx,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, registerFonts } from "@reelwright/renderer/node";
 import { run } from "./exec";
@@ -111,7 +111,16 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     const schedule = frameSchedule(plan);
     const segs: ExportSegmentInput[] = plan.segments.map((s, i) => {
       const l = local.get(s.assetId)!;
-      return { path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames: schedule.segmentFrames[i]!, ...(s.crop ? { crop: s.crop } : {}) };
+      const frames = schedule.segmentFrames[i]!;
+      // Session 20: each output frame asks the same function the preview asks, at that frame's time on the timeline.
+      const fx: SegmentFx[] = [];
+      if (plan.fx) {
+        for (let k = 0; k < frames; k++) {
+          const now = fxAt(plan.fx, schedule.planTimeMs(schedule.segmentFirstFrame[i]! + k));
+          if (!isStill(now)) fx.push({ frame: k, ...now });
+        }
+      }
+      return { path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -212,6 +221,6 @@ export async function exportSelfTest(fontDir: string): Promise<{ ok: true } | { 
   if (!/libx264/.test(text) || !/\baac\b/.test(text)) return { ok: false, reason: "ffmpeg lacks libx264 or aac" };
   const flt = await run("ffmpeg", ["-hide_banner", "-filters"], { timeoutMs: 20_000, maxStdout: 1 << 20 });
   const ft = flt.stdout.toString("utf8");
-  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "amix", "amultiply", "pan"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
+  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "amix", "amultiply", "pan", "perspective", "gblur", "eq"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
   return { ok: true };
 }

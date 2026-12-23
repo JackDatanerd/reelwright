@@ -59,6 +59,8 @@ export interface FakeOptions {
   videoUrl?: string;
   /** Clip A has no transcript and no transcription job (Session 18b). */
   untranscribed?: boolean;
+  /** A second uploaded video, "B", to use as B-roll (Session 21). No transcript. */
+  brollFile?: string;
   /** Another transcript for clip A (Session 19 needs pauses between words). */
   tokens?: unknown[];
 }
@@ -75,6 +77,7 @@ export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptio
     if (url.includes("/rest/v1/projects")) return json(route, one ? { name: "Demo" } : [{ id: "p1", name: "Demo", created_at: "2026-01-01T00:00:00Z" }]);
     if (url.includes("/rest/v1/assets")) {
       const clip = { id: "A", filename: "a.webm", status: "ready", error: null, size_bytes: statSync(videoFile).size, duration_ms: 2400, has_audio: true };
+      if (opts.brollFile) return json(route, [clip, { ...clip, id: "B", filename: "cutaway.webm", size_bytes: statSync(opts.brollFile).size }]);
       return json(route, opts.musicFile ? [clip, { id: "M", filename: "song.wav", status: "ready", error: null, size_bytes: statSync(opts.musicFile).size, duration_ms: 6000, has_audio: true, kind: "audio" }] : [clip]);
     }
     if (url.includes("/rest/v1/jobs")) return json(route, opts.untranscribed ? [] : [{ asset_id: "A", status: "done", error: null }]);
@@ -88,6 +91,7 @@ export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptio
     if (path.endsWith("/document")) return json(route, req.method() === "PUT" ? {} : { version: null, document: null });
     if (path === "/api/assets/A/transcript") return json(route, { tokens: opts.tokens ?? tokens });
     if (path === "/api/assets/A/playback") return json(route, { videoUrl: opts.videoUrl ?? "https://r2.test/A.webm", waveformUrl: opts.waveform ? "https://r2.test/A.wave.json" : null });
+    if (path === "/api/assets/B/playback" && opts.brollFile) return json(route, { videoUrl: "https://r2.test/B.webm", waveformUrl: null });
     if (path === "/api/assets/A/faces") return opts.faces === undefined ? route.fulfill({ status: 404, headers: cors, body: "{}" }) : json(route, opts.faces);
     if (path === "/api/projects/p1/exports") return json(route, { exports: opts.exports ?? [] });
     if (/^\/api\/exports\/\w+\/downloads$/.test(path)) return json(route, { videoUrl: "https://r2.test/x.mp4", srtUrl: "https://r2.test/x.srt", vttUrl: "https://r2.test/x.vtt", expiresInSec: 600, loudness: opts.loudness ?? null });
@@ -95,9 +99,10 @@ export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptio
     return route.fulfill({ status: 404, headers: cors, body: "{}" });
   });
   if (opts.waveform) await page.route("https://r2.test/A.wave.json", (route) => json(route, waveformOf(videoFile)));
-  // The "R2" video, with byte ranges so the browser can seek.
-  await page.route("https://r2.test/A.webm", async (route) => {
-    const buf = readFileSync(videoFile);
+  // The "R2" videos, with byte ranges so the browser can seek.
+  const videos: Array<[string, string]> = [["https://r2.test/A.webm", videoFile], ...(opts.brollFile ? [["https://r2.test/B.webm", opts.brollFile] as [string, string]] : [])];
+  for (const [address, file] of videos) await page.route(address, async (route) => {
+    const buf = readFileSync(file);
     const m = /bytes=(\d+)-(\d*)/.exec(route.request().headers()["range"] ?? "");
     const base = { "content-type": "video/webm", "accept-ranges": "bytes", ...cors };
     if (!m) return route.fulfill({ status: 200, headers: { ...base, "content-length": String(buf.length) }, body: buf });

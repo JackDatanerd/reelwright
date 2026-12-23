@@ -210,9 +210,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const own = new Set(await d.db.assetIdsInProject(projectId));
     if (!documentAssetIds(parsed.project).every((id) => own.has(id))) return c.json({ error: "unknown_asset" }, 400);
     // Session 13: the music is a music file, and no clip or word is. Asked only when there is music, so saves without it cost nothing extra.
-    if (parsed.project.music) {
+    // Session 21: nor is B-roll, so it is asked too when there is B-roll.
+    if (parsed.project.music || parsed.project.overlays) {
       const audio = new Set(await d.db.audioAssetIdsInProject(projectId));
-      if (!audio.has(parsed.project.music.assetId)) return c.json({ error: "bad_music_asset" }, 400);
+      if (parsed.project.music && !audio.has(parsed.project.music.assetId)) return c.json({ error: "bad_music_asset" }, 400);
       if (documentAssetIds({ ...parsed.project, music: null }).some((id) => audio.has(id))) return c.json({ error: "bad_music_asset" }, 400);
     }
 

@@ -72,10 +72,10 @@ describe("tokens", () => {
     const shared = block(tokens, ":root");
     for (const k of ["--font-ui", "--text-sm", "--text-md", "--text-lg", "--space-1", "--space-2", "--space-4", "--space-6", "--radius-m"]) expect(shared[k], k).toBeTruthy();
   });
-  it("globals.css has no colour of its own, except the black behind video", () => {
+  it("globals.css has no colour of its own, except the black behind video and the white of a video flash", () => {
     const g = css("globals.css").replace(/\/\*[\s\S]*?\*\//g, "");
     const found = [...g.matchAll(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g)].map((m) => m[0]);
-    expect(new Set(found)).toEqual(new Set(["#000"]));
+    expect(new Set(found)).toEqual(new Set(["#000", "#fff"]));
   });
   it("every var() used in globals.css is defined in tokens.css", () => {
     const defined = new Set(Object.keys(THEMES.dark).concat(Object.keys(block(tokens, ":root"))));

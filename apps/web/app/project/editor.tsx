@@ -4,8 +4,9 @@ import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  fxSpans, missingTriggers, setClipFx, setEmphasis, setMusicTriggers,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit,
-  hookChecks, pacingReport, pathAt, preflight, suggestCleanup, type HookInput,
+  hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput,
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -15,6 +16,8 @@ import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
+import { EffectsPanel, type FxChange } from "./effects-panel";
+import { KeywordsPanel } from "./keywords-panel";
 import { ChecksPanel, type ScopesState } from "./checks-panel";
 import { ScriptLines } from "./script-lines";
 import { PastePanel, type PasteTarget } from "./paste-panel";
@@ -182,7 +185,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // Crop keys per clip, read by the player at every frame (Session 14). A clip without keys is Fit.
   const reframeMap = useMemo(() => new Map<string, readonly ReframeKey[]>((shownProject?.sequence ?? []).flatMap((c) => { const keys = framingKeys(c, ratio); return keys ? [[c.id, keys] as const] : []; })), [shownProject, ratio]);
   const reframeOf = useCallback((clipId: string) => reframeMap.get(clipId) ?? null, [reframeMap]);
+  // Effects (Session 20): the same spans the export plan carries. A raw clip preview has none.
+  const spans = useMemo(() => (shownProject && !raw && derived.timeMap ? fxSpans(shownProject, derived.timeMap) : []), [shownProject, raw, derived.timeMap]);
   const player = usePlayer({
+    fx: spans,
     reframeOf,
     ratio,
     segments,
@@ -442,6 +448,29 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setHistory((h) => h && commit(h, next));
   }, []);
 
+  // Effects (Session 20). Turning on shake or flash also saves this track's beat and hit times, in the same undo step,
+  // because the export is planned on the server, which has no other way to know them.
+  const trackTimes = beatState.kind === "ready" || beatState.kind === "none" ? { beats: beatState.kind === "ready" ? beatState.grid.beats : [], hits: beatState.hits } : null;
+  const changeFx = useCallback((clipId: string, change: FxChange) => {
+    if (!history || raw || previewing) return;
+    let next = setClipFx(history.present, clipId, change);
+    if ((change.shake || change.flash) && trackTimes) next = setMusicTriggers(next, trackTimes);
+    if (next === history.present) return;
+    setMsg(""); setNote("");
+    // One step for both, so it gets one version number.
+    setHistory(commit(history, { ...next, version: history.present.version + 1 }));
+  }, [history, raw, previewing, trackTimes]);
+  const useTrackTimes = useCallback(() => {
+    if (history && trackTimes && !raw && !previewing) setHistory(commit(history, setMusicTriggers(history.present, trackTimes)));
+  }, [history, trackTimes, raw, previewing]);
+  const markWords = useCallback((tokenIds: string[], on: boolean) => {
+    setHistory((h) => h && commit(h, setEmphasis(h.present, tokenIds, on)));
+  }, []);
+  const emphasised = useMemo(() => new Set(project?.tokens.filter((t) => t.emphasis).map((t) => t.id)), [project?.tokens]);
+  // The words the "Mark as keyword" button acts on: the picked ones, else the one being spoken.
+  const markTargets = (pick ? rangeOf(items, pick.anchor, pick.to) ?? [] : chosen ? [chosen] : []).filter((x) => x.kind === "word" && !x.removed).map((x) => (x.kind === "word" ? x.tokenId : ""));
+  const allMarked = markTargets.length > 0 && markTargets.every((id) => emphasised.has(id));
+
   // How long each shortened pause now plays, for the script.
   const shortened = useMemo(() => {
     const out = new Map<string, number>();
@@ -482,6 +511,21 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const moveClip = useCallback((id: string, to: number) => {
     if (!history || to < 0 || to >= history.present.sequence.length) return;
     timelineEdit((p) => reorderClip(p, id, to), "Moved the clip. Every caption moved with it.");
+  }, [history, timelineEdit]);
+
+  /** The pacing fix (a rule): split a long shot 5 s in, at a word, and punch in (or back out) from there. */
+  const punchFrom = useCallback((startMs: number) => {
+    if (!history) return;
+    const at = splitTokenAt(history.present, startMs + PACING_LIMITS.sameFramingMs);
+    if (!at) { setNote("There is no word to split at around 5 s into that shot."); return; }
+    timelineEdit((p) => {
+      const id = newClipId(p);
+      const split = splitClip(p, at.clipId, at.tokenId, id);
+      if (!split.changed) return split;
+      const punched = p.sequence.find((c) => c.id === at.clipId)?.fx?.punch === true;
+      const next = setClipFx(split.project, id, { punch: !punched });
+      return { ...split, project: { ...next, version: split.project.version } };
+    }, "Split the shot and changed how close the second part is. Undo takes it back.");
   }, [history, timelineEdit]);
 
   const labelLines = useCallback((labels: Record<string, string>) => timelineEdit((p) => setLabels(p, labels), "Labelled. Undo takes it back."), [timelineEdit]);
@@ -669,6 +713,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("split")} title="Enter">Start a caption on this word</button>
                   <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("merge")} title="Backspace">Join with the caption before</button>
                   <button className="secondary" disabled={!hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
+                  <button className="secondary" disabled={!!raw || !!previewing || markTargets.length === 0} onClick={() => markWords(markTargets, !allMarked)}>{allMarked ? "Remove keyword mark" : "Mark as keyword"}</button>
                 </div>
                 {draftInfo && (
                   <DraftCard report={draftInfo.report} note={draftInfo.note} hook={hook} canUndoDraft={!!draftInfo.result && history.present === draftInfo.result} disabled={!!raw || !!previewing}
@@ -676,7 +721,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip}
-                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
+                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
                 <details className="help">
                   <summary>Keys and tips</summary>
                   <p className="muted">
@@ -699,8 +744,18 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           </div>
           <div className="stage-wrap">
             <div className="stage" data-testid="stage" data-ratio={ratio} style={{ "--ar": size.width / size.height } as React.CSSProperties}>
-              <video ref={player.video} playsInline preload="metadata" aria-label="Video preview" />
-              <video ref={player.video2} playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="standby-video" />
+              <div className="stage-picture">
+                <video ref={player.video} playsInline preload="metadata" aria-label="Video preview" />
+                <video ref={player.video2} playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="standby-video" />
+                <div ref={player.flash} className="stage-flash" aria-hidden="true" data-testid="stage-flash" />
+              </div>
+              {/* Whip-pan blur, sideways only. Alpha is forced back to 1 so the picture's edge does not fade to black. */}
+              <svg width="0" height="0" aria-hidden="true" style={{ position: "absolute" }}>
+                <filter id="rw-whip" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
+                  <feGaussianBlur ref={player.blur} stdDeviation="0 0" />
+                  <feComponentTransfer><feFuncA type="discrete" tableValues="1 1" /></feComponentTransfer>
+                </filter>
+              </svg>
               <audio ref={musicPreview.audio} preload="auto" data-testid="music-audio" hidden />
               <canvas ref={player.canvas} width={player.size.width} height={player.size.height} aria-hidden="true" data-testid="captions" />
               {zone && <ZoneOverlay zone={zone} />}
@@ -748,6 +803,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   </select></div>
                 <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
               </section>
+              <section aria-label="Keywords">
+                <h2>Keywords</h2>
+                <KeywordsPanel project={history.present} disabled={!!raw || !!previewing} style={chooseStyle} mark={markWords} />
+              </section>
               <section aria-label="Caption position">
                 <h2>Caption position</h2>
                 <p className="muted">Drag the frame on the preview, or use the buttons. This is a style only: your words and breaks do not change.</p>
@@ -764,13 +823,18 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 {zone && !zoneProblem && worstNow && <p className="muted" role="status" data-testid="zone-ok">Every caption stays clear of the {zone.label} area.</p>}
                 {zone && <p className="muted">{zone.label} figures: {zone.basis} Checked on {zone.checkedOn}.</p>}
               </section>
-              <ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} preflight={preflightList}
+              <ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} onPunch={raw || previewing ? undefined : punchFrom} preflight={preflightList}
                 loudness={lastExport ? { loudness: lastExport.loudness, stale: lastExport.docVersion < (history?.present.version ?? 0) } : null}
                 scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} />
               <section aria-label="Framing">
                 <h2>Framing</h2>
                 <ReframePanel clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
                   onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
+              </section>
+              <section aria-label="Effects">
+                <h2>Effects</h2>
+                <EffectsPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} span={spans[history.present.sequence.findIndex((c) => c.id === targetClip?.id)] ?? null}
+                  beats={beatState} missing={missingTriggers(history.present)} disabled={!!raw || !!previewing} change={changeFx} useTrackTimes={useTrackTimes} />
               </section>
               <section aria-label="Sound">
                 <h2>Sound</h2>
@@ -813,9 +877,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   );
 }
 
-interface WordProps { it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; selected: boolean; editing: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null) => void }
+interface WordProps { it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; emph: boolean; selected: boolean; editing: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null) => void }
 
-const Word = memo(function Word({ it, shortMs, startReason, active, selected, editing, click, edit, finish }: WordProps) {
+const Word = memo(function Word({ it, shortMs, startReason, active, emph, selected, editing, click, edit, finish }: WordProps) {
   const cancelled = useRef(false);
   if (it.kind === "gap") {
     const len = `${((it.end - it.start) / 1000).toFixed(1)}s`;
@@ -844,7 +908,7 @@ const Word = memo(function Word({ it, shortMs, startReason, active, selected, ed
       </>
     );
   }
-  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}`;
+  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}${emph ? " emph" : ""}`;
   return (
     <>
       {marker}

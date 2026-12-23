@@ -8,7 +8,7 @@ import { addTranscript, buildTokens, createTimeMap, cutsOf, emptyProject, remove
 const found = vi.hoisted(() => ({ grid: null as BeatGrid | null, fail: false, decoded: 0 }));
 vi.mock("../lib/beats", async () => {
   const actual = await vi.importActual<typeof import("../lib/beats")>("../lib/beats");
-  return { ...actual, decodeMono: async () => { found.decoded++; if (found.fail) throw new Error("x"); return new Float32Array(1); }, detectInWorker: async () => found.grid };
+  return { ...actual, decodeMono: async () => { found.decoded++; if (found.fail) throw new Error("x"); return new Float32Array(1); }, detectInWorker: async () => ({ grid: found.grid, hits: [] }) };
 });
 
 const WORDS = ["one", "two", "three", "four", "five", "six"];

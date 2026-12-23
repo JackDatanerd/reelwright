@@ -2,7 +2,7 @@
 // Session 6: React wrapper around PlayerController. One <video> (its audio is the clock) with a canvas
 // laid over it; captions are drawn on the canvas by @reelwright/renderer.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { captionAt, RATIO_SIZE, type Caption, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
+import { captionAt, fxAt, RATIO_SIZE, type Caption, type FxSpan, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
 import { drawCaption, paintKey, type Ctx2D } from "@reelwright/renderer";
 import type { Template } from "@reelwright/templates";
 import { PlayerController, type Frame } from "./player";
@@ -25,19 +25,25 @@ interface Options {
   reframeOf: (clipId: string) => readonly ReframeKey[] | null;
   /** Session 17: the output shape shown. */
   ratio?: Ratio;
+  /** Session 20: the effects, exactly as the export plan will carry them. */
+  fx?: readonly FxSpan[];
 }
 
 const URL_MAX_AGE_MS = 45 * 60 * 1000; // links last 1 hour
 const LOAD_TIMEOUT_MS = 30_000;
+const NO_SPANS: readonly FxSpan[] = [];
 
-export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16" }: Options) {
+export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16", fx = NO_SPANS }: Options) {
   const size = RATIO_SIZE[ratio];
   const video = useRef<HTMLVideoElement>(null);
   const video2 = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const ctl = useRef<PlayerController | null>(null);
-  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf });
-  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf };
+  /** Session 20: the white sheet of a flash, and the blur of a whip-pan. */
+  const flash = useRef<HTMLDivElement>(null);
+  const blur = useRef<SVGFEGaussianBlurElement>(null);
+  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx });
+  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx };
   const [source, setSource] = useState<{ w: number; h: number } | null>(null);
   /** The last caption block drawn (frame pixels). Kept while no caption is on screen, so the caption box can still be shown. */
   const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
@@ -180,6 +186,17 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           if (el.style.objectFit !== fr.fit) el.style.objectFit = fr.fit;
           if (el.style.objectPosition !== fr.position) el.style.objectPosition = fr.position;
         }
+        // Effects (Session 20): the same function of time the exporter samples.
+        const now = fxAt(live.current.fx, f.timelineMs);
+        const transform = now.zoom === 1 && now.dx === 0 && now.dy === 0 ? "" : `translate(${now.dx * 100}%, ${now.dy * 100}%) scale(${now.zoom})`;
+        const filter = now.blur > 0 ? "url(#rw-whip)" : "";
+        for (const el of both) {
+          if (el.style.transform !== transform) el.style.transform = transform;
+          if (el.style.filter !== filter) el.style.filter = filter;
+        }
+        // The filter works before the zoom, the export's blur after it: divide so both are as wide on screen.
+        if (now.blur > 0) blur.current?.setAttribute("stdDeviation", `${(now.blur * current.clientWidth) / now.zoom} 0`);
+        if (flash.current) flash.current.style.opacity = String(now.flash);
         const vw = current.videoWidth; const vh = current.videoHeight;
         if (vw > 0 && vh > 0) setSource((s) => (s && s.w === vw && s.h === vh ? s : { w: vw, h: vh }));
         const { captions: caps, activeOf: of, template: tpl, renderEpoch: epoch } = live.current;
@@ -218,5 +235,5 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   /** The controller's own answer, for key handling: the `playing` state above lags by a frame. */
   const isPlaying = useCallback(() => ctl.current?.playing ?? false, []);
 
-  return { video, video2, canvas, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, source, block, size };
+  return { video, video2, canvas, flash, blur, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, source, block, size };
 }

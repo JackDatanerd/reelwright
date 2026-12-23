@@ -7,15 +7,18 @@ const SAMPLE_RATE = 22050;
 export type BeatState =
   | { kind: "off" }
   | { kind: "working" }
-  | { kind: "ready"; grid: BeatGrid }
-  | { kind: "none" }
+  /** `hits` (strong single sounds) are what "on hits" effects fire on; a track without a steady beat still has them. */
+  | { kind: "ready"; grid: BeatGrid; hits: number[] }
+  | { kind: "none"; hits: number[] }
   | { kind: "error" };
+
+export interface Detection { grid: BeatGrid | null; hits: number[] }
 
 export interface BeatDeps {
   /** A signed URL of the track's preview copy. */
   fetchUrl: (assetId: string) => Promise<string>;
   decode: (url: string) => Promise<Float32Array>;
-  detect: (samples: Float32Array, sampleRate: number) => Promise<BeatGrid | null>;
+  detect: (samples: Float32Array, sampleRate: number) => Promise<Detection>;
   store: Pick<Storage, "getItem" | "setItem"> | null;
 }
 
@@ -24,12 +27,14 @@ export const beatCacheKey = (assetId: string): string => `rw-beats:${BEAT_DETECT
 /** A cached answer is read as untrusted: anything odd is "not cached". */
 function cached(store: BeatDeps["store"], assetId: string): BeatState | null {
   try {
-    const raw = JSON.parse(store?.getItem(beatCacheKey(assetId)) ?? "null") as { none?: unknown; beats?: unknown; bpm?: unknown } | null;
+    const raw = JSON.parse(store?.getItem(beatCacheKey(assetId)) ?? "null") as { none?: unknown; beats?: unknown; bpm?: unknown; hits?: unknown } | null;
     if (!raw) return null;
-    if (raw.none === true) return { kind: "none" };
-    const { beats, bpm } = raw;
-    if (!Array.isArray(beats) || beats.length < 2 || typeof bpm !== "number" || !beats.every((b, i) => Number.isInteger(b) && b >= 0 && (i === 0 || b > beats[i - 1]!))) return null;
-    return { kind: "ready", grid: { beats: beats as number[], bpm } };
+    const times = (v: unknown): v is number[] => Array.isArray(v) && v.every((b, i) => Number.isInteger(b) && b >= 0 && (i === 0 || b > v[i - 1]!));
+    const { beats, bpm, hits } = raw;
+    if (!times(hits)) return null;
+    if (raw.none === true) return { kind: "none", hits };
+    if (!times(beats) || beats.length < 2 || typeof bpm !== "number") return null;
+    return { kind: "ready", grid: { beats, bpm }, hits };
   } catch { return null; }
 }
 
@@ -38,9 +43,9 @@ export async function findBeats(assetId: string, deps: BeatDeps): Promise<BeatSt
   if (hit) return hit;
   try {
     const samples = await deps.decode(await deps.fetchUrl(assetId));
-    const grid = await deps.detect(samples, SAMPLE_RATE);
-    try { deps.store?.setItem(beatCacheKey(assetId), JSON.stringify(grid ?? { none: true })); } catch { /* full or blocked: it is worked out again next time */ }
-    return grid ? { kind: "ready", grid } : { kind: "none" };
+    const { grid, hits } = await deps.detect(samples, SAMPLE_RATE);
+    try { deps.store?.setItem(beatCacheKey(assetId), JSON.stringify({ ...(grid ?? { none: true }), hits })); } catch { /* full or blocked: it is worked out again next time */ }
+    return grid ? { kind: "ready", grid, hits } : { kind: "none", hits };
   } catch { return { kind: "error" }; }
 }
 
@@ -57,11 +62,11 @@ export async function decodeMono(url: string): Promise<Float32Array> {
   return out;
 }
 
-export function detectInWorker(samples: Float32Array, sampleRate: number): Promise<BeatGrid | null> {
+export function detectInWorker(samples: Float32Array, sampleRate: number): Promise<Detection> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./beats.worker.ts", import.meta.url));
     const done = (run: () => void) => { worker.terminate(); run(); };
-    worker.onmessage = (e: MessageEvent<BeatGrid | null>) => done(() => resolve(e.data));
+    worker.onmessage = (e: MessageEvent<Detection>) => done(() => resolve(e.data));
     worker.onerror = () => done(() => reject(new Error("worker_failed")));
     worker.postMessage({ samples, sampleRate }, [samples.buffer]);
   });

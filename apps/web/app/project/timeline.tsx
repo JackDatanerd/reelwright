@@ -119,6 +119,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "start", e.key === "ArrowLeft" ? "longer" : "shorter"); } }} />
               <span className="tl-label">{label}</span>
+              {c.fx && <span className="tl-fx" title={`Effects: ${Object.entries(c.fx).map(([k, v]) => (v === true ? k : `${k} on ${v}s`)).join(", ")}`}>FX</span>}
               <span className="tl-len muted">{seconds(len)}</span>
               {beats.filter((b) => b >= start && b < start + len).map((b) => <span key={`b${b}`} className="tl-beat" data-testid="tl-beat" data-ms={b} style={{ left: `${((b - start) / Math.max(len, 1)) * 100}%` }} />)}
               {mine.map((x) => <span key={`${x.firstTokenId}`} className="tl-cap" style={{ left: `${((x.start - start) / Math.max(len, 1)) * 100}%` }} title={`Caption: ${x.text}`} />)}

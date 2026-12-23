@@ -76,6 +76,8 @@ export interface ChecksPanelProps {
   measuredDone: boolean;
   pacing: PacingReport | null;
   onGoTo: (ms: number) => void;
+  /** Session 20: split 5 s into a long shot and punch in the rest. */
+  onPunch?: ((startMs: number) => void) | undefined;
   preflight: readonly Check[];
   loudness: { loudness: ExportLoudness | null; stale: boolean } | null;
   scopes: ScopesState;
@@ -83,7 +85,7 @@ export interface ChecksPanelProps {
   canReadScopes: boolean;
 }
 
-export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, preflight, loudness, scopes, readScopes, canReadScopes }: ChecksPanelProps) {
+export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, onPunch, preflight, loudness, scopes, readScopes, canReadScopes }: ChecksPanelProps) {
   const h = summarize(hook);
   const p = summarize(preflight);
   const sound = loudnessCheck(loudness?.loudness ?? null);
@@ -105,12 +107,15 @@ export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, pre
               {pacing.longShots.map((s) => (
                 <li key={s.startMs} data-testid="long-shot">
                   <strong className="warn">✗ Fix</strong> Same framing for {(s.lengthMs / 1000).toFixed(1)} s, from {(s.startMs / 1000).toFixed(1)} s.
-                  <div><button className="secondary" onClick={() => onGoTo(s.startMs + 5000 > s.endMs ? s.startMs : s.startMs + 5000)}>Go to 5 s into it</button></div>
+                  <div className="row">
+                    <button className="secondary" onClick={() => onGoTo(s.startMs + 5000 > s.endMs ? s.startMs : s.startMs + 5000)}>Go to 5 s into it</button>
+                    {onPunch && <button className="secondary" aria-label={`Change the framing 5 s into the shot at ${(s.startMs / 1000).toFixed(1)} s`} onClick={() => onPunch(s.startMs)}>Punch in from there</button>}
+                  </div>
                 </li>
               ))}
             </ul>
           )}
-          <p className="muted">This is a rule: a shot is a stretch with the same framing, and one over 5 s is flagged. It cannot tell whether a still shot is dull. To change it, cut in a different clip, or move the crop in Framing. Punch-ins and B-roll arrive in later sessions.</p>
+          <p className="muted">This is a rule: a shot is a stretch with the same framing, and one over 5 s is flagged. It cannot tell whether a still shot is dull. “Punch in from there” splits the shot at the word 5 s in and changes how close the second part is; Undo takes it back. You can also cut in a different clip or move the crop in Framing. B-roll arrives in a later session.</p>
         </div>
       ) : <p className="muted">Nothing on the timeline yet.</p>}
 

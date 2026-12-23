@@ -749,11 +749,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <video ref={player.video2} playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="standby-video" />
                 <div ref={player.flash} className="stage-flash" aria-hidden="true" data-testid="stage-flash" />
               </div>
-              {/* Whip-pan blur, sideways only. Alpha is forced back to 1 so the picture's edge does not fade to black. */}
+              {/* Whip-pan blur, sideways only. */}
               <svg width="0" height="0" aria-hidden="true" style={{ position: "absolute" }}>
                 <filter id="rw-whip" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
-                  <feGaussianBlur ref={player.blur} stdDeviation="0 0" />
-                  <feComponentTransfer><feFuncA type="discrete" tableValues="1 1" /></feComponentTransfer>
+                  <feGaussianBlur ref={player.blur} stdDeviation="0 0" edgeMode="duplicate" />
                 </filter>
               </svg>
               <audio ref={musicPreview.audio} preload="auto" data-testid="music-audio" hidden />

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  RATIOS, RATIO_SIZE, buildExportPlan, buildTokens, createClip, emptyProject, frameSchedule, loudnessCheck, parseExportLoudness, removeTokens, setReframeKeys, type ExportPlan, type Project,
+  RATIOS, RATIO_SIZE, brollAt, buildExportPlan, buildTokens, createClip, emptyProject, frameSchedule, loudnessCheck, parseExportLoudness, removeTokens, setReframeKeys, type ExportPlan, type Project,
 } from "@reelwright/core";
 import { assetPrefix, exportPrefix, handleExportGate, keys, ffprobeArgs, type BucketLike, type ExportRequest } from "@reelwright/media";
 import { captionOptionsOf, resolveTemplate, styleForRatio, TEMPLATES } from "@reelwright/templates";
@@ -63,14 +63,16 @@ function planFor(style: Record<string, unknown>): ExportPlan {
   return r.plan;
 }
 
-async function exportPlan(plan: ExportPlan, which: { a: string; b: string }): Promise<{ video: string; ms: number; loudness: unknown }> {
+async function exportPlan(plan: ExportPlan, which: { a: string; b: string }, more: Array<{ assetId: string; path: string }> = []): Promise<{ video: string; ms: number; loudness: unknown }> {
   const { bucket, store } = fakeBucket();
   const prefix = exportPrefix(U, P, E);
   const planKey = keys.exportPlan(prefix);
-  const inputs = [{ assetId: A, key: assetKey("a") }, { assetId: B, key: assetKey("b") }];
+  const extra = more.map((m) => ({ assetId: m.assetId, key: `${assetPrefix(U, P, m.assetId)}original.mp4`, path: m.path }));
+  const inputs = [{ assetId: A, key: assetKey("a") }, { assetId: B, key: assetKey("b") }, ...extra.map(({ assetId, key }) => ({ assetId, key }))];
   store.set(planKey, new TextEncoder().encode(JSON.stringify(plan)));
   store.set(inputs[0]!.key, readFileSync(which.a));
   store.set(inputs[1]!.key, readFileSync(which.b));
+  for (const e of extra) store.set(e.key, readFileSync(e.path));
   const fetchImpl: typeof fetch = async (input, init) => handleExportGate(new Request(input as string, init as RequestInit), bucket, prefix, planKey, inputs.map((i) => i.key));
   const req: ExportRequest = { exportId: E, prefix, planKey, inputs };
   const t0 = Date.now();
@@ -436,5 +438,124 @@ describe.skipIf(!hasFfmpeg)("export, golden frames (real FFmpeg, real fonts, rea
     const bStart = sched.segmentFirstFrame[2]! / 30;
     expect(rms(0.2, bStart - 0.2)).toBeGreaterThan(1000); // the sine from clip A
     expect(rms(bStart + 0.1, sched.frames / 30 - 0.1)).toBeLessThan(5); // clip B has no sound
+  }, 240_000);
+});
+
+// Session 21: B-roll in the finished file. The reference is the B-roll video's own frame, scaled the way the preview
+// shows it (cover or contain), with the shared renderer's captions on top. Invented pictures and sound only.
+describe.skipIf(!hasFfmpeg)("export with B-roll (real FFmpeg)", () => {
+  const C = "77777777-7777-4777-8777-777777777777"; // square, 30 fps, 3 s, a loud tone that must never be heard
+  const S = "88888888-8888-4888-8888-888888888888"; // 0.5 s: shorter than the words it is put on
+  beforeAll(() => {
+    const ff = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
+    ff(["-f", "lavfi", "-i", "testsrc2=size=960x960:rate=30:duration=3,negate", "-f", "lavfi", "-i", "sine=frequency=1500:duration=3", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", fileOf("c.mp4")]);
+    ff(["-f", "lavfi", "-i", "testsrc2=size=960x960:rate=30:duration=0.5,negate", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", fileOf("s.mp4")]);
+  });
+  const sources = () => ({ a: fileOf("a.mp4"), b: fileOf("b.mp4") });
+  const extra = () => [{ assetId: C, path: fileOf("c.mp4") }, { assetId: S, path: fileOf("s.mp4") }];
+  const run = (plan: ExportPlan) => exportPlan(plan, sources(), extra());
+
+  /** Frame `i` of a video, scaled into 1080x1920 as object-fit cover / contain would. */
+  const shaped = (video: string, i: number, fit: boolean): Uint8Array => {
+    const vf = `select=eq(n\\,${i}),` + (fit ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black` : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H}`);
+    const r = spawnSync("ffmpeg", ["-v", "error", "-i", video, "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { maxBuffer: 1 << 28 });
+    if (r.status !== 0 || r.stdout.length !== W * H * 4) throw new Error(`no reference frame ${i}: ${r.stderr.toString()}`);
+    return new Uint8Array(r.stdout);
+  };
+  const under = (plan: ExportPlan, tMs: number, base: Uint8Array) => {
+    const layer = drawFrame(plan.captions, plan.captionStyle, tMs);
+    return composite(base, new Uint8Array(layer.rgba.buffer, layer.rgba.byteOffset, layer.rgba.byteLength));
+  };
+  const pcm = (video: string) => spawnSync("ffmpeg", ["-v", "error", "-i", video, "-map", "0:a:0", "-f", "s16le", "pipe:1"], { maxBuffer: 1 << 28 }).stdout;
+
+  /** The plan with B-roll on the given timeline stretches. */
+  const withBroll = (broll: NonNullable<ExportPlan["broll"]>): { plain: ExportPlan; plan: ExportPlan } => {
+    const plain = planFor({ templateId: "subtitle" });
+    return { plain, plan: { ...plain, broll } };
+  };
+
+  for (const fit of [false, true]) {
+    it(`${fit ? "whole picture" : "fill"}: exactly the frames of the span show the right B-roll frame, the rest and the sound are unchanged`, async () => {
+      // across the cut inside the first clip, starting on neither a whole second nor the start of a piece
+      const { plain, plan } = withBroll([{ assetId: C, start: 600, end: 2600, srcStart: 500, ...(fit ? { fit: true as const } : {}) }]);
+      const sched = frameSchedule(plan);
+      const got = await run(plan);
+      const bare = await run(plain);
+      const inside = Array.from({ length: sched.frames }, (_, k) => k).filter((k) => sched.planTimeMs(k) >= 600 && sched.planTimeMs(k) < 2600);
+      const first = inside[0]!;
+      const last = inside[inside.length - 1]!;
+      expect(plan.segments.length).toBeGreaterThan(2);
+      const ks = [0, first - 1, first, first + 1, Math.round((first + last) / 2), last - 1, last, last + 1, sched.frames - 1];
+      const a = frames(got.video, ks);
+      const b = frames(bare.video, ks);
+      for (const k of ks) {
+        const t = sched.planTimeMs(k);
+        if (!inside.includes(k)) {
+          expect(psnr(a.get(k)!, b.get(k)!, null), `frame ${k}: the voice's own picture`).toBeGreaterThan(38);
+          continue;
+        }
+        const want = Math.floor(((500 + t - 600) * 30) / 1000 + 1e-6);
+        const scores = [-1, 0, 1].map((d) => psnr(a.get(k)!, under(plan, t, shaped(fileOf("c.mp4"), want + d, fit)), null));
+        expect(Math.max(...scores), `frame ${k}: a frame of the B-roll (${scores.map((x) => x.toFixed(1))})`).toBeGreaterThan(30);
+        expect(psnr(a.get(k)!, b.get(k)!, null), `frame ${k}: not the voice's picture`).toBeLessThan(20);
+      }
+      const x = pcm(got.video);
+      expect(x.length).toBeGreaterThan(100_000);
+      expect(x.equals(pcm(bare.video))).toBe(true);
+    }, 240_000);
+  }
+
+  it("B-roll that runs out gives the voice's picture back; a start past its end shows nothing", async () => {
+    const { plain, plan } = withBroll([{ assetId: S, start: 500, end: 2000, srcStart: 0 }, { assetId: S, start: 2500, end: 3000, srcStart: 900 }]);
+    const sched = frameSchedule(plan);
+    const got = await run(plan);
+    const bare = await run(plain);
+    const at = (ms: number) => Array.from({ length: sched.frames }, (_, k) => k).find((k) => sched.planTimeMs(k) >= ms)!;
+    const ks = [at(700), at(1300), at(1900), at(2700)];
+    const a = frames(got.video, ks);
+    const b = frames(bare.video, ks);
+    const same = ks.map((k) => psnr(a.get(k)!, b.get(k)!, null));
+    expect(same[0]).toBeLessThan(20);
+    for (const v of same.slice(1)) expect(v).toBeGreaterThan(38);
+    expect(Number(probe(got.video).streams.find((s) => s.codec_type === "video")!.nb_frames)).toBe(sched.frames);
+  }, 240_000);
+
+  it("effects act on the B-roll, and captions stay on top and unmoved", async () => {
+    const { plan } = withBroll([{ assetId: C, start: 0, end: 2000, srcStart: 0 }]);
+    const fx = { ...plan, fx: [{ start: 0, end: plan.durationMs, punch: true as const }] };
+    const sched = frameSchedule(fx);
+    const got = await run(fx);
+    const k = 30;
+    const t = sched.planTimeMs(k);
+    const frame = frames(got.video, [k]).get(k)!;
+    const straight = shaped(fileOf("c.mp4"), 30, false);
+    // zoomed 115 % about the centre
+    const zoomed = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const sx = Math.round(W / 2 + (x - W / 2) / 1.15);
+      const sy = Math.round(H / 2 + (y - H / 2) / 1.15);
+      zoomed.set(straight.subarray((sy * W + sx) * 4, (sy * W + sx) * 4 + 4), (y * W + x) * 4);
+    }
+    const hit = psnr(frame, under(fx, t, zoomed), null);
+    expect(hit).toBeGreaterThan(24);
+    expect(hit).toBeGreaterThan(psnr(frame, under(fx, t, straight), null) + 6);
+  }, 240_000);
+
+  it("more B-roll than one FFmpeg run holds is rendered in batches, every frame in place", async () => {
+    const spans = Array.from({ length: 45 }, (_, i) => ({ assetId: C, start: 60 * i, end: 60 * i + 40, srcStart: 40 * i }));
+    const { plain, plan } = withBroll(spans);
+    const sched = frameSchedule(plan);
+    const got = await run(plan);
+    const bare = await run(plain);
+    expect(Number(probe(got.video).streams.find((s) => s.codec_type === "video")!.nb_frames)).toBe(sched.frames);
+    const all = Array.from({ length: 90 }, (_, k) => k);
+    const a = frames(got.video, all);
+    const b = frames(bare.video, all);
+    for (const k of all) {
+      const covered = brollAt(spans, sched.planTimeMs(k)) !== null;
+      const same = psnr(a.get(k)!, b.get(k)!, null);
+      if (covered) expect(same, `frame ${k} shows B-roll`).toBeLessThan(22);
+      else expect(same, `frame ${k} shows the voice's picture`).toBeGreaterThan(36);
+    }
   }, 240_000);
 });

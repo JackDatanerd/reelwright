@@ -2,10 +2,10 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXPORT_LIMITS, MUSIC_CURVE_HZ, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, sampleMusicGain } from "@reelwright/core";
+import { EXPORT_LIMITS, MUSIC_CURVE_HZ, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, sampleMusicGain } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  EXPORT_BATCH_SEGMENTS, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, plainKey,
+  LIMITS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, plainKey,
   type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput, type SegmentFx,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, registerFonts } from "@reelwright/renderer/node";
@@ -83,11 +83,11 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean }>();
+    const local = new Map<string, { path: string; hasAudio: boolean; durationMs: number }>();
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
-    if (musicId !== null && plan.segments.some((s) => s.assetId === musicId)) return fail("plan_invalid");
+    if (musicId !== null && [...plan.segments, ...(plan.broll ?? [])].some((s) => s.assetId === musicId)) return fail("plan_invalid");
     let musicPath: string | null = null;
     for (const id of planAssetIds(plan)) {
       const path = join(dir, `in-${n++}`);
@@ -103,7 +103,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       }
       const info = parseProbe(json);
       if (!info.ok) return fail("input_failed");
-      local.set(id, { path, hasAudio: info.info.hasAudio });
+      local.set(id, { path, hasAudio: info.info.hasAudio, durationMs: info.info.durationMs });
     }
 
     // 3) Fonts, then the graph.
@@ -120,7 +120,11 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
           if (!isStill(now)) fx.push({ frame: k, ...now });
         }
       }
-      return { path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}) };
+      // Session 21: B-roll on this segment's frames. Past the end of its video there is nothing to lay over.
+      const broll = brollRuns(plan.broll ?? [], frames, (k) => schedule.planTimeMs(schedule.segmentFirstFrame[i]! + k))
+        .filter((r) => r.srcStart < local.get(r.assetId)!.durationMs)
+        .map((r) => ({ path: local.get(r.assetId)!.path, from: r.from, to: r.to, srcStartMs: r.srcStart, ...(r.fit ? { fit: true } : {}) }));
+      return { path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -130,8 +134,10 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     // 4) Render in batches; each gets its caption frames on stdin.
     const videos: string[] = [];
     const sounds: MixInput[] = [];
-    for (let at = 0; at < segs.length; at += EXPORT_BATCH_SEGMENTS) {
-      const batch = segs.slice(at, at + EXPORT_BATCH_SEGMENTS);
+    const starts = batchStarts(segs);
+    for (let n = 0; n < starts.length; n++) {
+      const at = starts[n]!;
+      const batch = segs.slice(at, starts[n + 1] ?? segs.length);
       const first = schedule.segmentFirstFrame[at]!;
       const count = batch.reduce((sum, s) => sum + s.frames, 0);
       const name = `chunk-${videos.length}`;

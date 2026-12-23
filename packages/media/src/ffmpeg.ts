@@ -113,6 +113,19 @@ export interface ExportSegmentInput {
   crop?: ReadonlyArray<{ t: number; x: number; y?: number }>;
   /** Session 20. Frames of this segment on which an effect changes the picture. */
   fx?: readonly SegmentFx[];
+  /** Session 21. B-roll laid over this segment's picture (never its sound). Each is one more input. */
+  broll?: readonly SegmentBroll[];
+}
+export interface SegmentBroll {
+  /** Local file of the B-roll video. */
+  path: string;
+  /** Frames [from, to) of the segment that show it. */
+  from: number;
+  to: number;
+  /** Where in the B-roll video frame `from` is (ms). */
+  srcStartMs: number;
+  /** The whole picture with black bars; absent = fill the frame (centre crop). */
+  fit?: boolean;
 }
 
 const num = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""));
@@ -216,6 +229,21 @@ export function fxFilters(fx: readonly SegmentFx[], W: number): string {
   return out.join(",");
 }
 
+/**
+ * Where each batch starts: up to EXPORT_BATCH_SEGMENTS inputs a run, counting B-roll (each is one more open video).
+ * A segment with more B-roll than that on its own is a batch of one.
+ */
+export function batchStarts(segs: ReadonlyArray<Pick<ExportSegmentInput, "broll">>): number[] {
+  const starts: number[] = [];
+  let inputs = Infinity;
+  segs.forEach((s, i) => {
+    const own = 1 + (s.broll?.length ?? 0);
+    if (inputs + own > EXPORT_BATCH_SEGMENTS) { starts.push(i); inputs = own; }
+    else inputs += own;
+  });
+  return starts;
+}
+
 export interface ExportShape { width: number; height: number; fps: number }
 
 const sec = (ms: number): string => (ms / 1000).toFixed(3);
@@ -246,6 +274,8 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
   const { width: W, height: H, fps } = o;
   const parts: string[] = [];
   const videoIn: string[] = [];
+  // B-roll inputs come after the segments', in the same order chunkArgs lists them.
+  let brollInput = segs.length;
   segs.forEach((s, i) => {
     // The input is opened `leadMs` early so the crossfade has sound to blend; the picture starts at the real span.
     // Fit (no crop path): scale to fit with black bars, then constant fps. Fill: constant fps FIRST (so the crop is worked out for
@@ -253,10 +283,28 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const picture = s.crop
       ? `fps=${fps},${coverCropFilter(s, W, H)},setsar=1,`
       : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},`;
-    parts.push(
+    const voice =
       `[${i}:v:0]trim=start=${sec(s.leadMs)},setpts=PTS-STARTPTS,` + picture +
-      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p${s.fx?.length ? `,${fxFilters(s.fx, W)}` : ""}[v${i}]`,
-    );
+      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p`;
+    const effects = s.fx?.length ? fxFilters(s.fx, W) : "";
+    if (!s.broll?.length) parts.push(`${voice}${effects ? `,${effects}` : ""}[v${i}]`);
+    else {
+      // Session 21: B-roll goes over the voice's picture BEFORE the effects, which act on whatever picture shows. Both
+      // sides are put on whole-frame timestamps; before its first and after its last frame the voice's picture passes
+      // (so a B-roll video that runs out gives the picture back).
+      parts.push(`${voice},settb=1/${fps},setpts=N[p${i}]`);
+      let under = `p${i}`;
+      s.broll.forEach((b, k) => {
+        const shape = b.fit
+          ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
+          : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H}`;
+        parts.push(`[${brollInput++}:v:0]setpts=PTS-STARTPTS,fps=${fps},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p,settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
+        const out = `u${i}_${k}`;
+        parts.push(`[${under}][b${i}_${k}]overlay=0:0:eof_action=pass:format=yuv420[${out}]`);
+        under = out;
+      });
+      parts.push(`[${under}]format=yuv420p${effects ? `,${effects}` : ""}[v${i}]`);
+    }
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
     const source = s.hasAudio ? `[${i}:a:0]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
     parts.push(`${source}atrim=end_sample=${len},asetpts=PTS-STARTPTS[a${i}]`);
@@ -271,7 +319,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     acc = `x${i}`;
   }
   parts.push(`[${acc}]anull[a]`);
-  parts.push(`[vc][${segs.length}:v]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]`);
+  parts.push(`[vc][${brollInput}:v]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]`);
   return parts.join(";\n");
 }
 
@@ -284,6 +332,9 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
   for (const s of segs) {
     // A little extra so the cut to whole frames is made by the graph, not by running out of input.
     inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...INPUT(s.path));
+  }
+  for (const s of segs) {
+    for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs), "-t", sec(((b.to - b.from) * 1000) / o.fps + 500), ...INPUT(b.path));
   }
   inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");
   return [

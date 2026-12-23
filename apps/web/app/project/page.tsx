@@ -115,6 +115,7 @@ function Inner() {
 
   // Rows from before the migration have no kind: they are clips.
   const clips = assets.filter((a) => a.kind !== "audio");
+  const videos = clips.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms }));
   const musicAssets = assets.filter((a) => a.kind === "audio");
   const musicFiles: MusicFile[] = musicAssets.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms }));
   const durations = Object.fromEntries(clips.map((a) => [a.id, a.duration_ms]));
@@ -174,7 +175,7 @@ function Inner() {
     </>
   );
   if (!name) return <main className="page"><p><a href="/">← Projects</a></p><h1>Project</h1>{msg && <p className="error" role="alert">{msg}</p>}</main>;
-  return <Editor key={id} projectId={id} name={name} media={media} transcribed={transcribed} durations={durations} request={request} music={musicFiles} draft={draftReq} pasteTargets={pasteTargets} onScript={setInScript} />;
+  return <Editor key={id} projectId={id} name={name} media={media} transcribed={transcribed} durations={durations} request={request} music={musicFiles} videos={videos} draft={draftReq} pasteTargets={pasteTargets} onScript={setInScript} />;
 }
 
 function Language({ value, onChange }: { value: string; onChange: (v: string) => void }) {

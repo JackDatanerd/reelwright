@@ -48,6 +48,7 @@ button.gap.held { border: 1px solid var(--line); border-radius: var(--radius-s);
 .stage { --ar: 0.5625; position: relative; aspect-ratio: var(--ar); width: min(100%, calc(min(62vh, 560px) * var(--ar))); margin: 0 auto var(--space-2); background: #000; border-radius: var(--radius-m); overflow: hidden; }
 .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; border-radius: 0; }
 .stage video { object-fit: contain; }
+.stage video.broll { visibility: hidden; background: #000; object-fit: cover; }
 /* Session 20: the moving picture (both videos and the flash sheet) is clipped on its own, under the captions. */
 .stage-picture { position: absolute; inset: 0; overflow: hidden; }
 .stage-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
@@ -73,6 +74,11 @@ button.word.emph { font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent-tex
 .tl-head { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--playhead); }
 .tl-note { position: absolute; top: 1px; right: 14px; font-size: .65rem; color: var(--accent-text); }
 .tl-help { font-size: .8rem; }
+.tl-broll { position: relative; min-width: 100%; height: 22px; margin-bottom: 3px; }
+.tl-broll-bar { position: absolute; top: 0; bottom: 0; padding: 0 6px; border: 1px solid var(--accent-text); border-radius: 4px; background: var(--surface-2); color: var(--fg); font-size: .7rem; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+ul.list.broll-list li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.broll-list input[type=number] { width: 6em; }
+.word.brolled { text-decoration: underline overline; text-decoration-color: var(--accent-text); text-decoration-thickness: 2px; }
 
 /* The editor shell (Session 12b): top bar, three columns, timeline below. */
 .shell { display: flex; flex-direction: column; min-height: 100dvh; background: var(--bg); }

@@ -28,6 +28,8 @@ export interface TimelineProps {
   ratio?: Ratio;
   /** Session 13: the music lane under the clips. null = no music. */
   music?: { name: string; durationMs: number | null; blocks: readonly Span[]; duckOn: boolean; gainDb: number } | null;
+  /** Session 21: the B-roll lane above the clips. */
+  broll?: ReadonlyArray<{ id: string; start: number; end: number; name: string }>;
   /** Session 19: beat times of the music track, drawn as marks on the clips. */
   beats?: readonly number[];
   /** Session 19: a click on the timeline also snaps to beats. */
@@ -36,7 +38,7 @@ export interface TimelineProps {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, beats = [], snapBeats = false, ratio = "9:16" }: TimelineProps) {
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], beats = [], snapBeats = false, ratio = "9:16" }: TimelineProps) {
   const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
   const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
   const widths = useRef(new Map<string, number>());
@@ -78,6 +80,14 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
   return (
     <div className="timeline" role="group" aria-label="Timeline" data-testid="timeline">
       <div className="tl-scroll" ref={scroller} data-testid="timeline-scroll">
+      {broll.length > 0 && (
+        <div className="tl-broll" style={{ width: `${Math.max(1, zoom) * 100}%` }} data-testid="broll-lane" role="group" aria-label="B-roll lane">
+          {broll.map((b) => (
+            <button key={b.id} className="tl-broll-bar" style={{ left: `${(b.start / total) * 100}%`, width: `${((b.end - b.start) / total) * 100}%` }}
+              title={`${b.name}: ${seconds(b.start)} to ${seconds(b.end)}`} aria-label={`B-roll ${b.name}, ${seconds(b.start)} to ${seconds(b.end)}`} onClick={() => seek(b.start)}>{b.name}</button>
+          ))}
+        </div>
+      )}
       <div className="tl-strip" style={{ width: `${Math.max(1, zoom) * 100}%` }}>
         {project.sequence.map((c, i) => {
           const start = timeMap.clipStart(c.id);

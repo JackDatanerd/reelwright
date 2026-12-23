@@ -2,9 +2,10 @@
 // Session 6: React wrapper around PlayerController. One <video> (its audio is the clock) with a canvas
 // laid over it; captions are drawn on the canvas by @reelwright/renderer.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { captionAt, fxAt, RATIO_SIZE, type Caption, type FxSpan, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
+import { captionAt, fxAt, RATIO_SIZE, type BrollSpan, type Caption, type FxSpan, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
 import { drawCaption, paintKey, type Ctx2D } from "@reelwright/renderer";
 import type { Template } from "@reelwright/templates";
+import { BrollPreview } from "./broll";
 import { PlayerController, type Frame } from "./player";
 import { stageFraming } from "./reframe";
 
@@ -27,23 +28,29 @@ interface Options {
   ratio?: Ratio;
   /** Session 20: the effects, exactly as the export plan will carry them. */
   fx?: readonly FxSpan[];
+  /** Session 21: B-roll on the timeline. */
+  broll?: readonly BrollSpan[];
 }
 
 const URL_MAX_AGE_MS = 45 * 60 * 1000; // links last 1 hour
 const LOAD_TIMEOUT_MS = 30_000;
 const NO_SPANS: readonly FxSpan[] = [];
+const NO_BROLL: readonly BrollSpan[] = [];
 
-export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16", fx = NO_SPANS }: Options) {
+export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16", fx = NO_SPANS, broll = NO_BROLL }: Options) {
   const size = RATIO_SIZE[ratio];
   const video = useRef<HTMLVideoElement>(null);
   const video2 = useRef<HTMLVideoElement>(null);
+  /** Session 21: the two B-roll elements; on the page only while the project has B-roll. */
+  const broll1 = useRef<HTMLVideoElement>(null);
+  const broll2 = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const ctl = useRef<PlayerController | null>(null);
   /** Session 20: the white sheet of a flash, and the blur of a whip-pan. */
   const flash = useRef<HTMLDivElement>(null);
   const blur = useRef<SVGFEGaussianBlurElement>(null);
-  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx });
-  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx };
+  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll });
+  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll };
   const [source, setSource] = useState<{ w: number; h: number } | null>(null);
   /** The last caption block drawn (frame pixels). Kept while no caption is on screen, so the caption box can still be shown. */
   const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
@@ -170,6 +177,9 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
     both.forEach((e) => e.addEventListener("error", onMediaError));
     if (second) second.style.visibility = "hidden";
 
+    const brollPreview = new BrollPreview(urlOf, () => setProblem("load_failed"));
+    const brollEls = (): HTMLVideoElement[] => [broll1.current, broll2.current].filter((e): e is HTMLVideoElement => e !== null);
+
     let raf = 0;
     let lastBucket = -1;
     let lastPlaying = false;
@@ -190,7 +200,10 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         const now = fxAt(live.current.fx, f.timelineMs);
         const transform = now.zoom === 1 && now.dx === 0 && now.dy === 0 ? "" : `translate(${now.dx * 100}%, ${now.dy * 100}%) scale(${now.zoom})`;
         const filter = now.blur > 0 ? "url(#rw-whip)" : "";
-        for (const el of both) {
+        // B-roll (Session 21) lies over the voice's picture, and the effects act on it too.
+        const over = brollEls();
+        if (over.length) brollPreview.update(over, live.current.broll, f.timelineMs, f.playing, current.playbackRate);
+        for (const el of [...both, ...over]) {
           if (el.style.transform !== transform) el.style.transform = transform;
           if (el.style.filter !== filter) el.style.filter = filter;
         }
@@ -222,7 +235,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-    return () => { cancelAnimationFrame(raf); both.forEach((e) => e.removeEventListener("error", onMediaError)); c.pause(); ctl.current = null; };
+    return () => { cancelAnimationFrame(raf); brollEls().forEach((e) => e.pause()); both.forEach((e) => e.removeEventListener("error", onMediaError)); c.pause(); ctl.current = null; };
   }, []);
 
   const seek = useCallback(async (ms: number) => { setProblem(null); const f = await ctl.current?.seek(ms); if (f) setTimelineMs(f.timelineMs); return f ?? null; }, []);
@@ -235,5 +248,5 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   /** The controller's own answer, for key handling: the `playing` state above lags by a frame. */
   const isPlaying = useCallback(() => ctl.current?.playing ?? false, []);
 
-  return { video, video2, canvas, flash, blur, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, source, block, size };
+  return { video, video2, broll1, broll2, canvas, flash, blur, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, source, block, size };
 }

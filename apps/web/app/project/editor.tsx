@@ -4,9 +4,10 @@ import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, setClipFx, setEmphasis, setMusicTriggers,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit,
-  hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput,
+  HOOK_CHECK_LIMITS, hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput,
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -44,6 +45,8 @@ import { useTemplateFont } from "../../lib/use-template-font";
 import { BOX_TEXT, fixForZone, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
 import { BeatPanel } from "./beat-panel";
+import { BrollPanel } from "./broll-panel";
+import type { BrollFile } from "../../lib/broll";
 import { useBeats } from "../../lib/use-beats";
 
 const SAVE_TEXT: Record<SaveState, string> = {
@@ -58,6 +61,7 @@ const PLAYER_TEXT = { load_failed: "The video could not be loaded. Click a word 
 const CASE_LABEL: Record<CaseMode, string> = { as_typed: "As typed", upper: "UPPER CASE", lower: "lower case", title: "Capitalised" };
 const PUNCT_LABEL: Record<PunctuationMode, string> = { keep: "Keep", strip: "Remove all", trim_end: "Remove at the end" };
 const FONT_TEXT = "The caption font could not be loaded, so captions use a standard font for now. Choose the template again to retry.";
+const BROLL_HIDES = "B-roll covers this part of the video, so the picture of the clip underneath was not measured.";
 const code = (e: unknown) => explain(e instanceof ApiError ? e.code : "network");
 
 export interface PlayRequest { assetId: string; n: number }
@@ -76,6 +80,8 @@ export interface EditorProps {
   media?: React.ReactNode;
   /** Music files uploaded to this project (Session 13). */
   music?: readonly MusicFile[];
+  /** Videos uploaded to this project, which can be B-roll (Session 21). */
+  videos?: readonly BrollFile[];
   /** Build a draft from this video (Session 15). */
   draft?: DraftRequest | null;
   /** Clips that can take a pasted SRT as their script (Session 18b). */
@@ -89,6 +95,7 @@ const NO_SEGMENTS: readonly Segment[] = [];
 const NO_CAPTIONS: readonly Caption[] = [];
 const NO_MUSIC: readonly MusicFile[] = [];
 const NO_TARGETS: readonly PasteTarget[] = [];
+const NO_VIDEOS: readonly BrollFile[] = [];
 
 function fmt(ms: number): string {
   const s = Math.max(0, Math.round(ms / 100) / 10);
@@ -106,7 +113,7 @@ function derive(project: Project | undefined, options: ReturnType<typeof caption
   }
 }
 
-export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
+export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, videos = NO_VIDEOS, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   const [leftTab, setLeftTab] = useState<"script" | "media">("script");
   const [zoom, setZoom] = useState(ZOOM_MIN);
@@ -187,7 +194,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const reframeOf = useCallback((clipId: string) => reframeMap.get(clipId) ?? null, [reframeMap]);
   // Effects (Session 20): the same spans the export plan carries. A raw clip preview has none.
   const spans = useMemo(() => (shownProject && !raw && derived.timeMap ? fxSpans(shownProject, derived.timeMap) : []), [shownProject, raw, derived.timeMap]);
+  // B-roll (Session 21): where each piece shows, and the same joined up as the export plan carries it.
+  const overlayList = useMemo(() => (shownProject && !raw && derived.timeMap ? overlaySpans(shownProject, derived.timeMap) : []), [shownProject, raw, derived.timeMap]);
+  const broll = useMemo(() => (shownProject && !raw && derived.timeMap ? brollSpans(shownProject, derived.timeMap) : []), [shownProject, raw, derived.timeMap]);
   const player = usePlayer({
+    broll,
     fx: spans,
     reframeOf,
     ratio,
@@ -356,8 +367,21 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const last = cutsOf(derived.timeMap, shownProject ?? project).at(-1);
     return last ? Math.abs(nearestBeat(beats, last.at)! - last.at) : null;
   }, [beats, project, shownProject, raw, derived.timeMap]);
-  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...measured, ...(lastCutOffMs === undefined ? {} : { lastCutOffMs }) }), [captions, measured, lastCutOffMs]);
-  const pacing = useMemo(() => pacingReport(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; })), [segments, reframeOf]);
+  // The picture checks read the clips' own video. Where B-roll covers that stretch, their answer would be about a
+  // picture nobody sees, so they say "not measured" instead.
+  const shownMeasured = useMemo((): Measured => {
+    if (!broll.length) return measured;
+    const total = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
+    const over = (from: number, to: number) => broll.some((s) => s.start < to && s.end > from);
+    const out: Measured = { ...measured, why: { ...measured.why } };
+    const opening = over(0, HOOK_CHECK_LIMITS.motionGapMs + 1);
+    if (over(0, HOOK_CHECK_LIMITS.faceByMs)) { delete out.faceFirstMs; out.why!.face = BROLL_HIDES; }
+    if (opening) { delete out.motion; out.why!.motion = BROLL_HIDES; }
+    if (opening || over(total - 80, total)) { delete out.loop; out.why!.loop = BROLL_HIDES; }
+    return out;
+  }, [measured, broll, segments]);
+  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...shownMeasured, ...(lastCutOffMs === undefined ? {} : { lastCutOffMs }) }), [captions, shownMeasured, lastCutOffMs]);
+  const pacing = useMemo(() => pacingReport(pacingPieces(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; }), broll)), [segments, reframeOf, broll]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
     fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
@@ -368,9 +392,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
   const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
   const headSource = useMemo(() => {
+    const over = brollAt(broll, player.timelineMs);
+    if (over) return { assetId: over.assetId, srcMs: Math.round(over.srcStart + player.timelineMs - over.start) };
     const s = segments.find((x) => player.timelineMs >= x.tlStart && player.timelineMs < x.tlEnd) ?? segments[segments.length - 1];
     return s && !raw ? { assetId: s.assetId, srcMs: Math.round(s.srcStart + Math.min(player.timelineMs, s.tlEnd) - s.tlStart) } : null;
-  }, [segments, player.timelineMs, raw]);
+  }, [segments, player.timelineMs, raw, broll]);
   const readScopes = useCallback(async () => {
     if (!headSource) return;
     setScopes((o) => ({ ...o, state: "reading" }));
@@ -470,6 +496,42 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // The words the "Mark as keyword" button acts on: the picked ones, else the one being spoken.
   const markTargets = (pick ? rangeOf(items, pick.anchor, pick.to) ?? [] : chosen ? [chosen] : []).filter((x) => x.kind === "word" && !x.removed).map((x) => (x.kind === "word" ? x.tokenId : ""));
   const allMarked = markTargets.length > 0 && markTargets.every((id) => emphasised.has(id));
+
+  // B-roll (Session 21): each change is one undo step.
+  const wordItems = (pick ? rangeOf(items, pick.anchor, pick.to) ?? [] : chosen ? [chosen] : []).flatMap((x) => (x.kind === "word" && !x.removed ? [x] : []));
+  const brollWords = wordItems.length && wordItems.every((x) => x.clipId === wordItems[0]!.clipId) ? wordItems : null;
+  const brollDone = (r: BrollResult, done: string) => {
+    if (!history) return;
+    setMsg("");
+    if (!r.changed) { setNote(r.note && r.note !== "no_change" ? BROLL_MESSAGE[r.note] : ""); return; }
+    setNote(done);
+    setHistory(commit(history, r.project));
+  };
+  const freeBrollId = () => {
+    const used = new Set((history?.present.overlays ?? []).map((o) => o.id));
+    let n = 1;
+    while (used.has(`br-${n}`)) n++;
+    return `br-${n}`;
+  };
+  const addBroll = (assetId: string) => {
+    if (!history || raw || previewing || !brollWords) return;
+    brollDone(addOverlay(history.present, { id: freeBrollId(), clipId: brollWords[0]!.clipId, firstTokenId: brollWords[0]!.tokenId, lastTokenId: brollWords[brollWords.length - 1]!.tokenId, assetId }),
+      "Added B-roll. Your voice and captions are unchanged. Undo removes it.");
+  };
+  const swapBroll = (assetId: string) => {
+    if (!history || raw || previewing || !targetClip) return;
+    brollDone(swapClip(history.present, targetClip.id, assetId, freeBrollId()), "Swapped the picture of the line. Its voice stays. Undo brings the picture back.");
+  };
+  // The words that have B-roll, marked in the script.
+  const brolled = useMemo(() => {
+    const out = new Set<string>();
+    if (!project?.overlays) return out;
+    const index = new Map(project.tokens.map((t, i) => [t.id, i]));
+    for (const o of project.overlays) {
+      for (let i = index.get(o.firstTokenId) ?? 0; i <= (index.get(o.lastTokenId) ?? -1); i++) out.add(`${o.clipId}:${project.tokens[i]!.id}`);
+    }
+    return out;
+  }, [project]);
 
   // How long each shortened pause now plays, for the script.
   const shortened = useMemo(() => {
@@ -721,7 +783,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip}
-                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
+                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} covered={it.kind === "word" && brolled.has(`${it.clipId}:${it.tokenId}`)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
                 <details className="help">
                   <summary>Keys and tips</summary>
                   <p className="muted">
@@ -747,6 +809,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <div className="stage-picture">
                 <video ref={player.video} playsInline preload="metadata" aria-label="Video preview" />
                 <video ref={player.video2} playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="standby-video" />
+                {broll.length > 0 && [player.broll1, player.broll2].map((r, i) => <video key={i} ref={r} className="broll" muted playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="broll-video" />)}
                 <div ref={player.flash} className="stage-flash" aria-hidden="true" data-testid="stage-flash" />
               </div>
               {/* Whip-pan blur, sideways only. */}
@@ -830,6 +893,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <ReframePanel clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
                   onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
               </section>
+              <section aria-label="B-roll">
+                <h2>B-roll</h2>
+                <BrollPanel project={history.present} videos={videos} spans={overlayList} disabled={!!raw || !!previewing}
+                  words={brollWords ? { text: brollWords.map((x) => x.text).join(" "), count: brollWords.length } : null}
+                  line={targetClip ? clipLabel(history.present, targetClip.id) : ""} add={addBroll} swap={swapBroll}
+                  change={(id, c) => brollDone(updateOverlay(history.present, id, c), "")} remove={(id) => brollDone(removeOverlay(history.present, id), "Removed the B-roll. Undo brings it back.")}
+                  goTo={(ms) => void player.seek(ms)} />
+              </section>
               <section aria-label="Effects">
                 <h2>Effects</h2>
                 <EffectsPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} span={spans[history.present.sequence.findIndex((c) => c.id === targetClip?.id)] ?? null}
@@ -867,7 +938,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           </span>
         </div>
         {history && !raw && derived.timeMap && shownProject && (
-          <Timeline beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
+          <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
             music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
             select={setClipPick} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} />
         )}
@@ -876,9 +947,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   );
 }
 
-interface WordProps { it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; emph: boolean; selected: boolean; editing: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null) => void }
+interface WordProps { covered: boolean; it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; emph: boolean; selected: boolean; editing: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null) => void }
 
-const Word = memo(function Word({ it, shortMs, startReason, active, emph, selected, editing, click, edit, finish }: WordProps) {
+const Word = memo(function Word({ covered, it, shortMs, startReason, active, emph, selected, editing, click, edit, finish }: WordProps) {
   const cancelled = useRef(false);
   if (it.kind === "gap") {
     const len = `${((it.end - it.start) / 1000).toFixed(1)}s`;
@@ -907,7 +978,7 @@ const Word = memo(function Word({ it, shortMs, startReason, active, emph, select
       </>
     );
   }
-  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}${emph ? " emph" : ""}`;
+  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}${emph ? " emph" : ""}${covered ? " brolled" : ""}`;
   return (
     <>
       {marker}

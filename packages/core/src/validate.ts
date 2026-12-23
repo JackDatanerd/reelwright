@@ -1,3 +1,4 @@
+import { overlayProblems } from "./broll";
 import { CoreError } from "./errors";
 import { OTHER_RATIOS } from "./ratio";
 import { keysProblem } from "./reframe";
@@ -82,6 +83,7 @@ export function validateProject(p: Project): string[] {
       tight.add(id);
     }
   }
+  issues.push(...overlayProblems(p, index));
   return issues;
 }
 

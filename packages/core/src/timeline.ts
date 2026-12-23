@@ -1,3 +1,4 @@
+import { splitOverlays, withOverlays } from "./broll";
 import { deriveCaptions } from "./captions";
 import type { CaptionOptions } from "./chunker";
 import { CoreError } from "./errors";
@@ -21,7 +22,8 @@ export type TimelineNote =
   | "no_change"
   | "between_cuts"
   | "timing_would_change"
-  | "id_in_use";
+  | "id_in_use"
+  | "broll_full";
 
 export interface TimelineResult {
   project: Project;
@@ -39,6 +41,7 @@ export const TIMELINE_MESSAGE: Record<TimelineNote, string> = {
   between_cuts: "This spot is inside a cut. Bring the cut back or pick a spot next to a word that stays.",
   timing_would_change: "Splitting exactly here would change how a cut fades, so it was not done. Pick a spot a word further on.",
   id_in_use: "That clip id is already used.",
+  broll_full: "Splitting here would make more pieces of B-roll than a project can hold. Remove one first.",
 };
 
 const same = (project: Project, note: TimelineNote): TimelineResult => ({ project, changed: false, note });
@@ -134,11 +137,16 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
     if (t2.length) second.tightened = t2;
     const sequence = base.sequence.slice();
     sequence.splice(at, 1, first, second);
-    const candidate = bump(base, sequence);
+    const candidate = bump(withOverlays(base, []), sequence);
     try {
       assertValidProject(candidate);
       const after = mergedSpans(createTimeMap(candidate), [clipId, newClipId]);
-      if (JSON.stringify(after) === JSON.stringify(before)) return { project: candidate, changed: true };
+      if (JSON.stringify(after) !== JSON.stringify(before)) continue;
+      if (!base.overlays) return { project: candidate, changed: true };
+      // Session 21: B-roll across the split becomes two pieces that carry on into each other.
+      const overlays = splitOverlays(base, clip, k, newClipId, createTimeMap(candidate).clipStart(newClipId));
+      if (overlays === null) return same(p, "broll_full");
+      return { project: withOverlays(candidate, overlays), changed: true };
     } catch (e) {
       if (!(e instanceof CoreError)) throw e;
     }
@@ -215,7 +223,7 @@ export function rippleDeleteClip(p: Project, clipId: string): TimelineResult & {
   const removedMs = tm.clipEnd(clipId) - tm.clipStart(clipId);
   const sequence = p.sequence.slice();
   sequence.splice(at, 1);
-  return { project: bump(p, sequence), changed: true, removedMs };
+  return { project: bump(withOverlays(p, (p.overlays ?? []).filter((o) => o.clipId !== clipId)), sequence), changed: true, removedMs };
 }
 
 /** Move a clip to a new place in the order. Same place = no edit. */

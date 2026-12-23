@@ -98,6 +98,24 @@ export interface ClipFx {
   flash?: "beat" | "hit";
 }
 
+/** Session 21: a second picture over the voice, on some words of one clip (see broll.ts). */
+export interface Overlay {
+  id: string;
+  /** The line it sits on: a reused line has its own B-roll. */
+  clipId: string;
+  firstTokenId: string;
+  lastTokenId: string;
+  /** A video of this project. Only its picture is used; its sound is never heard. */
+  assetId: string;
+  /** Where in that video it starts (ms). */
+  srcStartMs: number;
+  /** Reaches back to the line's start / on to its end, not just to the word (while no other word is in the way). */
+  fromStart?: true;
+  toEnd?: true;
+  /** The whole picture with black bars. Absent = fill the frame. */
+  fit?: true;
+}
+
 export interface Project {
   /** Grouped by asset, in source-time order within each asset. */
   tokens: Token[];
@@ -109,6 +127,8 @@ export interface Project {
   version: number;
   /** Absent means DEFAULT_AUDIO_SETTINGS. */
   audio?: AudioSettings;
+  /** Session 21: B-roll. Absent = none. */
+  overlays?: Overlay[];
 }
 
 export function emptyProject(): Project {

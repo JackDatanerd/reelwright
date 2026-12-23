@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildExportPlan,
   buildTokens,
+  addOverlay,
+  brollAt,
+  overlaySpans,
+  swapClip,
   captionSyncProblems,
   createClip,
   createTimeMap,
@@ -53,6 +57,29 @@ const wordTimes = (p: Project) => {
     return p.tokens.slice(a, b + 1).filter((t) => t.kind === "word" && !cut.has(t.id)).map((t) => [t.id, tm.toTimeline(c.id, t.start, "start"), tm.toTimeline(c.id, t.end, "end")]);
   });
 };
+/** Session 21: for every surviving word with B-roll, which video it shows and at what moment of it. */
+const wordBroll = (p: Project) => {
+  const tm = createTimeMap(p);
+  const spans = overlaySpans(p, tm);
+  const out = new Map<string, string>();
+  for (const c of p.sequence) {
+    const a = p.tokens.findIndex((t) => t.id === c.firstTokenId);
+    const b = p.tokens.findIndex((t) => t.id === c.lastTokenId);
+    for (const t of p.tokens.slice(a, b + 1)) {
+      if (t.kind !== "word" || c.removed.includes(t.id)) continue;
+      const tl = tm.toTimeline(c.id, t.start, "start");
+      const s = tl === null ? null : brollAt(spans, tl);
+      if (s) out.set(`${c.id}|${t.id}`, `${s.assetId}@${s.srcStart + (tl! - s.start)}`);
+    }
+  }
+  return out;
+};
+const wordKeys = (p: Project) => p.sequence.flatMap((c) => {
+  const a = p.tokens.findIndex((t) => t.id === c.firstTokenId);
+  const b = p.tokens.findIndex((t) => t.id === c.lastTokenId);
+  return p.tokens.slice(a, b + 1).filter((t) => t.kind === "word" && !c.removed.includes(t.id)).map((t) => `${c.id}|${t.id}`);
+});
+const assetOf = (v: string | undefined) => v?.split("@")[0];
 const capCore = (cs: Caption[]) => cs.map((c) => ({ text: c.text, ids: c.tokenIds, start: c.start, wordEnd: c.wordEnd, end: c.end }));
 const rel = (p: Project, clipId: string) => {
   const tm = createTimeMap(p);
@@ -438,7 +465,8 @@ type Op =
   | { k: "reorder"; clip: number; to: number }
   | { k: "cut"; clip: number; tok: number }
   | { k: "tighten"; clip: number; tok: number }
-  | { k: "label"; clip: number; to: number };
+  | { k: "label"; clip: number; to: number }
+  | { k: "broll"; clip: number; tok: number; to: number; len: number; swap: boolean };
 
 const arbOp: fc.Arbitrary<Op> = fc.oneof(
   { weight: 4, arbitrary: fc.record({ k: fc.constant("split" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
@@ -448,6 +476,7 @@ const arbOp: fc.Arbitrary<Op> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ k: fc.constant("cut" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("tighten" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("label" as const), clip: fc.nat(9), to: fc.nat(9) }) },
+  { weight: 4, arbitrary: fc.record({ k: fc.constant("broll" as const), clip: fc.nat(9), tok: fc.nat(99), to: fc.nat(9), len: fc.nat(6), swap: fc.boolean() }) },
 );
 
 const arbSpeech = fc.record({
@@ -472,7 +501,7 @@ const shares = (p: Project, x: string, y: string): boolean => {
 describe("property: captions stay locked after every operation", () => {
   const SCALE = Number(process.env.FC_SCALE ?? 1);
   it("random split / trim / delete / reorder / cut / shorten sequences", () => {
-    const seen = { split: 0, trim: 0, delete: 0, reorder: 0, refused: 0 };
+    const seen = { split: 0, trim: 0, delete: 0, reorder: 0, refused: 0, broll: 0, splitBroll: 0 };
     fc.assert(
       fc.property(arbSpeech, (s) => {
         let t = 50;
@@ -501,18 +530,37 @@ describe("property: captions stay locked after every operation", () => {
           const wordsBefore = wordTimes(p);
           let r: { project: Project; changed: boolean } = { project: p, changed: false };
           const labelsBefore = new Map(p.sequence.map((c) => [c.id, c.label]));
+          const brollBefore = wordBroll(p);
           switch (op.k) {
+            case "broll": {
+              const last = p.tokens[Math.min(b, p.tokens.indexOf(inClip) + op.len)]!;
+              r = op.swap
+                ? swapClip(p, clip.id, `b${op.to}`, `o${n++}`)
+                : addOverlay(p, { id: `o${n++}`, clipId: clip.id, firstTokenId: inClip.id, lastTokenId: last.id, assetId: `b${op.to}`, srcStartMs: op.to * 700 });
+              if (r.changed) seen.broll++;
+              // B-roll is picture only: words, timing and captions are exactly as they were
+              expect(wordTimes(r.project)).toEqual(wordsBefore);
+              expect(createTimeMap(r.project).duration).toBe(durBefore);
+              for (const c of p.sequence) expect(rel(r.project, c.id)).toEqual(rel(p, c.id));
+              break;
+            }
             case "label": {
               r = setLabels(p, { [clip.id]: ["Hook", "CTA", "", "Mine"][op.to % 4]! });
               for (const c of p.sequence) expect(rel(r.project, c.id)).toEqual(rel(p, c.id));
               break;
             }
             case "split": {
+              const newId = `n${n}`;
               r = splitClip(p, clip.id, inClip.id, `n${n++}`);
               if (!r.changed) { seen.refused++; break; }
               seen.split++;
               expect(createTimeMap(r.project).duration).toBe(durBefore); // nothing moved
               expect(wordTimes(r.project)).toEqual(wordsBefore);
+              // every word keeps its B-roll, at the same moment of the B-roll video (a split changes nothing on screen)
+              const second = r.project.sequence.find((c) => c.id === newId)!;
+              const moved = new Map([...wordBroll(r.project)].map(([key, v]) => [key.startsWith(`${second.id}|`) ? `${clip.id}|${key.slice(second.id.length + 1)}` : key, v]));
+              expect(moved).toEqual(brollBefore);
+              if (brollBefore.size) seen.splitBroll++;
               for (const o of others) if (!shares(p, o.id, clip.id)) expect(rel(r.project, o.id)).toEqual(rel(p, o.id));
               break;
             }
@@ -552,6 +600,17 @@ describe("property: captions stay locked after every operation", () => {
             if (op.k === "label" && c.id === clip.id) continue;
             expect(c.label).toBe(labelsBefore.has(c.id) ? labelsBefore.get(c.id) : labelsBefore.get(clip.id));
           }
+          // Session 21: B-roll stays with its words. A reorder or a delete changes nothing inside another line, and no
+          // edit of the timeline moves a word to other B-roll.
+          if (op.k !== "broll" && op.k !== "split") {
+            const after = wordBroll(p);
+            const alive = new Set(wordKeys(p));
+            for (const [key, v] of brollBefore) {
+              if (!alive.has(key)) continue;
+              if (op.k === "reorder" || op.k === "delete" || op.k === "label") expect(after.get(key)).toBe(v);
+              else expect(assetOf(after.get(key))).toBe(assetOf(v));
+            }
+          }
           // whatever happened: the project is valid and captions are locked to the sound
           expect(validateProject(p)).toEqual([]);
           expect(captionSyncProblems(p)).toEqual([]);
@@ -564,5 +623,7 @@ describe("property: captions stay locked after every operation", () => {
     expect(seen.trim).toBeGreaterThan(20);
     expect(seen.delete).toBeGreaterThan(5);
     expect(seen.reorder).toBeGreaterThan(20);
+    expect(seen.broll).toBeGreaterThan(50);
+    expect(seen.splitBroll).toBeGreaterThan(5);
   });
 });

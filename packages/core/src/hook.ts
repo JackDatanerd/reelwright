@@ -86,6 +86,7 @@ export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
   between_cuts: "This line sits next to a cut, so it cannot be moved cleanly. Bring the cut back first.",
   timing_would_change: "Moving this line would change how a cut fades, so it was not done.",
   id_in_use: "That clip id is already used.",
+  broll_full: "Using this line would make more pieces of B-roll than a project can hold. Remove one first.",
 };
 
 /**

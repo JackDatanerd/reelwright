@@ -37,3 +37,4 @@ export * from "./beats";
 export * from "./beat-cuts";
 export * from "./fx";
 export * from "./emphasis";
+export * from "./broll";

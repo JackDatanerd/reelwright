@@ -1,10 +1,11 @@
+import { MAX_OVERLAYS } from "./broll";
 import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
-import type { Clip, MusicSettings, Project, Token } from "./types";
+import type { Clip, MusicSettings, Project, Token, Overlay } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
 // browser through the API with an optimistic version check, so it must be parsed as UNTRUSTED input:
@@ -132,6 +133,15 @@ function parseClip(raw: unknown, i: number): Clip | string {
   return clip;
 }
 
+function parseOverlay(raw: unknown, i: number): Overlay | string {
+  if (!isRecord(raw)) return `overlays[${i}] is not an object`;
+  const { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, fit, fromStart, toEnd } = raw;
+  if (!isId(id) || !isId(clipId) || !isId(firstTokenId) || !isId(lastTokenId) || !isId(assetId)) return `overlays[${i}] has an invalid id`;
+  const flag = (v: unknown) => v === undefined || typeof v === "boolean";
+  if (!isMs(srcStartMs) || !flag(fit) || !flag(fromStart) || !flag(toEnd)) return `overlays[${i}] is invalid`;
+  return { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}), ...(fit ? { fit: true as const } : {}) };
+}
+
 /** Session 13. Absent or null means no music. */
 export function parseMusic(raw: unknown): MusicSettings | null | string {
   if (raw === null || raw === undefined) return null;
@@ -175,9 +185,19 @@ export function parseDocument(input: unknown): ParseResult {
     if (typeof c === "string") return bad(c);
     sequence.push(c);
   }
+  const overlays: Overlay[] = [];
+  if (p.overlays !== undefined) {
+    if (!Array.isArray(p.overlays) || p.overlays.length > MAX_OVERLAYS) return bad("overlays are invalid or too many");
+    for (let i = 0; i < p.overlays.length; i++) {
+      const o = parseOverlay(p.overlays[i], i);
+      if (typeof o === "string") return bad(o);
+      overlays.push(o);
+    }
+  }
   const music = parseMusic(p.music);
   if (typeof music === "string") return bad(music);
   const project: Project = { tokens, sequence, music, captionStyle: JSON.parse(JSON.stringify(p.captionStyle)) as Record<string, unknown>, version: p.version };
+  if (overlays.length) project.overlays = overlays;
   if (p.audio !== undefined) {
     if (!isRecord(p.audio) || typeof p.audio.loudness !== "boolean" || typeof p.audio.denoise !== "boolean") return bad("audio is invalid");
     project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };
@@ -189,5 +209,5 @@ export function parseDocument(input: unknown): ParseResult {
 
 /** The asset ids a project refers to. The API checks each belongs to the project's owner. */
 export function documentAssetIds(p: Project): string[] {
-  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.music ? [p.music.assetId] : [])])];
+  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : [])])];
 }

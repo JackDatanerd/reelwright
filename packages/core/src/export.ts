@@ -1,3 +1,4 @@
+import { MAX_OVERLAYS, brollSpans, type BrollSpan } from "./broll";
 import { deriveCaptions } from "./captions";
 import { RATIO_SIZE, framingKeys, ratioOfSize, type Ratio } from "./ratio";
 import { REFRAME_LIMITS, copyKey, joinKeys, keysInRange, keysProblem, type ReframeKey } from "./reframe";
@@ -73,6 +74,8 @@ export interface ExportPlan {
   music?: PlanMusic;
   /** Session 20. The effects, one span per clip (see fx.ts). Absent = none. */
   fx?: FxSpan[];
+  /** Session 21. B-roll over the voice's picture, in timeline order, never overlapping (see broll.ts). Absent = none. */
+  broll?: BrollSpan[];
 }
 export interface PlanMusic {
   assetId: string;
@@ -120,6 +123,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
     words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.emphasis ? { emphasis: true as const } : {}) })),
   }));
   const fx = fxSpans(project, tm);
+  const broll = brollSpans(project, tm);
 
   return {
     ok: true,
@@ -134,6 +138,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       captionStyle: JSON.parse(JSON.stringify(project.captionStyle)) as Record<string, unknown>,
       audio: { ...audioSettings(project) },
       ...(fx.length ? { fx } : {}),
+      ...(broll.length ? { broll } : {}),
       ...(project.music
         ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project) } }
         : {}),
@@ -216,6 +221,11 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     if (typeof fx === "string") return bad(fx);
     plan.fx = fx;
   }
+  if (input.broll !== undefined) {
+    const broll = parsePlanBroll(input.broll, total);
+    if (typeof broll === "string") return bad(broll);
+    plan.broll = broll;
+  }
   const a = input.audio;
   if (a !== undefined) {
     if (!isRecord(a) || typeof a.loudness !== "boolean" || typeof a.denoise !== "boolean") return bad("audio is invalid");
@@ -225,6 +235,7 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     const m = parsePlanMusic(input.music, total);
     if (typeof m === "string") return bad(m);
     if (segments.some((s) => s.assetId === m.assetId)) return bad("music is also used as a clip");
+    if (plan.broll?.some((s) => s.assetId === m.assetId)) return bad("music is also used as a picture");
     plan.music = m;
   }
   return { ok: true, plan };
@@ -253,6 +264,21 @@ function parsePlanFx(raw: unknown, total: number): FxSpan[] | string {
   return out;
 }
 
+function parsePlanBroll(raw: unknown, total: number): BrollSpan[] | string {
+  if (!Array.isArray(raw) || raw.length > MAX_OVERLAYS) return "broll is invalid";
+  const out: BrollSpan[] = [];
+  let prevEnd = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const s: unknown = raw[i];
+    if (!isRecord(s) || typeof s.assetId !== "string" || s.assetId.length < 1 || s.assetId.length > 100) return `broll[${i}] is invalid`;
+    if (!isMs(s.start) || !isMs(s.end) || !isMs(s.srcStart) || s.end <= s.start || s.start < prevEnd || s.end > total) return `broll[${i}] has an invalid span`;
+    if (s.fit !== undefined && typeof s.fit !== "boolean") return `broll[${i}] is invalid`;
+    out.push({ assetId: s.assetId, start: s.start, end: s.end, srcStart: s.srcStart, ...(s.fit ? { fit: true as const } : {}) });
+    prevEnd = s.end;
+  }
+  return out;
+}
+
 function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {
   if (!isRecord(raw)) return "music is invalid";
   const { assetId, gainDb, duck, blocks } = raw;
@@ -276,7 +302,7 @@ function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {
 
 /** The asset ids a plan reads, in first-use order. The music file comes last. */
 export function planAssetIds(plan: ExportPlan): string[] {
-  return [...new Set([...plan.segments.map((s) => s.assetId), ...(plan.music ? [plan.music.assetId] : [])])];
+  return [...new Set([...plan.segments.map((s) => s.assetId), ...(plan.broll ?? []).map((s) => s.assetId), ...(plan.music ? [plan.music.assetId] : [])])];
 }
 
 // ---- Frame schedule: shared by the exporter and its tests ----

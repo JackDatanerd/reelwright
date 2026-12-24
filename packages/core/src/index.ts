@@ -4,6 +4,7 @@ export * from "./tokens";
 export * from "./validate";
 export * from "./clips";
 export * from "./timemap";
+export * from "./speed";
 export * from "./transcriber";
 export * from "./scribe-v3";
 export * from "./lexicon";

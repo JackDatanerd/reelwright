@@ -1,4 +1,4 @@
-import { createTimeMap, type TimeMap } from "./timemap";
+import { createTimeMap, segmentTimeline, type TimeMap } from "./timemap";
 import { assertValidProject } from "./validate";
 import type { MusicSettings, Project } from "./types";
 
@@ -43,7 +43,7 @@ export function speechSpans(project: Project, tm: TimeMap = createTimeMap(projec
       for (const s of segs) {
         const a = Math.max(t.start, s.srcStart);
         const b = Math.min(t.end, s.srcEnd);
-        if (b > a) raw.push({ start: s.tlStart + (a - s.srcStart), end: s.tlStart + (b - s.srcStart) });
+        if (b > a) raw.push({ start: segmentTimeline(s, a), end: segmentTimeline(s, b) });
       }
     }
   }

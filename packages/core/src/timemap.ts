@@ -1,6 +1,7 @@
 import { CoreError } from "./errors";
 import { assertValidProject } from "./validate";
 import { quietStretches, tightHole } from "./quiet";
+import { isNormalSpeed, outputMs, speedAt, unwarp, warp, type SpeedKey } from "./speed";
 import type { Clip, Project, Token } from "./types";
 
 // SPEC 4: all mapping between source and timeline time goes through this module.
@@ -17,6 +18,9 @@ import type { Clip, Project, Token } from "./types";
 // CROSSFADE_MS audio crossfade. The crossfade uses `tail` ms of source audio after the end of one
 // piece and `lead` ms before the start of the next, so the timeline (and every word time on it) is
 // exactly what it was without the fade.
+//
+// Session 22: a clip may play faster or slower (speed.ts). Source spans are unchanged; only how long each piece lasts on the
+// timeline is, and `lead`/`tail` are OUTPUT ms (the source they take is that times the speed).
 
 /** Kept on each side of a cut where the cut is long enough (ms). */
 export const CUT_PADDING_MS = 40;
@@ -35,6 +39,8 @@ export interface Segment {
   srcEnd: number;
   tlStart: number;
   tlEnd: number;
+  /** The clip's speed keys (source ms); absent when the piece plays at normal speed. */
+  speed?: SpeedKey[];
   /** Extra source audio before `srcStart` used only for the crossfade into this piece (ms, 0 when it plays straight on). */
   lead: number;
   /** Extra source audio after `srcEnd` used only for the crossfade out of this piece (ms). */
@@ -151,6 +157,27 @@ export function cutBounds(p: Project, word: Token): { lo: number; hi: number; ne
   return { lo, hi: last, nextWord: null };
 }
 
+type Span = Pick<Segment, "srcStart" | "srcEnd" | "tlStart" | "tlEnd" | "speed">;
+
+/** Timeline time of a source time in (or at either end of) one piece. */
+export function segmentTimeline(s: Span, srcMs: number): number {
+  return s.tlStart + outputMs(s.speed, s.srcStart, srcMs);
+}
+
+/** Source time (whole ms) at a timeline time of one piece. The two ends are exact; outside them the speed is held. */
+export function segmentSource(s: Span, timelineMs: number): number {
+  if (!s.speed) return s.srcStart + (timelineMs - s.tlStart);
+  if (timelineMs === s.tlStart) return s.srcStart;
+  if (timelineMs === s.tlEnd) return s.srcEnd;
+  const src = Math.round(unwarp(s.speed, Math.round(warp(s.speed, s.srcStart)) + (timelineMs - s.tlStart)));
+  return timelineMs > s.tlStart && timelineMs < s.tlEnd ? Math.min(s.srcEnd - 1, Math.max(s.srcStart, src)) : src;
+}
+
+/** Whether `b` carries on from `a` with nothing to blend: the same video, the next sample, the same speed. */
+export function playsStraightOn(a: Pick<Segment, "assetId" | "srcEnd" | "speed">, b: Pick<Segment, "assetId" | "srcStart" | "speed">): boolean {
+  return a.assetId === b.assetId && a.srcEnd === b.srcStart && JSON.stringify(a.speed ?? null) === JSON.stringify(b.speed ?? null);
+}
+
 export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap {
   assertValidProject(p);
   const paddingMs = Math.max(0, Math.floor(options.paddingMs ?? CUT_PADDING_MS));
@@ -162,8 +189,10 @@ export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap
   for (const clip of p.sequence) {
     starts.set(clip.id, t);
     for (const [s, e] of clipSegmentsSource(p, clip, paddingMs)) {
-      segments.push({ clipId: clip.id, assetId: clip.assetId, srcStart: s, srcEnd: e, tlStart: t, tlEnd: t + (e - s), lead: 0, tail: 0 });
-      t += e - s;
+      const speed = isNormalSpeed(clip.speed) ? undefined : clip.speed;
+      const len = outputMs(speed, s, e);
+      segments.push({ clipId: clip.id, assetId: clip.assetId, srcStart: s, srcEnd: e, tlStart: t, tlEnd: t + len, ...(speed ? { speed } : {}), lead: 0, tail: 0 });
+      t += len;
     }
     ends.set(clip.id, t);
   }
@@ -174,17 +203,19 @@ export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap
   for (let i = 0; i + 1 < segments.length; i++) {
     const a = segments[i]!;
     const b = segments[i + 1]!;
-    if (a.assetId === b.assetId && a.srcEnd === b.srcStart) continue;
+    if (playsStraightOn(a, b)) continue;
     if (crossfadeMs === 0) continue;
     let tail = tailShare;
     let lead = crossfadeMs - tailShare;
+    const va = speedAt(a.speed, a.srcEnd);
+    const vb = speedAt(b.speed, b.srcStart);
     if (a.clipId === b.clipId) {
       // Inside a clip the extra audio comes from the cut itself, and the two pieces must not use the same sound twice.
       const room = b.srcStart - a.srcEnd;
-      tail = Math.min(tail, Math.floor(room / 2));
-      lead = Math.min(lead, room - tail);
+      tail = Math.min(tail, Math.floor(Math.floor(room / 2) / va));
+      lead = Math.min(lead, Math.floor((room - tail * va) / vb));
     } else {
-      lead = Math.min(lead, b.srcStart);
+      lead = Math.min(lead, Math.floor(b.srcStart / vb));
     }
     a.tail = tail;
     b.lead = lead;
@@ -208,14 +239,14 @@ export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap
     toTimeline(clipId, srcMs, edge = "start") {
       if (!starts.has(clipId)) throw new CoreError("unknown_clip", `no clip ${clipId}`);
       for (const s of segments) {
-        if (s.clipId === clipId && inside(srcMs, s.srcStart, s.srcEnd, edge)) return s.tlStart + (srcMs - s.srcStart);
+        if (s.clipId === clipId && inside(srcMs, s.srcStart, s.srcEnd, edge)) return segmentTimeline(s, srcMs);
       }
       return null;
     },
     toSource(timelineMs, edge = "start") {
       for (const s of segments) {
         if (inside(timelineMs, s.tlStart, s.tlEnd, edge)) {
-          return { clipId: s.clipId, assetId: s.assetId, srcMs: s.srcStart + (timelineMs - s.tlStart) };
+          return { clipId: s.clipId, assetId: s.assetId, srcMs: segmentSource(s, timelineMs) };
         }
       }
       return null;

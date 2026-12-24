@@ -82,6 +82,7 @@ export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
   clip_start: "The clip already starts here.",
   other_asset: "A clip can only use one video.",
   crosses_edge: "The start of a clip cannot pass its end.",
+  bad_speed: "Speed can be set from 0.5x to 2x.",
   no_change: "Nothing to change.",
   between_cuts: "This line sits next to a cut, so it cannot be moved cleanly. Bring the cut back first.",
   timing_would_change: "Moving this line would change how a cut fades, so it was not done.",

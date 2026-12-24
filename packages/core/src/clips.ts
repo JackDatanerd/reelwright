@@ -103,7 +103,7 @@ export function duplicateClip(p: Project, clipId: string, newId: string, atIndex
   const to = atIndex ?? at + 1;
   if (!Number.isInteger(to) || to < 0 || to > p.sequence.length) throw new CoreError("bad_index", `bad index ${to}`);
   const sequence = p.sequence.slice();
-  sequence.splice(to, 0, { ...clip, id: newId, removed: clip.removed.slice(), ...(clip.tightened ? { tightened: clip.tightened.slice() } : {}), ...(clip.cutAt ? { cutAt: { ...clip.cutAt } } : {}), ...(clip.fx ? { fx: { ...clip.fx } } : {}), ...(clip.reframe ? { reframe: { keys: clip.reframe.keys.map((k) => ({ ...k })) } } : {}), ...(clip.reframeAt ? { reframeAt: structuredClone(clip.reframeAt) } : {}) });
+  sequence.splice(to, 0, { ...clip, id: newId, removed: clip.removed.slice(), ...(clip.tightened ? { tightened: clip.tightened.slice() } : {}), ...(clip.cutAt ? { cutAt: { ...clip.cutAt } } : {}), ...(clip.fx ? { fx: { ...clip.fx } } : {}), ...(clip.speed ? { speed: clip.speed.map((k) => ({ ...k })) } : {}), ...(clip.reframe ? { reframe: { keys: clip.reframe.keys.map((k) => ({ ...k })) } } : {}), ...(clip.reframeAt ? { reframeAt: structuredClone(clip.reframeAt) } : {}) });
   return withSequence(withOverlays(p, copyOverlays(p, clipId, newId)), sequence);
 }
 

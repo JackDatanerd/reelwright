@@ -46,6 +46,11 @@ export interface Clip {
    * longer the last one before a cut, or the silence changed) is ignored, not an error. Absent = the normal ends.
    */
   cutAt?: Record<string, number>;
+  /**
+   * Session 22: how fast this clip plays (see speed.ts). Keys in source ms, percent (100 = normal): one key is a constant
+   * speed, two are a ramp. Absent = normal.
+   */
+  speed?: Array<{ t: number; pct: number }>;
   /** Session 20: this clip's effects (see fx.ts). Absent = none. */
   fx?: ClipFx;
   /**

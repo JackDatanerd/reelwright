@@ -1,5 +1,5 @@
 import type { Caption } from "./captions";
-import type { Segment, TimeMap } from "./timemap";
+import { segmentTimeline, type Segment, type TimeMap } from "./timemap";
 
 // Session 6: the pure part of the preview player. The browser only supplies "what source time is the
 // media at now" (its audio is the master clock); everything else, including which caption is up,
@@ -40,14 +40,15 @@ export function stepPlayback(segments: readonly Segment[], segIndex: number, src
   while (srcMs >= seg.srcEnd) {
     const next = segments[i + 1];
     if (!next) return { kind: "end" };
+    // A change of speed with no gap in the source plays straight through: only the rate changes.
     if (next.assetId !== seg.assetId || next.srcStart !== seg.srcEnd) {
       return { kind: "jump", segIndex: i + 1, assetId: next.assetId, srcMs: next.srcStart, timelineMs: next.tlStart };
     }
     i++;
     seg = next;
   }
-  const into = Math.min(Math.max(srcMs - seg.srcStart, 0), seg.tlEnd - seg.tlStart);
-  return { kind: "play", segIndex: i, timelineMs: seg.tlStart + into, srcMs };
+  const at = segmentTimeline(seg, Math.min(Math.max(srcMs, seg.srcStart), seg.srcEnd));
+  return { kind: "play", segIndex: i, timelineMs: at, srcMs };
 }
 
 /** The caption on screen at a timeline time: start <= t < end. Captions are in timeline order and never overlap. */

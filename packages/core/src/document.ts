@@ -3,6 +3,7 @@ import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
+import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
 import type { Clip, MusicSettings, Project, Token, Overlay } from "./types";
@@ -91,6 +92,11 @@ function parseClip(raw: unknown, i: number): Clip | string {
   if (tightened !== undefined) {
     if (!Array.isArray(tightened) || tightened.length > DOCUMENT_LIMITS.maxRemoved || !tightened.every(isId)) return `sequence[${i}].tightened is invalid`;
     if (tightened.length) clip.tightened = [...(tightened as string[])];
+  }
+  if (raw.speed !== undefined) {
+    const bad = speedProblem(raw.speed);
+    if (bad !== null) return `sequence[${i}] has ${bad}`;
+    clip.speed = (raw.speed as SpeedKey[]).map(({ t, pct }) => ({ t, pct }));
   }
   if (raw.fx !== undefined) {
     const x = raw.fx;

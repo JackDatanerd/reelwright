@@ -1,4 +1,5 @@
 import { splitOverlays, withOverlays } from "./broll";
+import { SPEED } from "./speed";
 import { deriveCaptions } from "./captions";
 import type { CaptionOptions } from "./chunker";
 import { CoreError } from "./errors";
@@ -22,6 +23,7 @@ export type TimelineNote =
   | "no_change"
   | "between_cuts"
   | "timing_would_change"
+  | "bad_speed"
   | "id_in_use"
   | "broll_full";
 
@@ -38,6 +40,7 @@ export const TIMELINE_MESSAGE: Record<TimelineNote, string> = {
   other_asset: "A clip can only use one video.",
   crosses_edge: "The start of a clip cannot pass its end.",
   no_change: "Nothing to change.",
+  bad_speed: "Speed can be set from 0.5x to 2x.",
   between_cuts: "This spot is inside a cut. Bring the cut back or pick a spot next to a word that stays.",
   timing_would_change: "Splitting exactly here would change how a cut fades, so it was not done. Pick a spot a word further on.",
   id_in_use: "That clip id is already used.",
@@ -298,4 +301,27 @@ export function splitTokenAt(p: Project, timelineMs: number): { clipId: string; 
   }
   if (k <= a || k > b) return null;
   return { clipId: clip.id, tokenId: p.tokens[k]!.id };
+}
+
+/**
+ * Session 22: how fast a clip plays. `from` and `to` are percent (100 = normal): equal = constant, different = a ramp
+ * running evenly from the clip's first moment to its last. 100 and 100 takes the speed off. The keys are stored in source
+ * ms (see speed.ts), so a later split, trim or reorder keeps each moment at the speed it had.
+ */
+export function setClipSpeed(p: Project, clipId: string, from: number, to: number = from): TimelineResult {
+  const at = p.sequence.findIndex((c) => c.id === clipId);
+  const clip = p.sequence[at];
+  if (clip === undefined) return same(p, "unknown_clip");
+  for (const v of [from, to]) if (!Number.isInteger(v) || v < SPEED.minPct || v > SPEED.maxPct) return same(p, "bad_speed");
+  const { a, b } = range(p, clip);
+  const start = clip.spanStart ?? p.tokens[a]!.start;
+  const end = clip.spanEnd ?? p.tokens[b]!.end;
+  const { speed: _old, ...rest } = clip;
+  let next: Clip = rest;
+  if (from !== to && end > start) next = { ...rest, speed: [{ t: start, pct: from }, { t: end, pct: to }] };
+  else if (from !== 100) next = { ...rest, speed: [{ t: start, pct: from }] };
+  if (JSON.stringify(next.speed) === JSON.stringify(clip.speed)) return same(p, "no_change");
+  const sequence = p.sequence.slice();
+  sequence[at] = next;
+  return { project: bump(p, sequence), changed: true };
 }

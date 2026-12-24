@@ -1,7 +1,7 @@
 // Session 21 (SPEC 13.8): B-roll, a second picture over the voice. It is anchored to words of one clip, so cuts,
 // reorders and trims move it; the voice and the captions never change. Where it shows on the timeline is derived
 // here, once, and the preview and the export plan both read that answer. Pure.
-import { createTimeMap, type Segment, type TimeMap } from "./timemap";
+import { createTimeMap, segmentTimeline, type Segment, type TimeMap } from "./timemap";
 import type { Clip, Overlay, Project, Token } from "./types";
 
 /** Per project. Each piece of B-roll is one more video the exporter has open, so this bounds its memory. */
@@ -54,7 +54,7 @@ export function freeOverlayId(used: Set<string>, stem = "br"): string {
 
 /** Timeline time of a source time in one clip's pieces; a time inside a cut lands on the join. */
 const at = (pieces: readonly Segment[], srcMs: number): number => {
-  for (const s of pieces) if (s.srcEnd > srcMs) return s.tlStart + Math.max(0, srcMs - s.srcStart);
+  for (const s of pieces) if (s.srcEnd > srcMs) return segmentTimeline(s, Math.max(s.srcStart, srcMs));
   return pieces[pieces.length - 1]!.tlEnd;
 };
 

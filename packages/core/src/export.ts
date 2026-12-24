@@ -6,7 +6,8 @@ import type { CaptionOptions } from "./chunker";
 import { audioSettings } from "./cleanup";
 import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
 import { TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
-import { createTimeMap } from "./timemap";
+import { createTimeMap, playsStraightOn } from "./timemap";
+import { outputMs, speedAt, speedProblem, type SpeedKey } from "./speed";
 import { validateProject } from "./validate";
 import type { AudioSettings, Project } from "./types";
 
@@ -43,6 +44,11 @@ export interface PlanSegment {
   lead: number;
   /** Extra source audio after `srcEnd` for the crossfade out of this piece (ms). */
   tail: number;
+  /**
+   * Session 22. Speed keys (source ms, percent; speed.ts). Absent = normal. `srcStart`/`srcEnd` stay source times; the piece
+   * lasts `outputMs` of them on the timeline, and `lead`/`tail` are output ms.
+   */
+  speed?: SpeedKey[];
   /**
    * Session 14. The crop path for this piece, in SOURCE ms, from `srcStart` to `srcEnd` (two keys at one time are a jump).
    * Absent = Fit (the letterbox). Pieces of one video that play straight on are joined only when both have a path, or neither.
@@ -105,11 +111,11 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
     const keys = clip ? framingKeys(clip, ratio) : undefined;
     const crop = keys ? keysInRange(keys, s.srcStart, s.srcEnd) : undefined;
     const last = segments[segments.length - 1];
-    if (last && last.assetId === s.assetId && last.srcEnd === s.srcStart && (last.crop === undefined) === (crop === undefined)) {
+    if (last && playsStraightOn(last, s) && (last.crop === undefined) === (crop === undefined)) {
       last.srcEnd = s.srcEnd;
       last.tail = s.tail;
       if (last.crop && crop) last.crop = joinKeys(last.crop, crop);
-    } else segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead: s.lead, tail: s.tail, ...(crop ? { crop } : {}) });
+    } else segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead: s.lead, tail: s.tail, ...(s.speed ? { speed: s.speed.map((k) => ({ ...k })) } : {}), ...(crop ? { crop } : {}) });
   }
   if (segments.reduce((n, s) => n + (s.crop?.length ?? 0), 0) > REFRAME_LIMITS.maxPlanKeys) return { ok: false, error: "too_many_segments" };
   if (segments.length === 0) return { ok: false, error: "empty" };
@@ -179,7 +185,13 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     const lead = s.lead === undefined ? 0 : s.lead;
     const tail = s.tail === undefined ? 0 : s.tail;
     if (!isFade(lead) || !isFade(tail)) return bad(`segments[${i}] has an invalid crossfade`);
-    if (lead > s.srcStart) return bad(`segments[${i}] crossfades from before the start of the file`);
+    let speed: SpeedKey[] | undefined;
+    if (s.speed !== undefined) {
+      const why = speedProblem(s.speed);
+      if (why !== null) return bad(`segments[${i}] has ${why}`);
+      speed = (s.speed as SpeedKey[]).map(({ t, pct }) => ({ t, pct }));
+    }
+    if (Math.floor(lead * speedAt(speed, s.srcStart)) > s.srcStart) return bad(`segments[${i}] crossfades from before the start of the file`);
     let crop: ReframeKey[] | undefined;
     if (s.crop !== undefined) {
       const bad = keysProblem(s.crop, true, REFRAME_LIMITS.maxPlanKeys);
@@ -189,8 +201,8 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
       cropKeys += crop.length;
       if (cropKeys > REFRAME_LIMITS.maxPlanKeys) return bad_("too many crop keys");
     }
-    segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead, tail, ...(crop ? { crop } : {}) });
-    total += s.srcEnd - s.srcStart;
+    segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead, tail, ...(speed ? { speed } : {}), ...(crop ? { crop } : {}) });
+    total += outputMs(speed, s.srcStart, s.srcEnd);
   }
   if (total > EXPORT_LIMITS.maxDurationMs) return bad("timeline is too long");
   if (input.durationMs !== total) return bad("durationMs does not match the segments");
@@ -330,9 +342,9 @@ export interface FrameSchedule {
   planTimeMs(k: number): number;
 }
 
-export function frameSchedule(plan: { fps: number; segments: ReadonlyArray<Pick<PlanSegment, "srcStart" | "srcEnd">> }): FrameSchedule {
+export function frameSchedule(plan: { fps: number; segments: ReadonlyArray<Pick<PlanSegment, "srcStart" | "srcEnd" | "speed">> }): FrameSchedule {
   const fps = plan.fps;
-  const segmentFrames = plan.segments.map((s) => Math.max(1, Math.round(((s.srcEnd - s.srcStart) * fps) / 1000)));
+  const segmentFrames = plan.segments.map((s) => Math.max(1, Math.round((outputMs(s.speed, s.srcStart, s.srcEnd) * fps) / 1000)));
   const segmentFirstFrame: number[] = [];
   const planStart: number[] = [];
   let f = 0;
@@ -341,7 +353,7 @@ export function frameSchedule(plan: { fps: number; segments: ReadonlyArray<Pick<
     segmentFirstFrame.push(f);
     planStart.push(t);
     f += segmentFrames[i]!;
-    t += s.srcEnd - s.srcStart;
+    t += outputMs(s.speed, s.srcStart, s.srcEnd);
   });
   return {
     frames: f,

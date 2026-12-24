@@ -7,6 +7,7 @@ import {
   brollAt,
   overlaySpans,
   swapClip,
+  setClipSpeed,
   captionSyncProblems,
   createClip,
   createTimeMap,
@@ -465,9 +466,12 @@ type Op =
   | { k: "reorder"; clip: number; to: number }
   | { k: "cut"; clip: number; tok: number }
   | { k: "tighten"; clip: number; tok: number }
+  | { k: "speed"; clip: number; from: number; to: number }
   | { k: "label"; clip: number; to: number }
   | { k: "broll"; clip: number; tok: number; to: number; len: number; swap: boolean };
 
+// Session 22: any speed, often the ends and normal; equal `from` and `to` is a steady speed, else a ramp.
+const arbPct = fc.oneof(fc.integer({ min: 50, max: 200 }), fc.constantFrom(50, 100, 200));
 const arbOp: fc.Arbitrary<Op> = fc.oneof(
   { weight: 4, arbitrary: fc.record({ k: fc.constant("split" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
   { weight: 3, arbitrary: fc.record({ k: fc.constant("trim" as const), clip: fc.nat(9), edge: fc.constantFrom("start" as const, "end" as const), tok: fc.nat(99) }) },
@@ -476,10 +480,12 @@ const arbOp: fc.Arbitrary<Op> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ k: fc.constant("cut" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("tighten" as const), clip: fc.nat(9), tok: fc.nat(99) }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("label" as const), clip: fc.nat(9), to: fc.nat(9) }) },
+  { weight: 4, arbitrary: fc.record({ k: fc.constant("speed" as const), clip: fc.nat(9), from: arbPct, to: arbPct }) },
   { weight: 4, arbitrary: fc.record({ k: fc.constant("broll" as const), clip: fc.nat(9), tok: fc.nat(99), to: fc.nat(9), len: fc.nat(6), swap: fc.boolean() }) },
 );
 
 const arbSpeech = fc.record({
+  speeds: fc.tuple(fc.tuple(arbPct, arbPct), fc.tuple(arbPct, arbPct)),
   words: fc.array(
     fc.record({ text: fc.constantFrom(...WORDS, "and", "but,", "Dr.", "Smith"), dur: fc.integer({ min: 60, max: 450 }), before: fc.oneof({ weight: 3, arbitrary: fc.integer({ min: 0, max: 150 }) }, { weight: 1, arbitrary: fc.integer({ min: 200, max: 900 }) }) }),
     { minLength: 4, maxLength: 24 },
@@ -501,7 +507,7 @@ const shares = (p: Project, x: string, y: string): boolean => {
 describe("property: captions stay locked after every operation", () => {
   const SCALE = Number(process.env.FC_SCALE ?? 1);
   it("random split / trim / delete / reorder / cut / shorten sequences", () => {
-    const seen = { split: 0, trim: 0, delete: 0, reorder: 0, refused: 0, broll: 0, splitBroll: 0 };
+    const seen = { split: 0, trim: 0, delete: 0, reorder: 0, refused: 0, broll: 0, splitBroll: 0, speed: 0, splitSped: 0 };
     fc.assert(
       fc.property(arbSpeech, (s) => {
         let t = 50;
@@ -517,6 +523,8 @@ describe("property: captions stay locked after every operation", () => {
         const mid = Math.floor(tokens.length / 2);
         p = createClip(p, { id: "c0", firstTokenId: tokens[0]!.id, lastTokenId: tokens[mid - 1]!.id });
         p = createClip(p, { id: "c1", firstTokenId: tokens[mid]!.id, lastTokenId: tokens[tokens.length - 1]!.id });
+        // Session 22: both clips start at a random speed, so every operation below runs on warped time too.
+        s.speeds.forEach(([from, to], i) => { p = setClipSpeed(p, `c${i}`, from, to).project; });
         let n = 2;
         for (const op of s.ops) {
           if (p.sequence.length === 0) break;
@@ -544,6 +552,13 @@ describe("property: captions stay locked after every operation", () => {
               for (const c of p.sequence) expect(rel(r.project, c.id)).toEqual(rel(p, c.id));
               break;
             }
+            case "speed": {
+              r = setClipSpeed(p, clip.id, op.from, op.to);
+              if (r.changed) seen.speed++;
+              // only this clip changes; every other keeps its captions, relative to its own start
+              for (const o of others) if (!shares(p, o.id, clip.id)) expect(rel(r.project, o.id)).toEqual(rel(p, o.id));
+              break;
+            }
             case "label": {
               r = setLabels(p, { [clip.id]: ["Hook", "CTA", "", "Mine"][op.to % 4]! });
               for (const c of p.sequence) expect(rel(r.project, c.id)).toEqual(rel(p, c.id));
@@ -554,6 +569,7 @@ describe("property: captions stay locked after every operation", () => {
               r = splitClip(p, clip.id, inClip.id, `n${n++}`);
               if (!r.changed) { seen.refused++; break; }
               seen.split++;
+              if (clip.speed) seen.splitSped++;
               expect(createTimeMap(r.project).duration).toBe(durBefore); // nothing moved
               expect(wordTimes(r.project)).toEqual(wordsBefore);
               // every word keeps its B-roll, at the same moment of the B-roll video (a split changes nothing on screen)
@@ -625,5 +641,7 @@ describe("property: captions stay locked after every operation", () => {
     expect(seen.reorder).toBeGreaterThan(20);
     expect(seen.broll).toBeGreaterThan(50);
     expect(seen.splitBroll).toBeGreaterThan(5);
+    expect(seen.speed).toBeGreaterThan(50);
+    expect(seen.splitSped).toBeGreaterThan(20);
   });
 });

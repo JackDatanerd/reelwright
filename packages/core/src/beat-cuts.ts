@@ -5,6 +5,7 @@
 // Clips are laid end to end, so a cut can only be moved by making the piece BEFORE it longer or shorter, which moves
 // everything after it too. A nudge does that inside the silence after the last word of that piece, and never anywhere
 // else; the new end is stored as Clip.cutAt[thatWord] and applied by the time map (see cutBounds there).
+import { speedAt, unwarp, warp } from "./speed";
 import { createTimeMap, cutBounds, lastWordIn, type TimeMap } from "./timemap";
 import type { Project } from "./types";
 
@@ -99,17 +100,24 @@ function nudgeIn(p: Project, cuts: readonly Cut[], clipId: string, wordId: strin
   for (const beat of [beats[i]!, beats[other]]) {
     if (beat === undefined) continue;
     const moved = beat - cut.at;
-    const end = cut.srcEnd + moved;
-    if (end < bounds.lo || end > bounds.hi) continue;
     const at = p.sequence.findIndex((c) => c.id === clipId);
-    const sequence = p.sequence.slice();
-    sequence[at] = { ...sequence[at]!, cutAt: { ...sequence[at]!.cutAt, [word.id]: end } };
-    const project: Project = { ...p, sequence, version: p.version + 1 };
-    // Only if the cut really is where it was meant to go (it is gone if the two sides now play straight through).
-    const after = cutsOf(createTimeMap(project), project).find((c) => c.clipId === clipId && c.wordId === wordId);
-    if (after?.at === beat) return { project, changed: true, beatMs: beat, movedMs: moved };
+    // Session 22: at speed v, `moved` ms of timeline is about moved * v of source, and whole-ms rounding can put the
+    // exact answer a step either side.
+    const speed = p.sequence[at]!.speed;
+    const guess = speed ? Math.round(unwarp(speed, Math.round(warp(speed, cut.srcEnd)) + moved)) : cut.srcEnd + moved;
+    for (const end of speed ? [guess, guess - 1, guess + 1, guess - 2, guess + 2] : [guess]) {
+      if (end < bounds.lo || end > bounds.hi) continue;
+      const sequence = p.sequence.slice();
+      sequence[at] = { ...sequence[at]!, cutAt: { ...sequence[at]!.cutAt, [word.id]: end } };
+      const project: Project = { ...p, sequence, version: p.version + 1 };
+      // Only if the cut really is where it was meant to go (it is gone if the two sides now play straight through).
+      const after = cutsOf(createTimeMap(project), project).find((c) => c.clipId === clipId && c.wordId === wordId);
+      if (after?.at === beat) return { project, changed: true, beatMs: beat, movedMs: moved };
+    }
   }
-  const earlier = Math.max(0, cut.srcEnd - bounds.lo), later = Math.max(0, bounds.hi - cut.srcEnd);
+  // How far the cut can move, as heard (output ms).
+  const v = speedAt(p.sequence.find((c) => c.id === clipId)?.speed, cut.srcEnd);
+  const earlier = Math.round(Math.max(0, cut.srcEnd - bounds.lo) / v), later = Math.round(Math.max(0, bounds.hi - cut.srcEnd) / v);
   const near = beats[i]! - cut.at;
   return {
     project: p, changed: false, note: "no_room",

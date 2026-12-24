@@ -2,6 +2,7 @@ import { overlayProblems } from "./broll";
 import { CoreError } from "./errors";
 import { OTHER_RATIOS } from "./ratio";
 import { keysProblem } from "./reframe";
+import { speedProblem } from "./speed";
 import type { Project } from "./types";
 
 /** Returns a list of problems; empty means the project is consistent. */
@@ -57,6 +58,10 @@ export function validateProject(p: Project): string[] {
     const after = b + 1 < p.tokens.length && p.tokens[b + 1]!.assetId === c.assetId ? p.tokens[b + 1]!.start : lastTok.end;
     if (c.spanStart !== undefined && (!Number.isInteger(c.spanStart) || c.spanStart > firstTok.start || c.spanStart < before)) issues.push(`clip ${c.id}: spanStart is outside the silence before the clip`);
     if (c.spanEnd !== undefined && (!Number.isInteger(c.spanEnd) || c.spanEnd < lastTok.end || c.spanEnd > after)) issues.push(`clip ${c.id}: spanEnd is outside the silence after the clip`);
+    if (c.speed !== undefined) {
+      const bad = speedProblem(c.speed);
+      if (bad !== null) issues.push(`clip ${c.id}: ${bad}`);
+    }
     if (c.reframe !== undefined) {
       const bad = keysProblem(c.reframe.keys);
       if (bad !== null) issues.push(`clip ${c.id}: reframe has ${bad}`);

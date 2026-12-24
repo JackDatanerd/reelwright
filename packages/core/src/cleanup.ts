@@ -1,3 +1,4 @@
+import { outputMs } from "./speed";
 import { removeTokens } from "./clips";
 import { CoreError } from "./errors";
 import { normWord } from "./lexicon";
@@ -43,9 +44,9 @@ const rangeOfClip = (p: Project, clip: Clip): Token[] => {
   return p.tokens.slice(a, b + 1);
 };
 
-/** How much of a source span of one clip is played. */
+/** How long (output ms, so after the clip's speed) a source span of one clip is played. */
 export function playedMs(tm: TimeMap, clipId: string, from: number, to: number): number {
-  return tm.segments.reduce((n, s) => (s.clipId === clipId ? n + Math.max(0, Math.min(to, s.srcEnd) - Math.max(from, s.srcStart)) : n), 0);
+  return tm.segments.reduce((n, s) => (s.clipId === clipId ? n + Math.max(0, outputMs(s.speed, Math.max(from, s.srcStart), Math.min(to, s.srcEnd))) : n), 0);
 }
 
 function fillers(p: Project, tm: TimeMap): CleanupSuggestion[] {

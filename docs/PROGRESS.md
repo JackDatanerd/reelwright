@@ -1,4 +1,41 @@
 # Progress
+SESSION 22 (clip speed) built and tested offline, plus real Chromium against the real exporter on an invented picture. No migration, no new routes, no new dependencies. Redeploy in this order: media-worker, API Worker, web app. NEEDS YOU: "Your checks (Session 22)".
+
+## Done (Session 22)
+- Core `speed.ts`: speed keys in source time and the one curve (`warp`) behind the time map, preview and export.
+- Model (approved): `Clip.speed?: {t, pct}[]`, 50 to 200. One key is constant, two are a ramp. `ExportPlan.segments[].speed`. `Segment.lead`/`tail` are now output ms.
+- Followed speed: crossfades, ducking, B-roll positions, Nudge to beat, clean-up savings, hook checks, trim dragging.
+- Export: the picture is retimed with `setpts`; the sound of each sped piece is stretched first by `packages/media/src/stretch.ts` and keeps its pitch.
+- Preview: the video's `playbackRate` is the clip's speed times the preview button, in steps of 0.05 along a ramp.
+- Web: "Clip speed" in the inspector, a badge on the timeline.
+
+## Decisions (Session 22)
+- Not FFmpeg's tempo filters, although rubberband was in the plan. On test bursts (FFmpeg 6.1.1) `atempo` ended up to 59 ms short, and `rubberband` through a ramp was up to 79 ms out. Our stretcher places each window from the time map: exact length, worst burst error 22.5 ms.
+- Speed is per line; split to speed up part of one. A ramp runs across the whole line.
+- B-roll and music stay at 1x.
+- Times are rounded from one function of source time, so a split or reorder moves nothing.
+
+## Verified (Session 22)
+- Typecheck clean. Tests: core 471 (the Session 12 property test now with random speeds and ramps), web 353, media 39, workers 167, templates 139, renderer 75 (9 skipped, needs RW_CHROMIUM), db-tests 35, media-worker 77 (+1 opt-in skipped).
+- Real FFmpeg: in sped exports each sound tested lands within one frame of the time map, and each picture frame tested is within two source frames.
+- Real Chromium: all 68 specs, run in groups (2 new in e2e/speed.spec.ts: preview and export show the same source moment, to about one source frame). Web build, media-worker build and smoke pass.
+- `editor-ui.test.tsx` is flaky under load: one test stops at about 4 s. It also failed in 3 of 6 runs of that file on main before this session.
+
+## Not verified (Session 22)
+- How stretched speech SOUNDS: measured for timing and pitch on tones and bursts, never listened to.
+- The preview uses the browser's own pitch keeping, so it will not sound exactly like the export.
+- Real footage, staging, Safari, Firefox, phones. OpenNext build and the Docker image.
+- Export time, memory and temporary disk (about 0.4 MB per second of source, plus the same per second of output) on long sped clips.
+
+## Your checks (Session 22)
+1. Deploy in the order above, open an existing project: nothing should look or sound different.
+2. On a real talking clip set one line to 1.5x, one to 0.5x and one to a 1x to 2x ramp. Play, export, and LISTEN to the export for warble, echo or clicks, especially at 0.5x.
+3. Check the lips and captions against the voice in all three.
+4. Split a ramped line, move one half, undo.
+5. Try it on a phone, with the 2x preview button on a 2x line.
+
+---
+
 SESSION 21 (B-roll) built and tested offline, plus real Chromium against the real exporter on invented pictures. No migration, no new routes. Redeploy in this order: media-worker, API Worker, web app (an old container exports WITHOUT the B-roll and says nothing). NEEDS YOU: "Your checks (Session 21)".
 
 ## Done (Session 21)

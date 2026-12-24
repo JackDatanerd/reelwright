@@ -5,9 +5,9 @@ import {
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
-  fxSpans, missingTriggers, setClipFx, setEmphasis, setMusicTriggers,
+  fxSpans, missingTriggers, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit,
-  HOOK_CHECK_LIMITS, hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput,
+  HOOK_CHECK_LIMITS, hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput, segmentSource
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -18,6 +18,7 @@ import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { EffectsPanel, type FxChange } from "./effects-panel";
+import { SpeedPanel } from "./speed-panel";
 import { KeywordsPanel } from "./keywords-panel";
 import { ChecksPanel, type ScopesState } from "./checks-panel";
 import { ScriptLines } from "./script-lines";
@@ -349,12 +350,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [measuring, setMeasuring] = useState(false);
   const [measuredFor, setMeasuredFor] = useState("");
   const firstSeg = segments[0], lastSeg = segments[segments.length - 1];
-  const pieceKey = firstSeg && lastSeg && !raw && !previewing ? `${firstSeg.assetId}:${firstSeg.srcStart}:${lastSeg.assetId}:${lastSeg.srcEnd}` : "";
+  const pieceKey = firstSeg && lastSeg && !raw && !previewing ? `${firstSeg.assetId}:${firstSeg.srcStart}:${lastSeg.assetId}:${lastSeg.srcEnd}:${JSON.stringify([firstSeg.speed ?? null, lastSeg.speed ?? null])}` : "";
   useEffect(() => {
     if (!pieceKey || !firstSeg || !lastSeg) return;
     let stop = false;
-    const first = { assetId: firstSeg.assetId, srcStart: firstSeg.srcStart, srcEnd: firstSeg.srcEnd };
-    const last = { assetId: lastSeg.assetId, srcStart: lastSeg.srcStart, srcEnd: lastSeg.srcEnd };
+    const first = { assetId: firstSeg.assetId, srcStart: firstSeg.srcStart, srcEnd: firstSeg.srcEnd, ...(firstSeg.speed ? { speed: firstSeg.speed } : {}) };
+    const last = { assetId: lastSeg.assetId, srcStart: lastSeg.srcStart, srcEnd: lastSeg.srcEnd, ...(lastSeg.speed ? { speed: lastSeg.speed } : {}) };
     const t = setTimeout(() => {
       setMeasuring(true);
       measureHook(first, last, liveMeasureDeps).catch(() => ({ why: {} }) as Measured).then((m) => { if (!stop) { setMeasured(m); setMeasuring(false); setMeasuredFor(pieceKey); } });
@@ -395,7 +396,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const over = brollAt(broll, player.timelineMs);
     if (over) return { assetId: over.assetId, srcMs: Math.round(over.srcStart + player.timelineMs - over.start) };
     const s = segments.find((x) => player.timelineMs >= x.tlStart && player.timelineMs < x.tlEnd) ?? segments[segments.length - 1];
-    return s && !raw ? { assetId: s.assetId, srcMs: Math.round(s.srcStart + Math.min(player.timelineMs, s.tlEnd) - s.tlStart) } : null;
+    return s && !raw ? { assetId: s.assetId, srcMs: Math.round(segmentSource(s, Math.min(player.timelineMs, s.tlEnd))) } : null;
   }, [segments, player.timelineMs, raw, broll]);
   const readScopes = useCallback(async () => {
     if (!headSource) return;
@@ -486,6 +487,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     // One step for both, so it gets one version number.
     setHistory(commit(history, { ...next, version: history.present.version + 1 }));
   }, [history, raw, previewing, trackTimes]);
+  // Speed (Session 22): one undo step.
+  const changeSpeed = useCallback((clipId: string, from: number, to: number) => {
+    if (!history || raw || previewing) return;
+    const r = setClipSpeed(history.present, clipId, from, to);
+    setMsg(""); setNote(timelineMessage(r));
+    if (r.changed) setHistory(commit(history, r.project));
+  }, [history, raw, previewing]);
   const useTrackTimes = useCallback(() => {
     if (history && trackTimes && !raw && !previewing) setHistory(commit(history, setMusicTriggers(history.present, trackTimes)));
   }, [history, trackTimes, raw, previewing]);
@@ -597,7 +605,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const atHead = useMemo(() => {
     if (raw || segments.length === 0) return null;
     const s = segments.find((x) => player.timelineMs >= x.tlStart && player.timelineMs < x.tlEnd) ?? segments[segments.length - 1]!;
-    return { clipId: s.clipId, srcMs: Math.round(s.srcStart + Math.min(player.timelineMs, s.tlEnd) - s.tlStart) };
+    return { clipId: s.clipId, srcMs: Math.round(segmentSource(s, Math.min(player.timelineMs, s.tlEnd))) };
   }, [raw, segments, player.timelineMs]);
   const targetId = selectedClip ?? atHead?.clipId ?? null;
   const targetClip = project?.sequence.find((c) => c.id === targetId) ?? null;
@@ -623,7 +631,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (!targetClip) return null;
     const ms = keys.current.player.at();
     const s = segments.find((x) => x.clipId === targetClip.id && ms >= x.tlStart && ms <= x.tlEnd);
-    return s ? Math.round(s.srcStart + ms - s.tlStart) : targetSrcMs;
+    return s ? Math.round(segmentSource(s, ms)) : targetSrcMs;
   }, [targetClip, targetSrcMs, segments]);
   const setCropPercent = useCallback((pct: number) => {
     const at = exactSrcMs();
@@ -900,6 +908,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   line={targetClip ? clipLabel(history.present, targetClip.id) : ""} add={addBroll} swap={swapBroll}
                   change={(id, c) => brollDone(updateOverlay(history.present, id, c), "")} remove={(id) => brollDone(removeOverlay(history.present, id), "Removed the B-roll. Undo brings it back.")}
                   goTo={(ms) => void player.seek(ms)} />
+              </section>
+              <section aria-label="Clip speed">
+                <h2>Clip speed</h2>
+                <SpeedPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""}
+                  lengthMs={targetClip && derived.timeMap ? derived.timeMap.clipEnd(targetClip.id) - derived.timeMap.clipStart(targetClip.id) : 0}
+                  disabled={!!raw || !!previewing} change={changeSpeed} />
               </section>
               <section aria-label="Effects">
                 <h2>Effects</h2>

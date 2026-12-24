@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { dropIndex, nearestTrimToken, snapPoints, snapTime, framingKeys, type Ratio, type Caption, type Project, type Span, type TimeMap } from "@reelwright/core";
+import { dropIndex, nearestTrimToken, snapPoints, snapTime, framingKeys, type Ratio, type Caption, type Project, type Span, type TimeMap, speedAt } from "@reelwright/core";
 import { laneGeometry } from "../../lib/music";
 import { clipLabel } from "../../lib/timeline";
+import { clipSpeedEnds, speedText } from "./speed-panel";
 import { scrollToShow } from "../../lib/zoom";
 
 // Session 12: the clip strip. One block per clip, as wide as it plays. Everything it does goes through
@@ -67,7 +68,9 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
       const segs = timeMap.segments.filter((s) => s.clipId === drag.clipId);
       const src = drag.edge === "start" ? segs[0]?.srcStart : segs[segs.length - 1]?.srcEnd;
       if (src === undefined) return;
-      const target = src + ((e.clientX - drag.x0) * len) / px;
+      // Session 22: the strip is drawn in output time, the transcript is in source time.
+      const speed = segs[0]?.speed;
+      const target = src + (((e.clientX - drag.x0) * len) / px) * speedAt(speed, src);
       setDrag({ ...drag, token: nearestTrimToken(project, drag.clipId, drag.edge, target) });
     },
     up: () => {
@@ -130,6 +133,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
                 onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "start", e.key === "ArrowLeft" ? "longer" : "shorter"); } }} />
               <span className="tl-label">{label}</span>
               {c.fx && <span className="tl-fx" title={`Effects: ${Object.entries(c.fx).map(([k, v]) => (v === true ? k : `${k} on ${v}s`)).join(", ")}`}>FX</span>}
+              {c.speed && (() => { const v = clipSpeedEnds(project, c); return <span className="tl-fx" data-testid="tl-speed" title="Speed of this clip">{v.from === v.to ? speedText(v.from) : `${speedText(v.from)}→${speedText(v.to)}`}</span>; })()}
               <span className="tl-len muted">{seconds(len)}</span>
               {beats.filter((b) => b >= start && b < start + len).map((b) => <span key={`b${b}`} className="tl-beat" data-testid="tl-beat" data-ms={b} style={{ left: `${((b - start) / Math.max(len, 1)) * 100}%` }} />)}
               {mine.map((x) => <span key={`${x.firstTokenId}`} className="tl-cap" style={{ left: `${((x.start - start) / Math.max(len, 1)) * 100}%` }} title={`Caption: ${x.text}`} />)}

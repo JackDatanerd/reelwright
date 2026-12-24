@@ -141,11 +141,11 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
             await parked;
             if (token !== prepareToken) throw new Error("superseded");
           },
-          async swap(delayMs: number, fadeMs: number): Promise<void> {
+          async swap(delayMs: number, fadeMs: number, rate: number): Promise<void> {
             const next = other()!;
             const old = current;
             await new Promise<void>((r) => setTimeout(r, delayMs));
-            next.playbackRate = old.playbackRate;
+            next.playbackRate = rate;
             await next.play(); // may be refused by a browser that wants a tap for this element: the controller then falls back to a seek
             next.style.visibility = "visible";
             // A short blend: the old sound down while the new comes up. Timers, not sample-exact: the export is the exact one.
@@ -202,7 +202,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         const filter = now.blur > 0 ? "url(#rw-whip)" : "";
         // B-roll (Session 21) lies over the voice's picture, and the effects act on it too.
         const over = brollEls();
-        if (over.length) brollPreview.update(over, live.current.broll, f.timelineMs, f.playing, current.playbackRate);
+        if (over.length) brollPreview.update(over, live.current.broll, f.timelineMs, f.playing, c.previewRate); // B-roll is always at normal speed
         for (const el of [...both, ...over]) {
           if (el.style.transform !== transform) el.style.transform = transform;
           if (el.style.filter !== filter) el.style.filter = filter;

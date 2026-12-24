@@ -4,7 +4,7 @@
 // (source time), asks core's `stepPlayback` which segment that is and what the timeline time is, and moves
 // the media when a segment ends. Captions and the highlighted word are looked up from that timeline time,
 // so they can never run ahead of or behind the sound.
-import { segmentIndexAt, stepPlayback, type Segment } from "@reelwright/core";
+import { segmentIndexAt, segmentSource, speedAt, stepPlayback, type Segment } from "@reelwright/core";
 
 export interface MediaLike {
   currentTime: number; // seconds
@@ -25,9 +25,9 @@ export interface Standby {
   prepare(assetId: string, srcMs: number): Promise<void>;
   /**
    * After `delayMs`, start the parked element, blend over `fadeMs` (sound of the old one down, the new one up),
-   * then make it the element `media` points at. Resolves when it has been made the active one.
+   * then make it the element `media` points at. Resolves when it has been made the active one. It plays at `rate`.
    */
-  swap(delayMs: number, fadeMs: number): Promise<void>;
+  swap(delayMs: number, fadeMs: number, rate: number): Promise<void>;
   /** Drop whatever was prepared. */
   discard(): void;
 }
@@ -72,6 +72,20 @@ export class PlayerController {
 
   constructor(private readonly d: PlayerDeps) {}
 
+  /** The preview speed button. A clip's own speed (Session 22) is multiplied on top of it. */
+  private base = 1;
+  get previewRate(): number { return this.base; }
+
+  /** The element's rate at a moment of a piece, in steps of 0.05 so a ramp does not change it on every frame. */
+  private rateFor(seg: Pick<Segment, "speed">, srcMs: number): number {
+    return this.base * (Math.round(speedAt(seg.speed, srcMs) * 20) / 20);
+  }
+
+  private applyRate(seg: Pick<Segment, "speed">, srcMs: number): void {
+    const want = this.rateFor(seg, srcMs);
+    if (this.d.media.playbackRate !== want) this.d.media.playbackRate = want;
+  }
+
   get loop(): { start: number; end: number } | null { return this.range; }
   setLoop(range: { start: number; end: number } | null): void { this.range = range; }
 
@@ -109,7 +123,7 @@ export class PlayerController {
     if (this.range && (timelineMs < this.range.start || timelineMs >= this.range.end)) this.range = null;
     const seg = segs[i]!;
     const tl = Math.min(Math.max(timelineMs, seg.tlStart), Math.max(seg.tlStart, seg.tlEnd - 1));
-    const srcMs = seg.srcStart + (tl - seg.tlStart);
+    const srcMs = segmentSource(seg, tl);
     this.d.standby?.discard();
     this.prep = null;
     const my = ++this.epoch;
@@ -118,6 +132,7 @@ export class PlayerController {
       await this.ensure(seg.assetId);
       if (my !== this.epoch) return null;
       this.d.media.currentTime = srcMs / 1000;
+      this.applyRate(seg, srcMs); // after the load: loading a video resets its rate
       this.segIndex = i;
       this.lastTl = tl;
       this.seen = segs;
@@ -154,7 +169,12 @@ export class PlayerController {
 
   toggle(): Promise<void> { return this.playing ? Promise.resolve(void this.pause()) : this.play(); }
 
-  setRate(rate: number): void { this.d.media.playbackRate = rate; }
+  setRate(rate: number): void {
+    this.base = rate;
+    const seg = this.d.segments()[this.segIndex];
+    if (seg) this.applyRate(seg, this.last?.srcMs ?? seg.srcStart);
+    else this.d.media.playbackRate = rate;
+  }
 
   /** Call every animation frame. Returns the current frame, or null before anything has been shown. */
   tick(): Frame | null {
@@ -181,6 +201,7 @@ export class PlayerController {
       this.segIndex = step.segIndex;
       this.lastTl = step.timelineMs;
       this.last = this.frameAt(step.segIndex, step.timelineMs, step.srcMs);
+      if (!this.swapping) this.applyRate(segs[step.segIndex]!, step.srcMs);
       this.handOver(segs, step.segIndex, step.srcMs);
     } else if (step.kind === "jump") {
       void this.jump(step.segIndex, step.assetId, step.srcMs, step.timelineMs);
@@ -203,7 +224,8 @@ export class PlayerController {
     const seg = segs[i]!;
     const next = segs[i + 1];
     if (!next) return;
-    if (next.assetId === seg.assetId && next.srcStart === seg.srcEnd) return; // plays straight on
+    // No gap in the source: the element just carries on (a change of speed there only changes its rate).
+    if (next.assetId === seg.assetId && next.srcStart === seg.srcEnd) return;
     const rate = m.playbackRate > 0 ? m.playbackRate : 1;
     // The crossfade starts `lead` ms of source before the cut: that is when the new piece's early sound begins.
     const remainingMs = (seg.srcEnd - srcMs) / rate;
@@ -212,7 +234,7 @@ export class PlayerController {
     if (!this.prep || this.prep.segIndex !== target) {
       const mine = { segIndex: target, ready: false, epoch: this.epoch };
       this.prep = mine;
-      sb.prepare(next.assetId, Math.max(0, next.srcStart - next.lead)).then(
+      sb.prepare(next.assetId, Math.max(0, next.srcStart - Math.round(next.lead * speedAt(next.speed, next.srcStart)))).then(
         () => { if (this.prep === mine) mine.ready = true; },
         () => { if (this.prep === mine) this.prep = null; },
       );
@@ -220,10 +242,11 @@ export class PlayerController {
     }
     if (!this.prep.ready || remainingMs > SWAP_WINDOW_MS) return;
     const my = this.epoch;
-    const leadMs = next.lead / rate;
-    const fadeMs = (next.lead + seg.tail) / rate;
+    // `lead` and `tail` are output ms: only the preview button changes how long they take.
+    const leadMs = next.lead / this.base;
+    const fadeMs = (next.lead + seg.tail) / this.base;
     this.swapping = true;
-    sb.swap(Math.max(0, remainingMs - leadMs), fadeMs).then(
+    sb.swap(Math.max(0, remainingMs - leadMs), fadeMs, this.rateFor(next, next.srcStart)).then(
       () => {
         this.swapping = false;
         this.prep = null;
@@ -244,6 +267,8 @@ export class PlayerController {
       await this.ensure(assetId);
       if (my !== this.epoch) return;
       this.d.media.currentTime = srcMs / 1000;
+      const to = this.d.segments()[segIndex];
+      if (to) this.applyRate(to, srcMs);
       this.segIndex = segIndex;
       this.lastTl = timelineMs;
       this.last = this.frameAt(segIndex, timelineMs, srcMs);

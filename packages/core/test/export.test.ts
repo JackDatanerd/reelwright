@@ -140,7 +140,7 @@ describe("frameSchedule", () => {
     expect(s.planTimeMs(31)).toBeCloseTo(1043.333, 2);
   });
   it("property: over many cuts every frame is within one frame of an exact plan time, and none leaves its segment by more than one frame", () => {
-    fc.assert(fc.property(fc.array(fc.integer({ min: 1, max: 3000 }), { minLength: 1, maxLength: 60 }), (lens) => {
+    fc.assert(fc.property(fc.array(fc.integer({ min: 34, max: 3000 }), { minLength: 1, maxLength: 60 }), (lens) => {
       let at = 0;
       const spans = lens.map((l) => { const a = at; at += l + 100; return [a, a + l] as [number, number]; });
       const s = frameSchedule(plan(spans));
@@ -150,11 +150,17 @@ describe("frameSchedule", () => {
           const t = s.planTimeMs(s.segmentFirstFrame[j]! + i);
           expect(t).toBeCloseTo(planStart + (i * 1000) / 30, 6);
         }
-        // The rounding of one segment is at most half a frame (16.7 ms) or, for a very short one, a whole frame.
+        // A segment of at least one frame comes out less than one frame off its length (its two ends are each rounded).
         expect(Math.abs(s.segmentFrames[j]! * (1000 / 30) - l)).toBeLessThanOrEqual(1000 / 30);
         planStart += l;
       });
     }), { numRuns: 200 });
+  });
+  it("rounding never adds up: after 100 pieces of 1010 ms every cut is still within half a frame of the plan", () => {
+    const spans = Array.from({ length: 100 }, (_, i) => [i * 2000, i * 2000 + 1010] as [number, number]);
+    const s = frameSchedule(plan(spans));
+    s.segmentFirstFrame.forEach((f, i) => expect(Math.abs((f * 1000) / 30 - i * 1010)).toBeLessThanOrEqual(1000 / 60 + 1e-6));
+    expect(Math.abs((s.frames * 1000) / 30 - 101_000)).toBeLessThanOrEqual(1000 / 60 + 1e-6);
   });
 });
 

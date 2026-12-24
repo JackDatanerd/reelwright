@@ -366,8 +366,8 @@ describe.skipIf(!hasFfmpeg)("export, golden frames (real FFmpeg, real fonts, rea
   }, 280_000);
 
   it("after many cuts a caption still changes on the exact frame its segment starts (rounding does not pile up)", async () => {
-    // 12 segments of 285 ms: each is 8.55 frames, rendered as 9, so each cut moves everything after it by 15 ms.
-    // Drawn at plain frame/30 s the last caption would come about 5 frames early.
+    // 12 segments of 285 ms: each is 8.55 frames, so they come out as 9 or 8 frames and every cut stays within half a
+    // frame of its planned time. A caption must still change on the very frame its segment starts.
     const segments = Array.from({ length: 12 }, (_, j) => ({ assetId: A, srcStart: j * 320, srcEnd: j * 320 + 285, lead: 0, tail: 0 }));
     const plan: ExportPlan = {
       planVersion: 1, width: W, height: H, fps: 30, durationMs: 12 * 285, segments,
@@ -375,7 +375,7 @@ describe.skipIf(!hasFfmpeg)("export, golden frames (real FFmpeg, real fonts, rea
       captionStyle: { templateId: "subtitle" },
     };
     const sched = frameSchedule(plan);
-    expect(sched.frames).toBe(12 * 9);
+    expect(sched.frames).toBe(Math.round((12 * 285 * 30) / 1000));
     const { video } = await exportPlan(plan, { a: fileOf("a.mp4"), b: fileOf("b.mp4") });
     const bare = await exportPlan({ ...plan, captions: [] }, { a: fileOf("a.mp4"), b: fileOf("b.mp4") });
     const first = sched.segmentFirstFrame;

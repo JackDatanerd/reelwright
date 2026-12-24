@@ -325,11 +325,11 @@ export const frameCount = (durationMs: number, fps: number = EXPORT_FPS): number
 export const frameTimeMs = (k: number, fps: number = EXPORT_FPS): number => (k * 1000) / fps;
 
 /**
- * A video has whole frames, a segment does not: a 1010 ms span is 30.3 frames. Each segment is rendered as the
- * nearest whole number of frames (at least one), and everything after it moves by that rounding. Without
- * this the error would add up with every cut (up to half a frame each) and the captions, drawn at plan times,
- * would drift away from the picture. Instead the caption layer is drawn at the plan time that each output
- * frame really shows, so after any number of cuts a caption is still within one frame of where the plan puts it.
+ * A video has whole frames, a segment does not: a 1010 ms span is 30.3 frames. So each segment ENDS on the frame
+ * nearest to where the plan ends it (the running position is rounded, not each length), and has at least one frame.
+ * A cut is then never more than half a frame from its planned time however many cuts came before it, so the cuts in
+ * the file stay with the music. A single segment can be up to one frame longer or shorter than its source span.
+ * The caption layer is drawn at the plan time that each output frame really shows.
  */
 export interface FrameSchedule {
   /** Frames in the whole output. */
@@ -344,16 +344,18 @@ export interface FrameSchedule {
 
 export function frameSchedule(plan: { fps: number; segments: ReadonlyArray<Pick<PlanSegment, "srcStart" | "srcEnd" | "speed">> }): FrameSchedule {
   const fps = plan.fps;
-  const segmentFrames = plan.segments.map((s) => Math.max(1, Math.round((outputMs(s.speed, s.srcStart, s.srcEnd) * fps) / 1000)));
+  const segmentFrames: number[] = [];
   const segmentFirstFrame: number[] = [];
   const planStart: number[] = [];
   let f = 0;
   let t = 0;
-  plan.segments.forEach((s, i) => {
+  plan.segments.forEach((s) => {
     segmentFirstFrame.push(f);
     planStart.push(t);
-    f += segmentFrames[i]!;
     t += outputMs(s.speed, s.srcStart, s.srcEnd);
+    const n = Math.max(1, Math.round((t * fps) / 1000) - f);
+    segmentFrames.push(n);
+    f += n;
   });
   return {
     frames: f,

@@ -133,7 +133,8 @@ describe.skipIf(!hasFfmpeg)("export sound (real FFmpeg, synthetic sound)", () =>
     expect(r.plan.segments.length).toBe(100);
     const src = source("long", `sine=frequency=440:sample_rate=${RATE}`, seconds);
     const out = await render({ ...r.plan, captions: [], audio: { loudness: false, denoise: false } }, src);
-    const frames = r.plan.segments.reduce((n, s) => n + Math.max(1, Math.round(((s.srcEnd - s.srcStart) * 30) / 1000)), 0);
+    // The file is as long as the plan says (to the nearest frame): rounding each of the 100 pieces alone lost 40 frames.
+    const frames = Math.round((r.plan.durationMs * 30) / 1000);
     const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0", out]);
     const pts = probe.stdout.toString().trim().split("\n").map(parseFloat).sort((a, b) => a - b);
     expect(pts.length).toBe(frames);

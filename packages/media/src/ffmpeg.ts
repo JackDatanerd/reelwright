@@ -104,6 +104,11 @@ export interface ExportSegmentInput {
   /** Crossfade audio taken before the start / after the end of the span (ms). The picture never uses it. */
   leadMs: number;
   tailMs: number;
+  /**
+   * Session 22: this segment plays faster or slower. The picture is retimed here from the keys; its sound has already been
+   * stretched (stretch.ts) into `sound`, raw stereo f32le at AUDIO_RATE, lead and tail included (absent = no sound).
+   */
+  speed?: { pieces: readonly SpeedCurvePiece[]; srcEndMs: number; sound?: string };
   /** Whole frames this segment must come out as (from core's frameSchedule). */
   frames: number;
   /**
@@ -168,6 +173,33 @@ function coverCropFilter(s: ExportSegmentInput, W: number, H: number): string {
     : `max(0,(ih-${H})/2)`;
   return `scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1`;
 }
+/** One stretch of a speed curve: core's `speedPieces` gives these (this package does not depend on core). */
+export interface SpeedCurvePiece { from: number; to: number; out: number; v0: number; slope: number }
+
+/**
+ * Session 22: the `setpts` expression that moves each source frame to where it plays. `T` is seconds from `srcStartMs`; the
+ * curve is core's `warp`, so picture, sound, captions and preview all follow the same one.
+ */
+export function speedPtsExpr(pieces: readonly SpeedCurvePiece[], srcStartMs: number): string {
+  // Output time of the piece's start, rounded as core rounds it.
+  const at = [...pieces].reverse().find((p) => p.from <= srcStartMs) ?? pieces[0]!;
+  const ds0 = srcStartMs - at.from;
+  const base = Math.round(at.out + (at.slope === 0 ? ds0 / at.v0 : Math.log1p((at.slope * ds0) / at.v0) / at.slope));
+  const s = `(${srcStartMs}+1000*T)`;
+  const exact = (n: number): string => (n < 0 ? `(${String(n)})` : String(n));
+  const one = (p: (typeof pieces)[number]): string => {
+    const ds = `(${s}-${p.from})`;
+    const played = p.slope === 0 ? `${ds}/${exact(p.v0)}` : `log(1+${exact(p.slope)}*${ds}/${exact(p.v0)})/${exact(p.slope)}`;
+    return `(${exact(p.out - base)}+${played})`;
+  };
+  const tree = (lo: number, hi: number): string => {
+    if (lo === hi) return one(pieces[lo]!);
+    const mid = (lo + hi) >> 1;
+    return `if(lt(${s},${pieces[mid]!.to}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+  };
+  return `(${tree(0, pieces.length - 1)})/1000/TB`;
+}
+
 /**
  * Session 20: what the effects do on one frame of a segment (core's `fxAt`, sampled by the exporter). Only frames
  * where something happens are listed, in order.
@@ -276,15 +308,19 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
   const videoIn: string[] = [];
   // B-roll inputs come after the segments', in the same order chunkArgs lists them.
   let brollInput = segs.length;
+  // Session 22: the stretched sounds come after the B-roll.
+  let soundInput = segs.length + segs.reduce((n, s) => n + (s.broll?.length ?? 0), 0);
   segs.forEach((s, i) => {
     // The input is opened `leadMs` early so the crossfade has sound to blend; the picture starts at the real span.
     // Fit (no crop path): scale to fit with black bars, then constant fps. Fill: constant fps FIRST (so the crop is worked out for
     // each output frame, and fewer frames are scaled), then cover scale and crop.
-    const picture = s.crop
-      ? `fps=${fps},${coverCropFilter(s, W, H)},setsar=1,`
-      : `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},`;
+    const fit = `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`;
+    // Session 22: a sped piece is cropped on its SOURCE frames (the path is in source time), then retimed, then sampled.
+    const picture = s.speed
+      ? `setpts=PTS-STARTPTS,${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',fps=${fps},`
+      : `trim=start=${sec(s.leadMs)},setpts=PTS-STARTPTS,` + (s.crop ? `fps=${fps},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},fps=${fps},`);
     const voice =
-      `[${i}:v:0]trim=start=${sec(s.leadMs)},setpts=PTS-STARTPTS,` + picture +
+      `[${i}:v:0]` + picture +
       `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p`;
     const effects = s.fx?.length ? fxFilters(s.fx, W) : "";
     if (!s.broll?.length) parts.push(`${voice}${effects ? `,${effects}` : ""}[v${i}]`);
@@ -306,7 +342,8 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
       parts.push(`[${under}]format=yuv420p${effects ? `,${effects}` : ""}[v${i}]`);
     }
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
-    const source = s.hasAudio ? `[${i}:a:0]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
+    const source = s.speed?.sound !== undefined ? `[${soundInput++}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,`
+      : s.hasAudio && !s.speed ? `[${i}:a:0]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
     parts.push(`${source}atrim=end_sample=${len},asetpts=PTS-STARTPTS[a${i}]`);
     videoIn.push(`[v${i}]`);
   });
@@ -319,7 +356,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     acc = `x${i}`;
   }
   parts.push(`[${acc}]anull[a]`);
-  parts.push(`[vc][${brollInput}:v]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]`);
+  parts.push(`[vc][${soundInput}:v]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]`);
   return parts.join(";\n");
 }
 
@@ -331,11 +368,14 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
   const inputs: string[] = [];
   for (const s of segs) {
     // A little extra so the cut to whole frames is made by the graph, not by running out of input.
-    inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...INPUT(s.path));
+    // A sped piece needs only its picture from the video, and as much source as it covers.
+    if (s.speed) inputs.push("-ss", sec(s.srcStartMs), "-t", sec(s.speed.srcEndMs - s.srcStartMs + 1000), ...INPUT(s.path));
+    else inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...INPUT(s.path));
   }
   for (const s of segs) {
     for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs), "-t", sec(((b.to - b.from) * 1000) / o.fps + 500), ...INPUT(b.path));
   }
+  for (const s of segs) if (s.speed?.sound !== undefined) inputs.push("-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", s.speed.sound);
   inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");
   return [
     "-hide_banner", "-loglevel", "error", "-y",
@@ -461,4 +501,9 @@ export function musicMixArgs(voice: string, music: string, curve: string, output
     "-filter_complex", parts.join(";"),
     "-map", "[a]", "-c:a", "pcm_s24le", output,
   ];
+}
+
+/** Session 22: the source sound of one sped piece, as raw stereo f32le at AUDIO_RATE, ready to be stretched. */
+export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number }): string[] {
+  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...INPUT(input), "-map", "0:a:0", "-af", `aresample=${AUDIO_RATE},aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
 }

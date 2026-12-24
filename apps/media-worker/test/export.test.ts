@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  RATIOS, RATIO_SIZE, brollAt, buildExportPlan, buildTokens, createClip, emptyProject, frameSchedule, loudnessCheck, parseExportLoudness, removeTokens, setReframeKeys, type ExportPlan, type Project,
+  RATIOS, RATIO_SIZE, brollAt, buildExportPlan, buildTokens, createClip, emptyProject, frameSchedule, loudnessCheck, parseExportLoudness, removeTokens, setReframeKeys, createTimeMap, segmentSource, setClipSpeed, type ExportPlan, type Project,
 } from "@reelwright/core";
 import { assetPrefix, exportPrefix, handleExportGate, keys, ffprobeArgs, type BucketLike, type ExportRequest } from "@reelwright/media";
 import { captionOptionsOf, resolveTemplate, styleForRatio, TEMPLATES } from "@reelwright/templates";
@@ -557,5 +557,93 @@ describe.skipIf(!hasFfmpeg)("export with B-roll (real FFmpeg)", () => {
       if (covered) expect(same, `frame ${k} shows B-roll`).toBeLessThan(22);
       else expect(same, `frame ${k} shows the voice's picture`).toBeGreaterThan(36);
     }
+  }, 240_000);
+});
+
+// Session 22: clip speed in the finished file. Clip A carries bursts so that where its sound lands can be measured; its
+// picture is testsrc2, which differs on every frame, so which source frame is shown can be measured too.
+describe.skipIf(!hasFfmpeg)("export with clip speed (real FFmpeg)", () => {
+  beforeAll(() => {
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4",
+      "-f", "lavfi", "-i", "aevalsrc=exprs='0.8*sin(2*PI*1000*t)*lt(mod(t+0.25,0.5),0.02)':s=48000:d=4",
+      "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "mov", fileOf("k.mp4")]);
+  });
+
+  const sped = (a: [number, number], b: [number, number]) => {
+    let p = project({ templateId: "subtitle" });
+    p = setClipSpeed(p, "c1", a[0], a[1]).project;
+    p = setClipSpeed(p, "c2", b[0], b[1]).project;
+    const r = buildExportPlan(p, captionOptionsOf(resolveTemplate(p.captionStyle)));
+    if (!r.ok) throw new Error(r.error);
+    return { p, plan: { ...r.plan, audio: { denoise: false, loudness: false } } as ExportPlan };
+  };
+
+  for (const [name, a, b] of [["a ramp from 0.5x to 2x, then 1.5x", [50, 200], [150, 150]], ["a ramp from 2x to 0.5x, then 2x", [200, 50], [200, 200]], ["0.5x, then a ramp", [50, 50], [100, 175]]] as const) {
+    it(`${name}: the length, each picture frame and each sound are within one frame of the time map`, async () => {
+      const { p, plan } = sped([a[0], a[1]], [b[0], b[1]]);
+      const tm = createTimeMap(p);
+      const sched = frameSchedule(plan);
+      expect(plan.durationMs).toBe(tm.duration);
+      const { video } = await exportPlan(plan, { a: fileOf("k.mp4"), b: fileOf("b.mp4") });
+      const bare = await exportPlan({ ...plan, captions: [] }, { a: fileOf("k.mp4"), b: fileOf("b.mp4") });
+      expect(Number(probe(video).streams.find((s) => s.codec_type === "video")!.nb_frames)).toBe(sched.frames);
+
+      // Sound: every burst of clip A that the time map keeps, away from a join.
+      const pcm = spawnSync("ffmpeg", ["-v", "error", "-i", video, "-map", "0:a:0", "-f", "f32le", "-ac", "1", "-ar", "48000", "pipe:1"], { maxBuffer: 1 << 28 }).stdout;
+      const sound = new Float32Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.length / 4));
+      const heard: number[] = [];
+      let last = -48000;
+      for (let i = 0; i < sound.length; i++) if (Math.abs(sound[i]!) > 0.2) { if (i - last > 4800) heard.push(i / 48); last = i; }
+      let checked = 0;
+      for (let src = 250; src < 4000; src += 500) {
+        const j = plan.segments.findIndex((s) => s.assetId === A && src >= s.srcStart + 80 && src < s.srcEnd - 80);
+        if (j < 0) continue;
+        const at = tm.toTimeline("c1", src)!;
+        const seg = tm.segments.find((s) => at >= s.tlStart && at < s.tlEnd)!;
+        // Where this piece starts in the file (whole frames), plus how far into the piece the time map puts the burst.
+        const want = (sched.segmentFirstFrame[j]! * 1000) / 30 + (at - seg.tlStart);
+        const off = Math.min(...heard.map((h) => Math.abs(h - want)));
+        expect(off, `burst at source ${src} ms should be heard at ${want.toFixed(0)} ms`).toBeLessThan(1000 / 30);
+        checked++;
+      }
+      expect(checked).toBeGreaterThanOrEqual(4);
+
+      // Picture: the frame the preview would show (the source frame at that source time), or its neighbour.
+      const original = (i: number): Uint8Array => new Uint8Array(spawnSync("ffmpeg", ["-v", "error", "-i", fileOf("k.mp4"), "-vf", `select=eq(n\\,${i}),scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { maxBuffer: 1 << 28 }).stdout);
+      const inA = Array.from({ length: sched.frames }, (_, k) => k).filter((k) => tm.segments.find((s) => sched.planTimeMs(k) >= s.tlStart && sched.planTimeMs(k) < s.tlEnd)?.clipId === "c1");
+      const ks = inA.filter((_, n) => n % 11 === 3);
+      const got = frames(bare.video, ks);
+      for (const k of ks) {
+        const t = sched.planTimeMs(k);
+        const seg = tm.segments.find((s) => t >= s.tlStart && t < s.tlEnd)!;
+        const expected = Math.floor((segmentSource(seg, Math.round(t)) * 30) / 1000);
+        const scores = [-3, -2, -1, 0, 1, 2, 3].filter((d) => expected + d >= 0).map((d) => ({ d, v: psnr(got.get(k)!, original(expected + d), null) }));
+        const best = scores.reduce((x, y) => (y.v > x.v ? y : x));
+        expect(best.v, `frame ${k} is a frame of the source`).toBeGreaterThan(32);
+        // One OUTPUT frame at speed v covers v source frames.
+        expect(Math.abs(best.d), `frame ${k}: source frame ${expected + best.d}, expected ${expected}`).toBeLessThanOrEqual(2);
+      }
+      expect(ks.length).toBeGreaterThan(5);
+
+      // Captions: at each frame the file shows what the shared renderer draws at that timeline time.
+      const cks = interestingFrames(plan).filter((_, n) => n % 4 === 0);
+      const withCap = frames(video, cks);
+      const without = frames(bare.video, cks);
+      for (const k of cks) {
+        const layer = drawFrame(plan.captions, plan.captionStyle, sched.planTimeMs(k));
+        const expected = composite(without.get(k)!, new Uint8Array(layer.rgba.buffer, layer.rgba.byteOffset, layer.rgba.byteLength));
+        expect(psnr(withCap.get(k)!, expected, null), `frame ${k}`).toBeGreaterThan(34);
+      }
+    }, 280_000);
+  }
+
+  it("a filled (cropped) picture follows its path in source time while sped up", async () => {
+    let p = project({ templateId: "subtitle" });
+    p = setReframeKeys(p, "c1", [{ t: 300, x: 2500 }, { t: 3800, x: 7500 }]).project;
+    p = setClipSpeed(p, "c1", 50, 200).project;
+    const r = buildExportPlan(p, captionOptionsOf(resolveTemplate(p.captionStyle)));
+    if (!r.ok) throw new Error(r.error);
+    const { video } = await exportPlan({ ...r.plan, captions: [] }, { a: fileOf("k.mp4"), b: fileOf("b.mp4") });
+    expect(Number(probe(video).streams.find((s) => s.codec_type === "video")!.nb_frames)).toBe(frameSchedule(r.plan).frames);
   }, 240_000);
 });

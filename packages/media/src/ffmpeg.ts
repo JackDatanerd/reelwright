@@ -503,6 +503,22 @@ export function musicMixArgs(voice: string, music: string, curve: string, output
   ];
 }
 
+/**
+ * Session 23: add the sound-effects track (raw stereo f32le at AUDIO_RATE, already the length of the video, with every
+ * level applied) to the sound so far. Float output: effects on top of loud speech may pass full scale here, and the
+ * loudness pass that follows brings the peak down.
+ */
+export function sfxMixArgs(base: string, effects: string, output: string, o: { totalMs: number }): string[] {
+  const n = samples(o.totalMs);
+  return [
+    ...COMMON,
+    ...INPUT(base),
+    "-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", effects,
+    "-filter_complex", `[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${n}[v];[v][1:a]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[a]`,
+    "-map", "[a]", "-c:a", "pcm_f32le", output,
+  ];
+}
+
 /** Session 22: the source sound of one sped piece, as raw stereo f32le at AUDIO_RATE, ready to be stretched. */
 export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number }): string[] {
   return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...INPUT(input), "-map", "0:a:0", "-af", `aresample=${AUDIO_RATE},aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];

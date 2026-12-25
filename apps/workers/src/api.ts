@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, planAssetIds, type Ratio } from "@reelwright/core";
+import { DOCUMENT_LIMITS, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, planAssetIds, type Ratio, SFX_MAX_MS, planSfxAssetIds } from "@reelwright/core";
 import { planFor } from "./export";
 import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { Deps } from "./env";
@@ -211,10 +211,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!documentAssetIds(parsed.project).every((id) => own.has(id))) return c.json({ error: "unknown_asset" }, 400);
     // Session 13: the music is a music file, and no clip or word is. Asked only when there is music, so saves without it cost nothing extra.
     // Session 21: nor is B-roll, so it is asked too when there is B-roll.
-    if (parsed.project.music || parsed.project.overlays) {
+    // Session 23: an uploaded sound effect is a sound file too.
+    if (parsed.project.music || parsed.project.overlays || parsed.project.sfx) {
       const audio = new Set(await d.db.audioAssetIdsInProject(projectId));
       if (parsed.project.music && !audio.has(parsed.project.music.assetId)) return c.json({ error: "bad_music_asset" }, 400);
-      if (documentAssetIds({ ...parsed.project, music: null }).some((id) => audio.has(id))) return c.json({ error: "bad_music_asset" }, 400);
+      if ((parsed.project.sfx ?? []).some((s) => s.assetId !== undefined && !audio.has(s.assetId))) return c.json({ error: "bad_sfx_asset" }, 400);
+      if (documentAssetIds({ ...parsed.project, music: null, sfx: [] }).some((id) => audio.has(id))) return c.json({ error: "bad_music_asset" }, 400);
     }
 
     // Store the rebuilt document (unknown fields dropped), not what the client sent.
@@ -267,7 +269,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     for (const id of planAssetIds(built.plan)) {
       const a = await d.db.getAsset(id);
       if (!a || a.project_id !== projectId || a.owner_id !== project.owner_id || a.status !== "ready") return c.json({ error: "asset_not_ready" }, 409);
-      if ((a.kind ?? "video") !== (id === built.plan.music?.assetId ? "audio" : "video")) return c.json({ error: "asset_not_ready" }, 409);
+      const sfx = planSfxAssetIds(built.plan).includes(id);
+      if ((a.kind ?? "video") !== (sfx || id === built.plan.music?.assetId ? "audio" : "video")) return c.json({ error: "asset_not_ready" }, 409);
+      if (sfx && (a.duration_ms ?? 0) > SFX_MAX_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
     const created = await d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document: row.document, ratio });

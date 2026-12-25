@@ -3,10 +3,10 @@ import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXPORT_LIMITS, MUSIC_CURVE_HZ, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type SpeedKey } from "@reelwright/core";
+import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, stretch,
+  AUDIO_RATE, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, sfxMixArgs, stretch,
   type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput, type SegmentFx,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, registerFonts } from "@reelwright/renderer/node";
@@ -97,6 +97,39 @@ async function stretchSound(input: string, inputStartMs: number, output: string,
   }
 }
 
+/** Session 23: each effect's samples (built in, or decoded from the upload) and the sample its mark falls on. */
+async function sfxVoices(plan: ExportPlan, schedule: FrameSchedule, paths: ReadonlyMap<string, string>, dir: string, deadline: number, log: (m: string) => void): Promise<SfxVoice[] | { code: Code }> {
+  const decoded = new Map<string, Float32Array>();
+  let n = 0;
+  for (const [id, path] of paths) {
+    const pcm = join(dir, `sfx-in-${n++}.f32`);
+    const r = await ffmpeg(pcmArgs(path, pcm, { startMs: 0, durationMs: SFX_MAX_MS }), deadline, log);
+    if (r.code !== 0) return { code: r.code };
+    const b = await readFile(pcm);
+    decoded.set(id, new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length - (b.length % 8))));
+  }
+  return (plan.sfx ?? []).map((s) => ({
+    samples: s.builtin ? builtinSound(s.builtin) : decoded.get(s.assetId!)!,
+    channels: s.builtin ? 1 as const : 2 as const,
+    mark: Math.round((sfxMarkMs(plan, schedule, s) * SFX_RATE) / 1000),
+    hitMs: s.hitMs,
+    gainDb: s.gainDb,
+  }));
+}
+
+/** The effects track, one second at a time (a long video would not fit in memory comfortably). */
+function writeSfxTrack(output: string, voices: readonly SfxVoice[], total: number): void {
+  const fd = openSync(output, "w");
+  try {
+    for (let at = 0; at < total; at += SFX_RATE) {
+      const block = sfxTrack(voices, at, Math.min(SFX_RATE, total - at), total);
+      writeSync(fd, new Uint8Array(block.buffer, block.byteOffset, block.byteLength));
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * Render one export: read the plan and the originals through the gate, draw the caption layer with the shared
  * renderer, let FFmpeg cut, concatenate, overlay and encode, then upload the one video.
@@ -125,6 +158,9 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     const musicId = plan.music?.assetId ?? null;
     if (musicId !== null && [...plan.segments, ...(plan.broll ?? [])].some((s) => s.assetId === musicId)) return fail("plan_invalid");
     let musicPath: string | null = null;
+    // Session 23: uploaded sound effects are sound files too.
+    const sfxIds = new Set(planSfxAssetIds(plan));
+    const sfxPaths = new Map<string, string>();
     for (const id of planAssetIds(plan)) {
       const path = join(dir, `in-${n++}`);
       try { await storage.download(keyOf.get(id)!, path); } catch { return fail("input_failed"); }
@@ -132,9 +168,15 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       if (pr.timedOut || pr.code !== 0) return fail("input_failed");
       let json: unknown;
       try { json = JSON.parse(pr.stdout.toString("utf8")); } catch { return fail("input_failed"); }
-      if (id === musicId) {
-        if (!parseAudioProbe(json).ok) return fail("input_failed");
-        musicPath = path;
+      if (id === musicId || sfxIds.has(id)) {
+        const sound = parseAudioProbe(json);
+        if (!sound.ok) return fail("input_failed");
+        if (id === musicId) musicPath = path;
+        if (sfxIds.has(id)) {
+          // A little slack: an encoder's padding can add some milliseconds to a ten second file.
+          if (sound.info.durationMs > SFX_MAX_MS + 100) return fail("input_failed");
+          sfxPaths.set(id, path);
+        }
         continue;
       }
       const info = parseProbe(json);
@@ -232,6 +274,17 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       final = join(dir, "mix-music.wav");
       const withMusic = await ffmpeg(musicMixArgs(mix, musicPath, curveFile, final, { totalMs, curveHz: MUSIC_CURVE_HZ }), deadline, log);
       if (withMusic.code !== 0) return failed(withMusic.code);
+    }
+    // Session 23: sound effects go on top of voice and music (never ducked), also BEFORE loudness.
+    if (plan.sfx?.length) {
+      const voices = await sfxVoices(plan, schedule, sfxPaths, dir, deadline, log);
+      if (!Array.isArray(voices)) return failed(voices.code);
+      const track = join(dir, "sfx.f32");
+      writeSfxTrack(track, voices, msToSample(totalMs));
+      const out = join(dir, "mix-sfx.wav");
+      const withSfx = await ffmpeg(sfxMixArgs(final, track, out, { totalMs }), deadline, log);
+      if (withSfx.code !== 0) return failed(withSfx.code);
+      final = out;
     }
     let loudness = null;
     if (plan.audio?.loudness === true) {

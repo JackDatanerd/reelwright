@@ -48,6 +48,8 @@ Tell me the staging error and I will do this.
    - `20261217000100_audio_assets.sql`
    - `20261219000100_faces_jobs.sql`
    - `20261221000100_export_ratio.sql`
+   - `20261225000100_export_opening.sql`
+   - `20261226000100_command_log.sql`
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API: copy the project URL, the `anon` key and the `service_role` key. The service key is a secret: it goes only into GitHub secrets.
@@ -121,3 +123,9 @@ Run the e2e script yourself any time:
 - **FFmpeg licence (SPEC 12).** The Debian FFmpeg in the image is a GPL build (it includes libx264). We run it as a service and do not distribute the binary to users, but the image is stored in Cloudflare's registry. Decide whether that is acceptable, or switch to an LGPL build with a different H.264 encoder. I did not make a legal judgement.
 - **Kenya Data Protection Act (SPEC 12).** Uploads are personal data (faces, voices). Decide the Supabase region and R2 location, register as a data controller if required, and plan the privacy notice. Deletion of a user's files (R2 objects) is Session 11; today deleting a project removes database rows only.
 - **Orphans.** Uploads that never complete leave an `uploading` row and possibly an object. Session 11 adds cleanup. Until then they count toward the user's quota; failed rows do not.
+
+## Command bar (Session 25, optional)
+Until these three are set, the command bar says it is not set up. Choose them after running `plan-eval` (docs/PROGRESS.md).
+In the GitHub "staging" environment: variables `STAGING_PLANNER_PROVIDER` (`anthropic`, `openai` or `google`) and
+`STAGING_PLANNER_MODEL` (a model listed in `packages/core/src/planner-models.ts`), and the secret `STAGING_PLANNER_API_KEY`.
+For Google use a paid key: the unpaid tier's data is used by Google and may be read by people.

@@ -1,4 +1,33 @@
 # Progress
+SESSION 25 (command bar) built and tested with mocked model and transcriber, plus real Chromium with a fake microphone. NO real model or ElevenLabs call was made. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261226000100_command_log.sql`, then the API Worker, then the web app. The media-worker needs no redeploy. The bar says "not set up" until a provider, model and key are set. NEEDS YOU: "Your checks (Session 25)".
+
+## Done (Session 25)
+- Core `commands.ts`: fixed operation list, strict checker (one bad operation refuses the whole reply), apply step (one new version). `planner.ts`: `Planner` interface with Anthropic, OpenAI and Google adapters. `planner-models.ts`: prices and data terms.
+- Worker: `POST /api/projects/:id/command` and `/command/voice`; table `command_log` (no command text); 50 requests per user per 24 h.
+- Web: Ctrl/Cmd+K and a Command button; type or speak (15 s), review with tick boxes, Preview, Apply (one undo step).
+- `apps/workers/scripts/plan-eval.ts`: 20 sample commands (`plan-cases.ts`) against two or three real providers.
+
+## Decisions (Session 25, approved)
+- Voice goes to the existing transcriber (not browser speech recognition). The text is shown before sending.
+- Not in the list: export, publish, upload, reframe, B-roll. Such requests are refused.
+- The model sees the command, numbered script lines and a few settings; no ids, file names or times.
+
+## Verified (Session 25)
+- Typecheck clean. Tests: core 498, workers 226, web 376, db 37, templates 139. Renderer and media tests were not rerun.
+- Real Chromium: the new e2e/command-bar.spec.ts passes. Existing specs pass, run in small batches, except speed.spec.ts "playing", which fails now and then, also on unmodified main (seen 1 of 6 runs). broll "playing" failed once in a batch and passed alone.
+
+## Not verified (Session 25)
+- The provider request formats, model names and how well any model understands commands. The mocked 20 only prove the pipeline.
+- LLM prices and data terms are from third-party listings, not the providers' pages (ElevenLabs price is from its own).
+- Real microphone, Safari (records mp4), Firefox, phones, staging, the migration on hosted Supabase.
+
+## Your checks (Session 25)
+1. Run the migration.
+2. Put at least two of ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY in `.env` (Gemini: paid key only), then `pnpm --filter @reelwright/workers plan-eval`. It costs money, though little at listed prices. Check prices and terms on the providers' pages, then choose.
+3. Set the provider, model and key on staging (docs/STAGING-SETUP.md, "Command bar"), deploy, and try typed and spoken commands, also in Swahili if you use it.
+4. In a real project: apply a few changes, listen, then Undo.
+
+---
 SESSION 24 (hook lab) built and tested offline, plus real Chromium on an invented picture and a real FFmpeg export. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261225000100_export_opening.sql`, then the API Worker, then the web app (the new Worker reads the new column; an old Worker ignores an opening and exports the normal video, and refuses to save a start-of-video sound). The media-worker needs no redeploy. NEEDS YOU: "Your checks (Session 24)".
 
 ## Done (Session 24)

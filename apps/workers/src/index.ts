@@ -1,5 +1,6 @@
 import { isExportMessage, type QueueMessage } from "@reelwright/media";
 import { ScribeV3Transcriber } from "@reelwright/core";
+import { plannerFor } from "./planner";
 import { createApi } from "./api";
 import { handleJob } from "./consumer";
 import { handleExport } from "./export";
@@ -22,6 +23,7 @@ function depsFor(env: Env): Deps {
     runExport: (req) => env.MEDIA_CONTAINER.getByName(req.exportId).runExport(req),
     runFaces: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).runFaces(req),
     transcriber: new ScribeV3Transcriber({ apiKey: env.ELEVENLABS_API_KEY }),
+    planner: plannerFor(env),
   };
 }
 

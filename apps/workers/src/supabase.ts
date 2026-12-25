@@ -131,6 +131,21 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (r.status === 409) return null;
       return one<ExportRow>(r);
     },
+    async addCommandLog(a, createdAt) {
+      const r = await fetchImpl(rest("command_log"), { method: "POST", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify({ ...a, created_at: createdAt }) });
+      const row = await one<{ id: string }>(r);
+      if (!row) throw new Error("db_no_row");
+      return row.id;
+    },
+    async updateCommandLog(id, patch) {
+      const r = await fetchImpl(rest(`command_log?id=eq.${enc(id)}`), { method: "PATCH", headers: svc, body: JSON.stringify(patch) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+    },
+    async commandCountSince(ownerId, since) {
+      const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&created_at=gte.${enc(since)}&outcome=neq.limit&select=id&limit=1000`), { headers: svc });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+      return ((await r.json()) as unknown[]).length;
+    },
     async saveDocument(a) {
       const body = JSON.stringify(a.expectedVersion === null
         ? { project_id: a.projectId, owner_id: a.ownerId, version: a.version, document: a.document }

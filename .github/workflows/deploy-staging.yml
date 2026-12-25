@@ -39,6 +39,8 @@ jobs:
             --var SUPABASE_ANON_KEY:"${{ vars.STAGING_SUPABASE_ANON_KEY }}" \
             --var R2_ACCOUNT_ID:"${{ vars.CLOUDFLARE_ACCOUNT_ID }}" \
             --var R2_BUCKET_NAME:"reelwright-staging" \
+            --var PLANNER_PROVIDER:"${{ vars.STAGING_PLANNER_PROVIDER }}" \
+            --var PLANNER_MODEL:"${{ vars.STAGING_PLANNER_MODEL }}" \
             --var ALLOWED_ORIGINS:"${{ vars.STAGING_WEB_URL }}"
 
       - name: Set Worker secrets
@@ -48,10 +50,11 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.STAGING_R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.STAGING_R2_SECRET_ACCESS_KEY }}
           ELEVENLABS_API_KEY: ${{ secrets.STAGING_ELEVENLABS_API_KEY }}
+          PLANNER_API_KEY: ${{ secrets.STAGING_PLANNER_API_KEY }}
         run: |
           test -n "$ELEVENLABS_API_KEY" || { echo "STAGING_ELEVENLABS_API_KEY is not set"; exit 1; }
           umask 077
-          node -e 'const e=process.env;require("fs").writeFileSync(process.env.RUNNER_TEMP+"/s.json",JSON.stringify({SUPABASE_SERVICE_ROLE_KEY:e.SUPABASE_SERVICE_ROLE_KEY,R2_ACCESS_KEY_ID:e.R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY:e.R2_SECRET_ACCESS_KEY,ELEVENLABS_API_KEY:e.ELEVENLABS_API_KEY}))'
+          node -e 'const e=process.env;require("fs").writeFileSync(process.env.RUNNER_TEMP+"/s.json",JSON.stringify({SUPABASE_SERVICE_ROLE_KEY:e.SUPABASE_SERVICE_ROLE_KEY,R2_ACCESS_KEY_ID:e.R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY:e.R2_SECRET_ACCESS_KEY,ELEVENLABS_API_KEY:e.ELEVENLABS_API_KEY,...(e.PLANNER_API_KEY?{PLANNER_API_KEY:e.PLANNER_API_KEY}:{})}))'
           pnpm exec wrangler secret bulk "$RUNNER_TEMP/s.json" --env staging
           rm -f "$RUNNER_TEMP/s.json"
 

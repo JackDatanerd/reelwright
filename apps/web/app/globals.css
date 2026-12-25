@@ -220,3 +220,13 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .hooklab-foot { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-top: var(--space-3); }
 .preview-bar { margin-bottom: var(--space-2); font-size: var(--text-sm); justify-content: center; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Session 25: the command bar. */
+.command-scrim { position: fixed; inset: 0; z-index: 40; background: var(--scrim); display: flex; justify-content: center; align-items: flex-start; padding: 12vh var(--space-4) var(--space-4); }
+.command-scrim[hidden] { display: none; }
+.command { width: min(620px, 100%); max-height: 76vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-l); padding: var(--space-3) var(--space-4); box-shadow: 0 12px 32px var(--scrim); }
+.command form { flex-wrap: nowrap; }
+.command form input { flex: 1; min-width: 0; }
+.command-list { list-style: none; margin: 0 0 var(--space-3); padding: 0; }
+.command-list label { display: flex; gap: var(--space-3); align-items: baseline; padding: 4px 0; }
+.command-close { margin-top: var(--space-3); }

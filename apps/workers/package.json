@@ -8,7 +8,8 @@
     "test": "vitest run",
     "dev": "wrangler dev",
     "deploy:staging": "wrangler deploy --env staging",
-    "e2e:staging": "tsx scripts/e2e-staging.ts"
+    "e2e:staging": "tsx scripts/e2e-staging.ts",
+    "plan-eval": "tsx --env-file-if-exists=../../.env scripts/plan-eval.ts"
   },
   "dependencies": {
     "@reelwright/core": "workspace:*",

@@ -1,4 +1,4 @@
-import type { AssetRow, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, ProjectRow, TranscriptRow } from "../src/env";
+import type { AssetRow, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult } from "@reelwright/media";
 import type { TranscribeRequest, TranscriptResult } from "@reelwright/core";
 
@@ -32,7 +32,11 @@ export function makeWorld() {
   const id = () => `${(++n).toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
   const uidOf = (token: string) => (token.startsWith("tok-") ? token.slice(4) : null);
 
+  const commandLog: Array<CommandLog & { id: string; created_at: string }> = [];
   const db: Db = {
+    async addCommandLog(a, createdAt) { const row = { ...a, id: id(), created_at: createdAt }; commandLog.push(row); return row.id; },
+    async updateCommandLog(rowId, patch) { Object.assign(commandLog.find((x) => x.id === rowId)!, patch); },
+    async commandCountSince(owner, since) { return commandLog.filter((x) => x.owner_id === owner && x.created_at >= since && x.outcome !== "limit").length; },
     // Stand-in for row-level security: the user token decides which rows exist.
     async userProject(token, pid) { const u = uidOf(token); return projects.find((p) => p.id === pid && p.owner_id === u) ?? null; },
     async userAsset(token, aid) { const u = uidOf(token); return assets.find((a) => a.id === aid && a.owner_id === u) ?? null; },
@@ -120,9 +124,10 @@ export function makeWorld() {
     runExport: (r) => { exportRuns.push(r); return exportRunner(r); },
     runFaces: (r) => { faceRuns.push(r); return faceRunner(r); },
     transcriber: { transcribe: (r) => { transcribeCalls.push(r); return transcribeImpl(r); } },
+    planner: null,
   };
   return {
-    deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
+    commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
     exportRows, exportRuns, faceRuns,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },

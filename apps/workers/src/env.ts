@@ -1,5 +1,5 @@
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams } from "@reelwright/media";
-import type { Token, Transcriber } from "@reelwright/core";
+import type { Planner, Token, Transcriber } from "@reelwright/core";
 
 export interface Env {
   BUCKET: R2Bucket;
@@ -14,6 +14,10 @@ export interface Env {
   R2_SECRET_ACCESS_KEY: string; // secret
   ALLOWED_ORIGINS: string; // comma separated, exact origins
   ELEVENLABS_API_KEY: string; // secret
+  /** Session 25: the command bar. All three, or it answers "not set up". */
+  PLANNER_PROVIDER?: string;
+  PLANNER_MODEL?: string;
+  PLANNER_API_KEY?: string; // secret
 }
 
 /** Everything the API and queue consumer need from the outside world; faked in tests. */
@@ -31,6 +35,15 @@ export interface Deps {
   runFaces(req: FacesRequest): Promise<FacesRunResult>;
   /** The speech-to-text provider (ElevenLabs scribe_v3 in production, a mock in tests). */
   transcriber: Transcriber;
+  /** Session 25: the command bar's model; null until the owner has chosen one. */
+  planner: Planner | null;
+}
+
+export type CommandOutcomeCode = "pending" | "ok" | "refused" | "bad_output" | "provider_error" | "limit";
+/** Session 25: one row per command-bar request, for cost and the daily limit. No command text is stored. */
+export interface CommandLog {
+  owner_id: string; project_id: string; kind: "command" | "voice"; provider: string; model: string; outcome: CommandOutcomeCode;
+  input_tokens: number | null; output_tokens: number | null; audio_ms: number | null; cost_usd: number | null;
 }
 
 export interface ProjectRow { id: string; owner_id: string; name: string }
@@ -83,6 +96,12 @@ export interface Db {
   createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams): Promise<JobRow | null>; // null when a live job of that kind already exists
   getJob(id: string): Promise<JobRow | null>;
   updateJob(id: string, patch: Record<string, unknown>): Promise<void>;
+
+  // Session 25. Service role.
+  addCommandLog(a: CommandLog, createdAt: string): Promise<string>;
+  updateCommandLog(id: string, patch: Partial<CommandLog>): Promise<void>;
+  /** Requests of this user since a time, not counting those refused for the limit. */
+  commandCountSince(ownerId: string, since: string): Promise<number>;
 
   // Session 5.
   /** Reads with the USER's token (row-level security decides what exists). */

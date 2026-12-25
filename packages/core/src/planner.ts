@@ -1,0 +1,98 @@
+// Session 25 (SPEC 13.11): the language model behind the command bar, behind an interface like Transcriber.
+// Three adapters, all given the same prompt and all checked by the same parsePlan. Which one is used is the owner's
+// choice (PLANNER_PROVIDER), made from the results of `pnpm --filter @reelwright/workers plan-eval`.
+
+export const PLANNER_PROVIDERS = ["anthropic", "openai", "google"] as const;
+export type PlannerProvider = (typeof PLANNER_PROVIDERS)[number];
+
+export interface PlanRequest { system: string; user: string }
+export interface PlanReply { text: string; inputTokens: number; outputTokens: number }
+
+export interface Planner {
+  readonly provider: string;
+  readonly model: string;
+  plan(req: PlanRequest): Promise<PlanReply>;
+}
+
+export class PlannerError extends Error {
+  constructor(readonly code: "http" | "network" | "bad_response", message: string, readonly status?: number) {
+    super(message);
+    this.name = "PlannerError";
+  }
+}
+
+export interface PlannerOptions { apiKey: string; model: string; fetch?: typeof fetch; timeoutMs?: number }
+
+const MAX_OUTPUT_TOKENS = 4000;
+
+type Json = Record<string, any>;
+
+interface Wire {
+  url: (model: string) => string;
+  headers: (key: string) => Record<string, string>;
+  body: (model: string, r: PlanRequest) => unknown;
+  read: (j: Json) => { text: unknown; input: unknown; output: unknown };
+}
+
+const WIRES: Record<PlannerProvider, Wire> = {
+  anthropic: {
+    url: () => "https://api.anthropic.com/v1/messages",
+    headers: (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
+    body: (model, r) => ({ model, max_tokens: MAX_OUTPUT_TOKENS, system: r.system, messages: [{ role: "user", content: r.user }] }),
+    read: (j) => ({
+      text: Array.isArray(j.content) ? j.content.filter((b: Json) => b?.type === "text").map((b: Json) => b.text).join("") : undefined,
+      input: j.usage?.input_tokens, output: j.usage?.output_tokens,
+    }),
+  },
+  openai: {
+    url: () => "https://api.openai.com/v1/chat/completions",
+    headers: (key) => ({ authorization: `Bearer ${key}` }),
+    body: (model, r) => ({ model, max_completion_tokens: MAX_OUTPUT_TOKENS, response_format: { type: "json_object" }, messages: [{ role: "system", content: r.system }, { role: "user", content: r.user }] }),
+    read: (j) => ({ text: j.choices?.[0]?.message?.content, input: j.usage?.prompt_tokens, output: j.usage?.completion_tokens }),
+  },
+  google: {
+    url: (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    headers: (key) => ({ "x-goog-api-key": key }),
+    body: (_model, r) => ({ systemInstruction: { parts: [{ text: r.system }] }, contents: [{ role: "user", parts: [{ text: r.user }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: MAX_OUTPUT_TOKENS } }),
+    read: (j) => {
+      const parts = j.candidates?.[0]?.content?.parts;
+      const u = j.usageMetadata;
+      return {
+        text: Array.isArray(parts) ? parts.filter((p: Json) => !p?.thought).map((p: Json) => p?.text ?? "").join("") : undefined,
+        input: u?.promptTokenCount,
+        // Thinking tokens are billed as output.
+        output: typeof u?.candidatesTokenCount === "number" ? u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0) : undefined,
+      };
+    },
+  },
+};
+
+export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): Planner {
+  const wire = WIRES[provider];
+  // Wrapped, not stored: calling the global fetch as a method throws "Illegal invocation" in Cloudflare Workers.
+  const doFetch: typeof fetch = opts.fetch ?? ((input, init) => fetch(input, init));
+  return {
+    provider,
+    model: opts.model,
+    async plan(req) {
+      let res: Response;
+      let text: string;
+      try {
+        res = await doFetch(wire.url(opts.model), {
+          method: "POST",
+          headers: { "content-type": "application/json", ...wire.headers(opts.apiKey) },
+          body: JSON.stringify(wire.body(opts.model, req)),
+          signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+        });
+        text = await res.text();
+      } catch (e) {
+        throw new PlannerError("network", `Could not reach ${provider}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (!res.ok) throw new PlannerError("http", `${provider} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
+      let out: ReturnType<Wire["read"]>;
+      try { out = wire.read(JSON.parse(text) as Json); } catch { throw new PlannerError("bad_response", `${provider} reply was not JSON`); }
+      if (typeof out.text !== "string" || typeof out.input !== "number" || typeof out.output !== "number") throw new PlannerError("bad_response", `${provider} reply had no text or token counts`);
+      return { text: out.text, inputTokens: out.input, outputTokens: out.output };
+    },
+  };
+}

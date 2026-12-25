@@ -18,6 +18,7 @@ import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
+import { CommandBar } from "./command-bar";
 import { EffectsPanel, type FxChange } from "./effects-panel";
 import { SpeedPanel } from "./speed-panel";
 import { KeywordsPanel } from "./keywords-panel";
@@ -730,6 +731,27 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     afterSegments.current = () => void player.seek(0).then(() => player.play());
   };
   const stopPreview = () => { player.pause(); setPreview(null); afterSegments.current = () => void player.seek(0); };
+
+  // The command bar (Session 25). Its changes are worked out first; applying them is one commit.
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [commandNext, setCommandNext] = useState<Project | null>(null);
+  const openCommand = () => {
+    player.pause(); setPick(null); setRaw(null); setExportOpen(false);
+    if (previewing) stopPreview();
+    setCommandOpen(true);
+  };
+  const previewCommand = (next: Project) => {
+    if (!project) return;
+    setCommandOpen(false); setNote(""); setCommandNext(next);
+    setPreview({ id: "command", of: project, project: next });
+    afterSegments.current = () => void player.seek(0).then(() => player.play());
+  };
+  const applyCommand = (next: Project, count: number) => {
+    if (!history) return;
+    player.pause(); setPreview(null); setCommandOpen(false); setMsg("");
+    setNote(`Applied ${count} ${count === 1 ? "change" : "changes"}. Undo takes ${count === 1 ? "it" : "them all"} back.`);
+    setHistory(commit(history, { ...next, version: history.present.version + 1 }));
+  };
   const previewKind = previewing?.id.startsWith("opening:") ? (previewing.id.slice(8) as OpeningKind) : null;
 
   const finish = useCallback((tokenId: string, text: string | null) => {
@@ -743,14 +765,16 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     });
   }, []);
 
-  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen });
-  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen };
+  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen, commandOpen, openCommand });
+  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen, commandOpen, openCommand };
   useEffect(() => {
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
     // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
     const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || (!!t.closest(".script, .stage") && !t.closest(".line-head")) || t.matches("input[type='range']");
     const down = (e: KeyboardEvent) => {
-      if (typing(e.target) || keys.current.labOpen) return; // the Hook lab covers the editor: its keys do nothing there
+      // Ctrl/Cmd+K opens the command bar from anywhere, also from a text field.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k" && !keys.current.labOpen) { e.preventDefault(); if (!keys.current.commandOpen) keys.current.openCommand(); return; }
+      if (typing(e.target) || keys.current.labOpen || keys.current.commandOpen) return; // the Hook lab and the command bar cover the editor: its keys do nothing there
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
         if (k !== "z" && k !== "y") return;
@@ -803,6 +827,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>
         <ThemeSwitch />
         <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
+        <button className="secondary" disabled={!ready} onClick={openCommand} title="Ctrl/Cmd+K">Command</button>
         <button aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
         {ready && history && (
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
@@ -812,6 +837,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           </div>
         )}
       </header>
+
+      {history && (
+        <CommandBar open={commandOpen} projectId={projectId} project={history.present} saved={save === "saved"} savedVersion={() => saver.current?.version() ?? null}
+          onClose={() => setCommandOpen(false)} onPreview={previewCommand} onApply={applyCommand} />
+      )}
 
       {labOpen && history && (
         <HookLab project={history.present} videos={videos.filter((v) => v.status === "ready")} beats={beats} fontEpoch={font.epoch} ratio={ratio}
@@ -850,7 +880,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   <summary>Keys and tips</summary>
                   <p className="muted">
                     Click a word to jump to it; Shift+click another to pick everything between. Delete cuts the picked words (or the word being spoken); a crossed-out word is a cut, and one click brings it back. Enter starts a caption on the word being spoken; Backspace joins its caption to the one before.
-                    Space plays and pauses, K pauses, L plays (again to speed up), J goes back a second. Double-click or F2 fixes a spelling. Click a pause to hold it, or to bring back a removed one.
+                    Ctrl/Cmd+K opens the command bar. Space plays and pauses, K pauses, L plays (again to speed up), J goes back a second. Double-click or F2 fixes a spelling. Click a pause to hold it, or to bring back a removed one.
                   </p>
                 </details>
               </>
@@ -871,6 +901,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <span><strong>Previewing “{OPENING_NAME[previewKind]}”.</strong> Not saved.</span>
               <button onClick={() => useOpening(previewKind, previewing!.project)}>Use this opening</button>
               <button className="secondary" onClick={() => { stopPreview(); setLabOpen(true); }}>Back to the Hook lab</button>
+              <button className="secondary" onClick={stopPreview}>Stop previewing</button>
+            </div>
+          )}
+          {previewing?.id === "command" && commandNext && (
+            <div className="row preview-bar" role="status" data-testid="command-preview">
+              <span><strong>Previewing the changes.</strong> Not saved.</span>
+              <button className="secondary" onClick={() => { stopPreview(); setCommandOpen(true); }}>Back to the list</button>
               <button className="secondary" onClick={stopPreview}>Stop previewing</button>
             </div>
           )}

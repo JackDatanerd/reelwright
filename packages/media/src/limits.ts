@@ -14,6 +14,10 @@ export const LIMITS = {
   maxTranscribeAudioBytes: 40 * 1024 * 1024,
   /** Bodies of PUT /document are refused above this before parsing (matches DOCUMENT_LIMITS.maxBytes plus the envelope). */
   maxDocumentBodyBytes: 4_200_000,
+  /** Session 25: command bar requests (typed or spoken) one user may make in 24 hours. */
+  maxCommandsPerDay: 50,
+  /** Session 25: a spoken command (the browser stops at 15 s). */
+  maxVoiceBytes: 400_000,
 } as const;
 
 export const ALLOWED_EXTENSIONS = ["mp4", "mov", "webm"] as const;

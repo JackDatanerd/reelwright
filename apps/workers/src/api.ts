@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd } from "@reelwright/core";
+import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
-import type { Deps } from "./env";
+import type { CommandLog, Deps } from "./env";
 
 type Ctx = { Variables: { userId: string; token: string } };
 
@@ -225,6 +226,90 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     return c.json({ version });
   });
 
+  // ---- Session 25: command bar ----
+
+  /** Writes the log row first, then counts, so that requests sent together cannot slip past the daily limit. */
+  async function startCommand(d: Deps, entry: Omit<CommandLog, "outcome" | "input_tokens" | "output_tokens" | "audio_ms" | "cost_usd">): Promise<string | null> {
+    const now = d.now();
+    const id = await d.db.addCommandLog({ ...entry, outcome: "pending", input_tokens: null, output_tokens: null, audio_ms: null, cost_usd: null }, new Date(now).toISOString());
+    if ((await d.db.commandCountSince(entry.owner_id, new Date(now - 86_400_000).toISOString())) <= LIMITS.maxCommandsPerDay) return id;
+    await d.db.updateCommandLog(id, { outcome: "limit" });
+    return null;
+  }
+  /** A log that cannot be finished must not lose an answer that was already paid for. */
+  const finishCommand = async (d: Deps, id: string, patch: Partial<CommandLog>) => {
+    try { await d.db.updateCommandLog(id, patch); } catch (e) { console.error("command log", e instanceof Error ? e.message : "unknown"); }
+  };
+
+  // A sentence becomes a list of operations. Nothing is changed here: the browser shows them for review and applies them.
+  app.post("/api/projects/:projectId/command", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const raw = await readLimited(c.req.raw, 4096);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 400);
+    let body: { command?: unknown; expectedVersion?: unknown } | null;
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    const command = typeof body?.command === "string" ? body.command.trim() : "";
+    if (command === "" || command.length > COMMAND_LIMITS.maxCommandChars) return c.json({ error: "bad_request" }, 400);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (!d.planner) return c.json({ error: "command_not_configured" }, 503);
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    if (!row || row.owner_id !== c.get("userId")) return c.json({ error: "no_script" }, 409);
+    // Line numbers only mean something for the very version the person is looking at.
+    if (body!.expectedVersion !== row.version) return c.json({ error: "document_changed" }, 409);
+    const parsed = parseDocument(row.document);
+    if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
+    const context = commandContext(parsed.project, TEMPLATES);
+    if (!context.ok) return c.json({ error: context.reason }, 409);
+
+    const planner = d.planner;
+    const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "command", provider: planner.provider, model: planner.model });
+    if (!id) return c.json({ error: "command_limit" }, 429);
+    let reply;
+    try { reply = await planner.plan(commandPrompt(command, context.context)); } catch (e) {
+      console.error("planner", e instanceof Error ? e.message : "unknown");
+      await finishCommand(d, id, { outcome: "provider_error" });
+      return c.json({ error: "planner_unavailable" }, 502);
+    }
+    const price = findPlannerModel(planner.provider, planner.model);
+    const usage = { input_tokens: reply.inputTokens, output_tokens: reply.outputTokens, cost_usd: price ? planCostUsd(price, reply.inputTokens, reply.outputTokens) : null };
+    const plan = parsePlan(reply.text, parsed.project, TEMPLATES);
+    await finishCommand(d, id, { ...usage, outcome: !plan.ok ? "bad_output" : plan.operations.length ? "ok" : "refused" });
+    if (!plan.ok) return c.json({ error: "bad_plan" }, 422);
+    return c.json({ operations: plan.operations, version: row.version });
+  });
+
+  // A short recording becomes text, which the person can fix before sending it. Uses the transcriber of the clips.
+  app.post("/api/projects/:projectId/command/voice", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const mime = /^audio\/(webm|mp4|ogg)(;|$)/.exec(c.req.header("content-type") ?? "");
+    if (!mime) return c.json({ error: "bad_request" }, 400);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (!d.planner) return c.json({ error: "command_not_configured" }, 503);
+    const data = await readLimitedBytes(c.req.raw, LIMITS.maxVoiceBytes);
+    if (data === "too_large") return c.json({ error: "voice_too_long" }, 413);
+    if (data.byteLength === 0) return c.json({ error: "bad_request" }, 400);
+
+    const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "voice", provider: "elevenlabs", model: "scribe_v3" });
+    if (!id) return c.json({ error: "command_limit" }, 429);
+    let result;
+    try { result = await d.transcriber.transcribe({ audio: { data, filename: `command.${mime[1]}`, mimeType: `audio/${mime[1]}` } }); } catch (e) {
+      console.error("voice", e instanceof Error ? e.message : "unknown");
+      await finishCommand(d, id, { outcome: "provider_error" });
+      return c.json({ error: "voice_unavailable" }, 502);
+    }
+    const reported = (result.raw as { audio_duration_secs?: unknown } | null)?.audio_duration_secs;
+    const audioMs = Math.round(typeof reported === "number" ? reported * 1000 : result.words[result.words.length - 1]?.endMs ?? 0);
+    const text = result.words.map((w) => w.text).join(" ").trim().slice(0, COMMAND_LIMITS.maxCommandChars);
+    await finishCommand(d, id, { outcome: text ? "ok" : "refused", audio_ms: audioMs, cost_usd: (audioMs / 3_600_000) * VOICE_USD_PER_HOUR });
+    return c.json({ text });
+  });
+
   // ---- Session 8: export ----
 
   const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null }) => ({
@@ -365,9 +450,15 @@ function cors(origin: string): Record<string, string> {
 
 /** Read a request body as text, refusing more than `max` bytes without buffering the rest. */
 async function readLimited(req: Request, max: number): Promise<string | "too_large"> {
+  const bytes = await readLimitedBytes(req, max);
+  return bytes === "too_large" ? bytes : new TextDecoder().decode(bytes);
+}
+
+/** The body, given up on as soon as it passes `max`, whatever length the request declared. */
+async function readLimitedBytes(req: Request, max: number): Promise<Uint8Array | "too_large"> {
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > max) return "too_large";
-  if (!req.body) return "";
+  if (!req.body) return new Uint8Array();
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -381,5 +472,5 @@ async function readLimited(req: Request, max: number): Promise<string | "too_lar
   const all = new Uint8Array(total);
   let at = 0;
   for (const ch of chunks) { all.set(ch, at); at += ch.byteLength; }
-  return new TextDecoder().decode(all);
+  return all;
 }

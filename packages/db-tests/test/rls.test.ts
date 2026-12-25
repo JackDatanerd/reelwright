@@ -352,3 +352,16 @@ describe("Session 13 migration: audio assets", () => {
     await expect(as(null, "service_role", `update public.assets set kind = 'audio' where id = '${clip}'`)).rejects.toThrow(/check/);
   });
 });
+
+describe("Session 25 migration: command log", () => {
+  it("is written by the Worker only; users can neither read nor write it", async () => {
+    const p = await as(A, "authenticated", "insert into public.projects (name) values ('cmd') returning id");
+    const projectId = (p.rows[0] as { id: string }).id;
+    await as(null, "service_role", `insert into public.command_log (owner_id, project_id, kind, provider, model, outcome) values ('${A}', '${projectId}', 'command', 'anthropic', 'm', 'ok')`);
+    await expect(as(A, "authenticated", "select * from public.command_log")).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", "delete from public.command_log")).rejects.toThrow(/permission denied/);
+    // Deleting the project keeps the row, so the day's count and cost stay.
+    await as(A, "authenticated", `delete from public.projects where id = '${projectId}'`);
+    expect((await db.query("select count(*)::int as n, count(project_id)::int as p from public.command_log")).rows[0]).toEqual({ n: 1, p: 0 });
+  });
+});

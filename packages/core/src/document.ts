@@ -155,7 +155,8 @@ function parseSfx(raw: unknown, i: number): Sfx | string {
   const { id, builtin, assetId, licence, hitMs, gainDb, anchor } = raw;
   if (!isId(id) || !isMs(hitMs) || typeof gainDb !== "number" || !isRecord(anchor)) return `sfx[${i}] is invalid`;
   let at: Sfx["anchor"];
-  if (anchor.on === "beat" && isMs(anchor.atMs)) at = { on: "beat", atMs: anchor.atMs };
+  if (anchor.on === "start") at = { on: "start" };
+  else if (anchor.on === "beat" && isMs(anchor.atMs)) at = { on: "beat", atMs: anchor.atMs };
   else if (anchor.on === "cut" && isId(anchor.clipId) && isId(anchor.wordId)) at = { on: "cut", clipId: anchor.clipId, wordId: anchor.wordId };
   else return `sfx[${i}].anchor is invalid`;
   if (builtin !== undefined && assetId === undefined && isBuiltinSfx(builtin)) return { id, builtin, hitMs, anchor: at, gainDb };

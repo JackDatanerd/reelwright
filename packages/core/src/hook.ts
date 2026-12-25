@@ -38,9 +38,9 @@ export const HOOK_LIMITS = { minWords: 3, maxWords: 18, maxMs: 7000 } as const;
 const ENDS_SENTENCE = /[.?!…]["'”’)\]]*$/;
 const KIND_RANK: Record<HookKind, number> = { question: 0, number: 1, claim: 2 };
 
-interface Sentence { clip: Clip; words: Token[] }
+export interface Sentence { clip: Clip; words: Token[] }
 
-function sentencesOf(p: Project): Sentence[] {
+export function sentencesOf(p: Project): Sentence[] {
   const out: Sentence[] = [];
   for (const clip of p.sequence) {
     const a = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
@@ -97,13 +97,22 @@ export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
  */
 export function acceptHook(p: Project, c: Pick<HookCandidate, "clipId" | "firstTokenId" | "lastTokenId">): HookResult {
   const clip = p.sequence.find((x) => x.id === c.clipId);
+  if (clip && p.sequence[0] === clip && c.firstTokenId === clip.firstTokenId) return { project: p, changed: false, note: "already_first" };
+  return moveLineToStart(p, c);
+}
+
+/**
+ * The same move, for a line that may already start the video: it is then only split off, so that effects can be put on
+ * it alone. `hookClipId` is the clip that holds exactly this line.
+ */
+export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "firstTokenId" | "lastTokenId">): HookResult {
+  const clip = p.sequence.find((x) => x.id === c.clipId);
   if (!clip) return { project: p, changed: false, note: "unknown_line" };
   const a = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
   const b = p.tokens.findIndex((t) => t.id === clip.lastTokenId);
   const f = p.tokens.findIndex((t) => t.id === c.firstTokenId);
   const l = p.tokens.findIndex((t) => t.id === c.lastTokenId);
   if (f < a || l > b || f < 0 || l < f) return { project: p, changed: false, note: "unknown_line" };
-  if (p.sequence[0] === clip && f === a) return { project: p, changed: false, note: "already_first" };
 
   // A pause that clean-up shortened cannot be split exactly (its two halves play on either side of the cut). So the pauses at the
   // two edges of the line get their full length back for the split, and are shortened again at the new clip edges afterwards.
@@ -142,7 +151,7 @@ export function acceptHook(p: Project, c: Pick<HookCandidate, "clipId" | "firstT
       if (missing.length) cur = tightenPauses(cur, piece.id, missing);
     }
   }
-  if (cur === p) return { project: p, changed: false, note: "no_change" };
+  if (cur === p) return { project: p, changed: false, note: "no_change", hookClipId: hookId };
   return { project: cur, changed: true, hookClipId: hookId };
 }
 

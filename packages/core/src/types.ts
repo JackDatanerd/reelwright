@@ -108,7 +108,9 @@ export type SfxAnchor =
   /** The cut after this word of this line; it follows the cut through edits. */
   | { on: "cut"; clipId: string; wordId: string }
   /** A beat of the music: a timeline time, which edits do not move. */
-  | { on: "beat"; atMs: number };
+  | { on: "beat"; atMs: number }
+  /** Session 24: the very start of the video. */
+  | { on: "start" };
 
 /** Session 23: one sound effect (see sfx.ts). Exactly one of `builtin` and `assetId`. */
 export interface Sfx {

@@ -1,5 +1,5 @@
-// Session 23 (SPEC 13.9): sound effects. A sound is placed on a CUT (it follows that cut through edits) or on a BEAT
-// (a music time, which edits do not move). What "sits on" the mark is the sound's HIT POINT, a moment inside the file:
+// Session 23 (SPEC 13.9): sound effects. A sound is placed on a CUT (it follows that cut through edits), on a BEAT
+// (a music time, which edits do not move) or, since Session 24, on the START of the video. What "sits on" the mark is the sound's HIT POINT, a moment inside the file:
 // the start of an impact, the peak of a riser. Where each sound plays is worked out here, once; the preview and the
 // export both read that answer and use the same samples for the built-in sounds. Pure.
 import { cutsOf } from "./beat-cuts";
@@ -127,6 +127,11 @@ export function placeSfx(p: Project, tm: TimeMap = createTimeMap(p)): { placed: 
   const cuts = cutsOf(tm, p);
   for (const sfx of p.sfx) {
     const a = sfx.anchor;
+    if (a.on === "start") {
+      if (tm.duration > 0) placed.push({ sfx, atMs: 0, cut: false });
+      else lost.push(sfx);
+      continue;
+    }
     if (a.on === "beat") {
       if (a.atMs < tm.duration) placed.push({ sfx, atMs: a.atMs, cut: false });
       else lost.push(sfx);
@@ -210,7 +215,7 @@ function freeId(used: ReadonlySet<string>): string {
 }
 
 const sameAnchor = (a: SfxAnchor, b: SfxAnchor): boolean =>
-  a.on === "beat" ? b.on === "beat" && a.atMs === b.atMs : b.on === "cut" && a.clipId === b.clipId && a.wordId === b.wordId;
+  a.on === "start" ? b.on === "start" : a.on === "beat" ? b.on === "beat" && a.atMs === b.atMs : b.on === "cut" && a.clipId === b.clipId && a.wordId === b.wordId;
 
 /** Put one sound on each of `anchors`, in one step. Marks that already carry this sound are skipped. */
 export function addSfx(p: Project, sound: NewSound, anchors: readonly SfxAnchor[], gainDb: number = SFX_DEFAULT_GAIN_DB): SfxResult {
@@ -229,7 +234,7 @@ export function addSfx(p: Project, sound: NewSound, anchors: readonly SfxAnchor[
   const used = new Set(list.map((s) => s.id));
   let added = 0, taken = 0;
   for (const anchor of anchors) {
-    const there = anchor.on === "beat" ? Number.isInteger(anchor.atMs) && anchor.atMs >= 0 && anchor.atMs < tm.duration : cuts.some((c) => c.clipId === anchor.clipId && c.wordId === anchor.wordId);
+    const there = anchor.on === "start" ? tm.duration > 0 : anchor.on === "beat" ? Number.isInteger(anchor.atMs) && anchor.atMs >= 0 && anchor.atMs < tm.duration : cuts.some((c) => c.clipId === anchor.clipId && c.wordId === anchor.wordId);
     if (!there) return same(p, "bad_mark");
     if (list.some((s) => sfxKey(s) === sfxKey(source) && sameAnchor(s.anchor, anchor))) { taken++; continue; }
     if (list.length >= MAX_SFX) return same(p, "too_many");

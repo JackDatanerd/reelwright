@@ -1,7 +1,7 @@
 import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, ProjectRow, TranscriptRow } from "./env";
 
 /** The columns of `exports` the browser may select (not `document`). */
-const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,duration_ms,video_bytes,created_at,started_at,finished_at";
+const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at";
 
 /** Minimal PostgREST client (no SDK) so the Worker stays small and every request is explicit. */
 export function createDb(url: string, anonKey: string, serviceKey: string, fetchImpl: typeof fetch = fetch): Db & { verifyUser(token: string): Promise<string | null> } {
@@ -102,7 +102,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async createExportIfNone(a) {
       const r = await fetchImpl(rest("exports"), {
         method: "POST", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ project_id: a.projectId, owner_id: a.ownerId, doc_version: a.docVersion, document: a.document, ratio: a.ratio }),
+        body: JSON.stringify({ project_id: a.projectId, owner_id: a.ownerId, doc_version: a.docVersion, document: a.document, ratio: a.ratio, ...(a.opening ? { opening: a.opening } : {}) }),
       });
       if (r.status === 409) return null; // unique index: this project already has a live export
       return one<ExportRow>(r);

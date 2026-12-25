@@ -65,7 +65,7 @@ export function makeWorld() {
     // Session 8. The unique index "one live export per project" is mirrored here.
     async createExportIfNone(a) {
       if (exportRows.some((e) => e.project_id === a.projectId && (e.status === "queued" || e.status === "running"))) return null;
-      const row: ExportRow = { id: id(), project_id: a.projectId, owner_id: a.ownerId, status: "queued", attempts: 0, error: null, doc_version: a.docVersion, ratio: a.ratio, document: a.document, duration_ms: null, video_bytes: null, created_at: "2026-12-14T08:00:00Z", started_at: null, finished_at: null };
+      const row: ExportRow = { id: id(), project_id: a.projectId, owner_id: a.ownerId, status: "queued", attempts: 0, error: null, doc_version: a.docVersion, ratio: a.ratio, opening: a.opening ?? null, document: a.document, duration_ms: null, video_bytes: null, created_at: "2026-12-14T08:00:00Z", started_at: null, finished_at: null };
       exportRows.push(row); return { ...row };
     },
     async getExport(eid) { const e = exportRows.find((x) => x.id === eid); return e ? { ...e } : null; },

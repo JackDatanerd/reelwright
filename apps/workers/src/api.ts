@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, planAssetIds, type Ratio, SFX_MAX_MS, planSfxAssetIds } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument } from "@reelwright/core";
 import { planFor } from "./export";
 import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { Deps } from "./env";
@@ -227,8 +227,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
 
   // ---- Session 8: export ----
 
-  const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null }) => ({
-    id: e.id, status: e.status, attempts: e.attempts, error: e.error, docVersion: e.doc_version, ratio: e.ratio,
+  const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null }) => ({
+    id: e.id, status: e.status, attempts: e.attempts, error: e.error, docVersion: e.doc_version, ratio: e.ratio, opening: e.opening ?? null,
     durationMs: e.duration_ms, videoBytes: e.video_bytes, createdAt: e.created_at, finishedAt: e.finished_at,
   });
 
@@ -237,12 +237,13 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const d = getDeps();
     const projectId = c.req.param("projectId");
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
-    const raw = await readLimited(c.req.raw, 1024);
+    const raw = await readLimited(c.req.raw, 2048);
     if (raw === "too_large") return c.json({ error: "bad_request" }, 400);
     let expected: number | undefined;
     let ratio: Ratio = "9:16";
+    let opening: OpeningChoice | null = null;
     if (raw.trim() !== "") {
-      let body: { expectedVersion?: unknown; ratio?: unknown };
+      let body: { expectedVersion?: unknown; ratio?: unknown; opening?: unknown };
       try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
       if (typeof body !== "object" || body === null || Array.isArray(body)) return c.json({ error: "bad_request" }, 400);
       if (body.expectedVersion !== undefined) {
@@ -254,6 +255,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
         if (!isRatio(body.ratio)) return c.json({ error: "bad_request" }, 400);
         ratio = body.ratio;
       }
+      if (body.opening !== undefined) {
+        opening = parseOpeningChoice(body.opening);
+        if (!opening) return c.json({ error: "bad_request" }, 400);
+      }
     }
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
@@ -264,7 +269,19 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     // Refuse what could never render, now, so the person is told at once and not after a queue wait.
     const parsed = parseDocument(row.document);
     if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
-    const built = planFor(parsed.project, ratio);
+    // Session 24: an opening from the Hook lab is built HERE from the saved project, never sent by the browser, and the
+    // result is the snapshot that is rendered (and rendered again on a retry).
+    let toRender = parsed.project;
+    let document: unknown = row.document;
+    if (opening) {
+      const made = buildOpening(parsed.project, opening);
+      if (!made.ok || !made.changed) return c.json({ error: "opening_unavailable" }, 422);
+      const checked = parseDocument(JSON.parse(JSON.stringify(serializeDocument(made.project))));
+      if (!checked.ok) return c.json({ error: "opening_unavailable" }, 422);
+      toRender = checked.project;
+      document = serializeDocument(toRender);
+    }
+    const built = planFor(toRender, ratio);
     if (!built.ok) return c.json({ error: built.error }, 422);
     for (const id of planAssetIds(built.plan)) {
       const a = await d.db.getAsset(id);
@@ -274,10 +291,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
-    const created = await d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document: row.document, ratio });
+    const created = await d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}) });
     if (!created) return c.json({ error: "already_running" }, 409);
     await d.enqueue({ exportId: created.id });
-    return c.json({ exportId: created.id, status: created.status }, 202);
+    // `opening` is echoed so a new web app can tell it is not talking to an older Worker, which would ignore it.
+    return c.json({ exportId: created.id, status: created.status, ...(opening ? { opening: opening.kind } : {}) }, 202);
   });
 
   app.get("/api/projects/:projectId/exports", async (c) => {
@@ -314,7 +332,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (e.status !== "done") return c.json({ error: "not_ready" }, 409);
     const prefix = exportPrefix(e.owner_id, e.project_id, e.id);
     const ttl = LIMITS.playbackTtlSec;
-    const shape = e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`;
+    const shape = `${e.opening ? `-${e.opening}-opening` : ""}${e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`}`;
     const [videoUrl, srtUrl, vttUrl, loudBytes] = await Promise.all([
       d.storage.presignGet(keys.exportVideo(prefix), ttl, `reelwright-export${shape}.mp4`),
       d.storage.presignGet(keys.exportSrt(prefix), ttl, `reelwright-captions${shape}.srt`),

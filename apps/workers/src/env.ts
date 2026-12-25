@@ -57,6 +57,8 @@ export interface ExportStatusRow {
   id: string; project_id: string; owner_id: string; status: ExportStatus; attempts: number; error: string | null; doc_version: number;
   /** Session 17: "9:16", "4:5" or "1:1". */
   ratio: string;
+  /** Session 24: which Hook lab opening this export is; null = the project as it is. */
+  opening: string | null;
  
   duration_ms: number | null; video_bytes: number | null; created_at: string; started_at: string | null; finished_at: string | null;
 }
@@ -97,7 +99,7 @@ export interface Db {
    */
   // Session 8. Service role unless it says "user".
   /** null when the project already has a live export (the database refuses a second one). */
-  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string }): Promise<ExportRow | null>;
+  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string; opening?: string }): Promise<ExportRow | null>;
   getExport(id: string): Promise<ExportRow | null>;
   updateExport(id: string, patch: Record<string, unknown>): Promise<void>;
   /** Reads with the USER's token (row-level security decides what exists). */

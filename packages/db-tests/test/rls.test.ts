@@ -269,6 +269,17 @@ describe("exports (Session 8)", () => {
     await expect(as(A, "authenticated", `update public.exports set ratio = '9:16' where id = '${ex}'`)).rejects.toThrow(/permission denied/);
   });
 
+  it("an export can be a Hook lab opening: none unless said, only the three, readable by its owner (Session 24)", async () => {
+    expect(await rows(A, "authenticated", `select opening from public.exports where id = '${ex}'`)).toEqual([{ opening: null }]);
+    await expect(as(null, "service_role", `update public.exports set opening = 'other' where id = '${ex}'`)).rejects.toThrow(/check constraint/);
+    for (const k of ["command", "result", "object"]) {
+      await sa(`update public.exports set opening = '${k}' where id = '${ex}'`);
+      expect(await rows(A, "authenticated", `select opening from public.exports where id = '${ex}'`)).toEqual([{ opening: k }]);
+    }
+    await expect(as(A, "authenticated", `update public.exports set opening = null where id = '${ex}'`)).rejects.toThrow(/permission denied/);
+    await sa(`update public.exports set opening = null where id = '${ex}'`);
+  });
+
   it("an export's owner must be the project's owner", async () => {
     await expect(as(null, "service_role", insertExport(pb, A))).rejects.toThrow(/export owner must equal project owner/);
   });

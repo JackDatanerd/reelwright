@@ -136,6 +136,7 @@ function Inner() {
       {progress !== null && <p><progress value={progress} max={1} /> {Math.round(progress * 100)}%</p>}
       {msg && <p className="error" role="alert">{msg}</p>}
       <h2>Music</h2>
+      <p className="muted">Sound effects of your own (10 seconds or less) are uploaded here too.</p>
       <div className="row">
         <input ref={musicInput} type="file" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav,audio/ogg,.mp3,.m4a,.wav,.ogg" disabled={progress !== null}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f, true); }} aria-label="Choose a music file" />

@@ -6,6 +6,7 @@ import {
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
+  addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit,
   HOOK_CHECK_LIMITS, hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput, segmentSource
 } from "@reelwright/core";
@@ -47,6 +48,10 @@ import { BOX_TEXT, fixForZone, makeMeasure, nudgeBox, ownBox, touchesZone, type 
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
 import { BeatPanel } from "./beat-panel";
 import { BrollPanel } from "./broll-panel";
+import { SfxPanel, type CutChoice } from "./sfx-panel";
+import { useSfxPreview } from "../../lib/use-sfx";
+import { SFX_NAME, SFX_TEXT, type Cue } from "../../lib/sfx";
+import { decodeMono, SAMPLE_RATE } from "../../lib/beats";
 import type { BrollFile } from "../../lib/broll";
 import { useBeats } from "../../lib/use-beats";
 
@@ -97,6 +102,12 @@ const NO_CAPTIONS: readonly Caption[] = [];
 const NO_MUSIC: readonly MusicFile[] = [];
 const NO_TARGETS: readonly PasteTarget[] = [];
 const NO_VIDEOS: readonly BrollFile[] = [];
+
+/** A sound effect that hits earlier than anything in the clip's own sound is the first hit. */
+function withEffectHit<T extends { soundHitMs?: number | null }>(measured: T, effectMs: number | undefined): T {
+  if (effectMs === undefined || effectMs > HOOK_CHECK_LIMITS.soundByMs) return measured;
+  return { ...measured, soundHitMs: Math.min(measured.soundHitMs ?? effectMs, effectMs) };
+}
 
 function fmt(ms: number): string {
   const s = Math.max(0, Math.round(ms / 100) / 10);
@@ -216,6 +227,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const musicNow = shownProject?.music && !raw ? shownProject.music : null;
   const musicPreview = useMusicPreview({
     music: musicNow, blocks: duckBlocks, durationMs: derived.timeMap?.duration ?? 0, playing: player.playing, at: player.at, rate: player.rate,
+    fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
+  });
+  // Sound effects (Session 23): where each one plays, worked out the same way as for the export.
+  const sfx = useMemo(() => (shownProject && !raw && derived.timeMap ? placeSfx(shownProject, derived.timeMap) : { placed: [], lost: [] }), [shownProject, raw, derived.timeMap]);
+  const sfxCues = useMemo((): Cue[] => sfx.placed.map(({ sfx: s, atMs }) => ({ id: s.id, key: sfxKey(s), atMs, hitMs: s.hitMs, gainDb: s.gainDb })), [sfx]);
+  const sfxPreview = useSfxPreview({
+    cues: sfxCues, playing: player.playing, at: player.at, rate: player.rate,
     fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
   });
   // Beats (Session 19): derived from the music track, never saved.
@@ -381,7 +399,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (opening || over(total - 80, total)) { delete out.loop; out.why!.loop = BROLL_HIDES; }
     return out;
   }, [measured, broll, segments]);
-  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...shownMeasured, ...(lastCutOffMs === undefined ? {} : { lastCutOffMs }) }), [captions, shownMeasured, lastCutOffMs]);
+  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...withEffectHit(shownMeasured, sfx.placed[0]?.atMs), ...(lastCutOffMs === undefined ? {} : { lastCutOffMs }) }), [captions, shownMeasured, lastCutOffMs, sfx]);
   const pacing = useMemo(() => pacingReport(pacingPieces(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; }), broll)), [segments, reframeOf, broll]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
@@ -540,6 +558,35 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     }
     return out;
   }, [project]);
+
+  // Sound effects (Session 23): each change is one undo step.
+  const sfxDone = (r: SfxResult, done: string) => {
+    if (!history || raw || previewing) return;
+    setMsg("");
+    if (r.changed) { setNote(done); setHistory(commit(history, r.project)); } else setNote(r.note && r.note !== "no_change" ? SFX_MESSAGE[r.note] : "");
+  };
+  const cutChoices = useMemo((): CutChoice[] => {
+    if (!shownProject || raw || !derived.timeMap) return [];
+    const word = new Map(shownProject.tokens.map((t) => [t.id, t.text ?? ""]));
+    return cutsOf(derived.timeMap, shownProject).flatMap((c) => (c.wordId ? [{ clipId: c.clipId, wordId: c.wordId, atMs: c.at, word: word.get(c.wordId) ?? "" }] : []));
+  }, [shownProject, raw, derived.timeMap]);
+  const total = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
+  const nearest = beats ? nearestBeat(beats, player.timelineMs) : null;
+  const sfxBeat = nearest !== null && nearest < total ? nearest : null;
+  const offBeat = useMemo(() => new Set(beatState.kind === "working" ? [] : sfx.placed.filter((x) => !x.cut && !(beats && onBeat(beats, x.atMs))).map((x) => x.sfx.id)), [sfx, beats, beatState.kind]);
+  const placeSounds = (sound: NewSound, where: CutChoice[] | { beatMs: number }, gainDb: number) => {
+    // The newest history: finding an uploaded file's hit point takes a moment.
+    const h = histRef.current;
+    if (!h) return;
+    const anchors = Array.isArray(where) ? where.map((c) => ({ on: "cut" as const, clipId: c.clipId, wordId: c.wordId })) : [{ on: "beat" as const, atMs: where.beatMs }];
+    sfxDone(addSfx(h.present, sound, anchors, gainDb), "Added the sound effect. Undo removes it.");
+  };
+  const findHit = async (assetId: string): Promise<number | null> => {
+    try {
+      const url = (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl;
+      return detectHitMs(await decodeMono(url), SAMPLE_RATE);
+    } catch { setNote(SFX_TEXT.readFailed); return null; }
+  };
 
   // How long each shortened pause now plays, for the script.
   const shortened = useMemo(() => {
@@ -928,6 +975,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <h2>Music</h2>
                 <MusicPanel project={history.present} files={musicFiles} setTrack={chooseTrack} setLevels={chooseLevels} problem={musicPreview.problem ? MUSIC_TEXT.playFailed : ""} />
               </section>
+              <section aria-label="Sound effects">
+                <h2>Sound effects</h2>
+                <SfxPanel project={history.present} files={musicFiles} cuts={cutChoices} beatMs={sfxBeat} placed={sfx.placed} lost={sfx.lost} offBeat={offBeat} disabled={!!raw || !!previewing}
+                  findHit={findHit} add={placeSounds} change={(id, c) => sfxDone(updateSfx(history.present, id, c), "")} remove={(id) => sfxDone(removeSfx(history.present, id), "Removed the sound effect. Undo brings it back.")}
+                  goTo={(ms) => void player.seek(ms)} problem={sfxPreview.problem ? SFX_TEXT.playFailed : ""} />
+              </section>
               {musicNow && (
                 <section aria-label="Beats">
                   <h2>Beats</h2>
@@ -953,6 +1006,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         </div>
         {history && !raw && derived.timeMap && shownProject && (
           <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
+            sfx={sfx.placed.map((x) => ({ id: x.sfx.id, at: x.atMs, hitMs: x.sfx.hitMs, name: x.sfx.builtin ? SFX_NAME[x.sfx.builtin] : musicFiles.find((f) => f.id === x.sfx.assetId)?.filename ?? "Sound" }))}
             music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
             select={setClipPick} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} />
         )}

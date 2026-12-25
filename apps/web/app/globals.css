@@ -146,6 +146,12 @@ details.help summary { cursor: pointer; color: var(--fg-muted); }
 .tl-music-label { position: absolute; left: 8px; top: 2px; font-size: .7rem; white-space: nowrap; z-index: 1; }
 .tl-duck { position: absolute; bottom: 0; height: 6px; background: color-mix(in srgb, var(--accent-text) 70%, transparent); border-radius: 2px; }
 
+/* Session 23: the sound effects lane. Each mark's left edge is where the sound hits. */
+.tl-sfx { margin-top: 3px; min-width: 100%; height: 22px; position: relative; }
+.tl-sfx-mark { position: absolute; top: 0; height: 100%; max-width: 90px; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .7rem; line-height: 20px; border: 1px solid var(--line); border-left: 3px solid var(--accent-text); border-radius: 0 6px 6px 0; background: var(--surface-2); color: inherit; }
+ul.list.sfx-list li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.sfx-list input[type=number] { width: 6em; }
+
 /* Session 14: reframe. A diamond on a clip block marks a crop position; the panel's key list is the editable form. */
 .tl-key { position: absolute; top: 3px; width: 8px; height: 8px; margin-left: -4px; background: var(--accent-text); transform: rotate(45deg); pointer-events: none; }
 .reframe { display: flex; flex-direction: column; gap: var(--space-2); }

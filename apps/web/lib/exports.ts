@@ -33,6 +33,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   too_many_captions: "There are too many captions to render.",
   invalid_project: "This project has a problem that stops it from being rendered. Reload the page.",
   asset_not_ready: "One of your clips is not ready (still processing, or failed). Wait for it, or remove it.",
+  sfx_too_long: "A sound effect file is longer than 10 seconds. Remove that effect.",
   // from the API
   no_document: "Nothing is saved yet. Edit the script first.",
   document_changed: "The project changed since the page loaded. Reload the page, then export again.",

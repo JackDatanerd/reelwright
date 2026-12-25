@@ -2,7 +2,7 @@
 // worked out in the browser from the preview copy and remembered in this browser, per file and detector version.
 import { BEAT_DETECTOR_VERSION, type BeatGrid } from "@reelwright/core";
 
-const SAMPLE_RATE = 22050;
+export const SAMPLE_RATE = 22050;
 
 export type BeatState =
   | { kind: "off" }

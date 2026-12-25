@@ -31,6 +31,8 @@ export interface TimelineProps {
   music?: { name: string; durationMs: number | null; blocks: readonly Span[]; duckOn: boolean; gainDb: number } | null;
   /** Session 21: the B-roll lane above the clips. */
   broll?: ReadonlyArray<{ id: string; start: number; end: number; name: string }>;
+  /** Session 23: the sound effects lane under the music. `at` is the mark; the sound starts `hitMs` before it. */
+  sfx?: ReadonlyArray<{ id: string; at: number; hitMs: number; name: string }>;
   /** Session 19: beat times of the music track, drawn as marks on the clips. */
   beats?: readonly number[];
   /** Session 19: a click on the timeline also snaps to beats. */
@@ -39,7 +41,7 @@ export interface TimelineProps {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], beats = [], snapBeats = false, ratio = "9:16" }: TimelineProps) {
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16" }: TimelineProps) {
   const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
   const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
   const widths = useRef(new Map<string, number>());
@@ -163,6 +165,14 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
             </div>
           );
         })()}
+        {sfx.length > 0 && (
+          <div className="tl-sfx" style={{ width: `${Math.max(1, zoom) * 100}%` }} data-testid="sfx-lane" role="group" aria-label="Sound effects lane">
+            {sfx.map((s) => (
+              <button key={s.id} className="tl-sfx-mark" style={{ left: `${(s.at / total) * 100}%` }} data-ms={s.at}
+                title={`${s.name} at ${seconds(s.at)}`} aria-label={`Sound effect ${s.name} at ${seconds(s.at)}`} onClick={() => seek(Math.max(0, s.at - s.hitMs))}>{s.name}</button>
+            ))}
+          </div>
+        )}
       </div>
       <p className="muted tl-help">
         {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (it snaps to clip edges{snapBeats && beats.length ? ", caption starts and beats" : " and caption starts"}).

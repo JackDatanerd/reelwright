@@ -4,10 +4,11 @@ import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
 import { LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
+import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
-import type { Clip, MusicSettings, Project, Token, Overlay, Sfx } from "./types";
+import type { Clip, MusicSettings, Project, Publish, Token, Overlay, Sfx } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
 // browser through the API with an optimistic version check, so it must be parsed as UNTRUSTED input:
@@ -165,6 +166,25 @@ function parseSfx(raw: unknown, i: number): Sfx | string {
   return { id, assetId, licence: cleanLicence(licence), hitMs, anchor: at, gainDb };
 }
 
+/** Session 26. */
+function parsePublish(raw: unknown): Publish | string {
+  if (!isRecord(raw)) return "publish is invalid";
+  const { title, caption, hashtags, cover, coverTitle } = raw;
+  if (typeof title !== "string" || title.length > PUBLISH_LIMITS.titleChars) return "publish.title is invalid";
+  if (typeof caption !== "string" || caption.length > PUBLISH_LIMITS.postChars) return "publish.caption is invalid";
+  if (!Array.isArray(hashtags) || hashtags.length > PUBLISH_LIMITS.hashtags || !hashtags.every((t) => typeof t === "string" && t.length <= PUBLISH_LIMITS.hashtagChars)) return "publish.hashtags is invalid";
+  const out: Publish = { title, caption, hashtags: parseHashtags((hashtags as string[]).join(" ")) };
+  if (cover !== undefined) {
+    if (!isRecord(cover) || !isId(cover.clipId) || !isId(cover.assetId) || !isMs(cover.srcMs)) return "publish.cover is invalid";
+    out.cover = { clipId: cover.clipId, assetId: cover.assetId, srcMs: cover.srcMs };
+  }
+  if (coverTitle !== undefined) {
+    if (typeof coverTitle !== "boolean") return "publish.coverTitle is invalid";
+    if (coverTitle) out.coverTitle = true;
+  }
+  return out;
+}
+
 /** Session 13. Absent or null means no music. */
 export function parseMusic(raw: unknown): MusicSettings | null | string {
   if (raw === null || raw === undefined) return null;
@@ -231,6 +251,11 @@ export function parseDocument(input: unknown): ParseResult {
   const project: Project = { tokens, sequence, music, captionStyle: JSON.parse(JSON.stringify(p.captionStyle)) as Record<string, unknown>, version: p.version };
   if (overlays.length) project.overlays = overlays;
   if (sfx.length) project.sfx = sfx;
+  if (p.publish !== undefined) {
+    const publish = parsePublish(p.publish);
+    if (typeof publish === "string") return bad(publish);
+    project.publish = publish;
+  }
   if (p.audio !== undefined) {
     if (!isRecord(p.audio) || typeof p.audio.loudness !== "boolean" || typeof p.audio.denoise !== "boolean") return bad("audio is invalid");
     project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };

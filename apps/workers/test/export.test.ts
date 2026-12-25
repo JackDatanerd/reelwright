@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { buildTokens, createClip, emptyProject, parseExportPlan, type Project } from "@reelwright/core";
+import { buildTokens, createClip, emptyProject, parseDocument, parseExportPlan, renderKey, setPublish, type Project } from "@reelwright/core";
 import { assetPrefix, exportPrefix, keys, type ExportRunResult } from "@reelwright/media";
 import { createApi } from "../src/api";
 import { EXPORT_MAX_ATTEMPTS, handleExport } from "../src/export";
@@ -347,5 +347,33 @@ describe("output shapes (Session 17)", () => {
     for (const ratio of ["16:9", "", 1, null]) expect((await start(U1, { ratio })).status).toBe(400);
     expect(w.exportRows).toHaveLength(0);
     expect(w.queue).toHaveLength(0);
+  });
+});
+
+describe("downloads also say what the video was made from (Session 26)", () => {
+  const load = () => { const r = parseDocument(w.documents[0]!.document); if (!r.ok) throw new Error(r.reason); return r.project; };
+  const downloads = async (id: string) => json(await call("GET", `/api/exports/${id}/downloads`, U1));
+
+  it("matches the project after the post details are edited, and not after the captions are", async () => {
+    const id = await startOk();
+    w.exportRows[0]!.status = "done";
+    const key = (await downloads(id)).renderKey;
+    expect(key).toBe(renderKey(load()));
+    setDoc(4);
+    expect(renderKey(setPublish(load(), { caption: "New words for the post" }))).toBe(key);
+    setDoc(5, { templateId: "subtitle" });
+    expect(renderKey(load())).not.toBe(key);
+    expect((await downloads(id)).renderKey).toBe(key); // still what was rendered
+  });
+  it("is null for a Hook lab opening, and when the snapshot cannot be read", async () => {
+    const id = await startOk();
+    w.exportRows[0]!.status = "done";
+    w.exportRows[0]!.document = { schemaVersion: 1, project: "damaged" };
+    const b = await downloads(id);
+    expect(b.renderKey).toBeNull();
+    expect(b.videoUrl).toBeTruthy();
+    w.exportRows[0]!.document = doc(3);
+    w.exportRows[0]!.opening = "command";
+    expect((await downloads(id)).renderKey).toBeNull();
   });
 });

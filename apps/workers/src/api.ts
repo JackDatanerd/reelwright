@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -418,16 +418,25 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const prefix = exportPrefix(e.owner_id, e.project_id, e.id);
     const ttl = LIMITS.playbackTtlSec;
     const shape = `${e.opening ? `-${e.opening}-opening` : ""}${e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`}`;
-    const [videoUrl, srtUrl, vttUrl, loudBytes] = await Promise.all([
+    // Session 26: a fingerprint of what THIS video shows, so the browser can tell whether the project's picture or sound
+    // has changed since (editing the post text has not). The snapshot is read with the service role, after the owner check above.
+    const madeFrom = async (): Promise<string | null> => {
+      if (e.opening) return null;
+      const row = await d.db.getExport(exportId);
+      const parsed = row ? parseDocument(row.document) : null;
+      return parsed?.ok ? renderKey(parsed.project) || null : null;
+    };
+    const [videoUrl, srtUrl, vttUrl, loudBytes, key] = await Promise.all([
       d.storage.presignGet(keys.exportVideo(prefix), ttl, `reelwright-export${shape}.mp4`),
       d.storage.presignGet(keys.exportSrt(prefix), ttl, `reelwright-captions${shape}.srt`),
       d.storage.presignGet(keys.exportVtt(prefix), ttl, `reelwright-captions${shape}.vtt`),
       d.storage.getBytes(keys.exportLoudness(prefix)).catch(() => null),
+      madeFrom().catch(() => null),
     ]);
     // What the finished file measures. Re-checked here: the browser never receives anything that is not a valid report; null = not measured.
     let loudness: ReturnType<typeof parseExportLoudness> = null;
     if (loudBytes) { try { loudness = parseExportLoudness(JSON.parse(new TextDecoder().decode(loudBytes))); } catch { loudness = null; } }
-    return c.json({ videoUrl, srtUrl, vttUrl, expiresInSec: ttl, loudness });
+    return c.json({ videoUrl, srtUrl, vttUrl, expiresInSec: ttl, loudness, renderKey: key });
   });
 
   app.notFound((c) => c.json({ error: "not_found" }, 404));

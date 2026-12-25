@@ -1,0 +1,107 @@
+// Session 26 (SPEC 13.12): what is prepared for a post: a title, the post text, hashtags and a cover frame.
+// Nothing here posts anywhere. The person saves the video and posts it in the platform's own app.
+// None of it changes the video, which is why "is this export still current?" is asked of renderKey, not of the version.
+import { parseDocument, serializeDocument } from "./document";
+import type { TimeMap } from "./timemap";
+import { segmentSource } from "./timemap";
+import type { Project, Publish, PublishCover } from "./types";
+
+export const PUBLISH_LIMITS = {
+  titleChars: 150,
+  /** TikTok's posting API documents 2200 UTF-16 units for the post text; the app may allow more. Counted as `.length`. */
+  postChars: 2200,
+  hashtags: 30,
+  hashtagChars: 100,
+} as const;
+
+export const EMPTY_PUBLISH: Publish = { title: "", caption: "", hashtags: [] };
+
+/** "#Food, street_food  #food" -> ["Food", "street_food"]. Letters, marks, numbers and _ only; first spelling wins. */
+export function parseHashtags(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split(/[\s,#]+/u)) {
+    const tag = raw.replace(/[^\p{L}\p{M}\p{N}_]/gu, "").slice(0, PUBLISH_LIMITS.hashtagChars);
+    const key = tag.toLowerCase();
+    if (!tag || seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length === PUBLISH_LIMITS.hashtags) break;
+  }
+  return out;
+}
+
+/** The text to paste into the post: the caption, then the hashtags on their own line. */
+export function postText(p: Pick<Publish, "caption" | "hashtags">): string {
+  const tags = p.hashtags.map((t) => `#${t}`).join(" ");
+  return [p.caption.trim(), tags].filter(Boolean).join("\n\n");
+}
+
+const isEmpty = (p: Publish): boolean => !p.title && !p.caption && p.hashtags.length === 0 && !p.cover && !p.coverTitle;
+
+/** What one edit may change; `undefined` takes the cover or the title-on-cover away. */
+export type PublishChange = Partial<Pick<Publish, "title" | "caption" | "hashtags">> & { cover?: PublishCover | undefined; coverTitle?: true | undefined };
+
+/** One edit: cuts to the limits, and returns the same object when nothing changes. Empty means the field is removed. */
+export function setPublish(project: Project, change: PublishChange): Project {
+  const now = project.publish ?? EMPTY_PUBLISH;
+  const merged = { ...now, ...change };
+  const next: Publish = {
+    title: merged.title.slice(0, PUBLISH_LIMITS.titleChars),
+    caption: merged.caption.slice(0, PUBLISH_LIMITS.postChars),
+    hashtags: parseHashtags(merged.hashtags.join(" ")),
+    ...(merged.cover ? { cover: merged.cover } : {}),
+    ...(merged.coverTitle ? { coverTitle: true as const } : {}),
+  };
+  if (JSON.stringify(next) === JSON.stringify(now)) return project;
+  const out: Project = { ...project, version: project.version + 1 };
+  if (isEmpty(next)) delete out.publish;
+  else out.publish = next;
+  return out;
+}
+
+/** The cover as a source moment, so that edits move it with the words around it. null = `atMs` is outside the video. */
+export function coverAt(tm: TimeMap, atMs: number): PublishCover | null {
+  const s = tm.segments.find((x) => atMs >= x.tlStart && atMs < x.tlEnd) ?? (atMs >= tm.duration ? tm.segments[tm.segments.length - 1] : undefined);
+  if (!s) return null;
+  const srcMs = Math.round(segmentSource(s, Math.min(atMs, s.tlEnd)));
+  return { clipId: s.clipId, assetId: s.assetId, srcMs: Math.max(s.srcStart, Math.min(srcMs, s.srcEnd - 1)) };
+}
+
+/** Where the chosen cover is in the video now; null = that moment has been cut. */
+export function coverTime(tm: TimeMap, cover: PublishCover): number | null {
+  // The same line first; after a split the line has a new id, so any line that still shows that moment will do.
+  const has = (s: TimeMap["segments"][number]) => s.assetId === cover.assetId && cover.srcMs >= s.srcStart && cover.srcMs < s.srcEnd;
+  const s = tm.segments.find((x) => x.clipId === cover.clipId && has(x)) ?? tm.segments.find(has);
+  return s ? tm.toTimeline(s.clipId, cover.srcMs, "start") : null;
+}
+
+/** Object keys in a fixed order, so that equal content gives equal text. */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+  if (typeof v === "object" && v !== null) {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stable(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+/**
+ * A fingerprint of everything in a project that can change the exported video: all of it except the autosave version
+ * and the post details. Both sides go through the document parser first, so the Worker's saved snapshot and the
+ * browser's project agree. "" = not a valid project.
+ */
+export function renderKey(project: Project): string {
+  const parsed = parseDocument(serializeDocument(project));
+  if (!parsed.ok) return "";
+  const { version: _v, publish: _p, ...rest } = parsed.project;
+  const text = stable(rest);
+  // FNV-1a, twice with different starts. Not for security: only to notice a change.
+  let a = 0x811c9dc5, b = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x85ebca6b);
+  }
+  return `${text.length}-${(a >>> 0).toString(16)}-${(b >>> 0).toString(16)}`;
+}

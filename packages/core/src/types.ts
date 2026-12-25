@@ -126,6 +126,20 @@ export interface Sfx {
   gainDb: number;
 }
 
+/** Session 26: the frame chosen as the cover, as a moment of the SOURCE (see publish.ts). */
+export interface PublishCover { clipId: string; assetId: string; srcMs: number }
+
+/** Session 26: what is prepared for a post. It never changes the video. */
+export interface Publish {
+  /** Drawn on the cover when `coverTitle` is on. */
+  title: string;
+  caption: string;
+  /** Without "#". */
+  hashtags: string[];
+  cover?: PublishCover;
+  coverTitle?: true;
+}
+
 /** Session 21: a second picture over the voice, on some words of one clip (see broll.ts). */
 export interface Overlay {
   id: string;
@@ -159,6 +173,8 @@ export interface Project {
   overlays?: Overlay[];
   /** Session 23: sound effects. Absent = none. */
   sfx?: Sfx[];
+  /** Session 26: title, post text and cover. Absent = none. */
+  publish?: Publish;
 }
 
 export function emptyProject(): Project {

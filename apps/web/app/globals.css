@@ -230,3 +230,14 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .command-list { list-style: none; margin: 0 0 var(--space-3); padding: 0; }
 .command-list label { display: flex; gap: var(--space-3); align-items: baseline; padding: 4px 0; }
 .command-close { margin-top: var(--space-3); }
+
+/* Export for TikTok (Session 26). Uses the Hook lab's screen and cards. */
+.tiktok .export h2 { display: none; }
+.tiktok .field { display: grid; gap: var(--space-1); margin-bottom: var(--space-2); }
+.tiktok input[type="text"], .tiktok textarea { box-sizing: border-box; width: 100%; font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface-2); color: inherit; resize: vertical; }
+.tiktok .check { margin: var(--space-2) 0; }
+.tiktok-video { display: block; width: min(220px, 100%); aspect-ratio: 9 / 16; margin: var(--space-2) auto; background: #000; border-radius: var(--radius-m); }
+.tiktok-cover { position: relative; width: min(220px, 100%); margin: var(--space-2) auto; }
+.tiktok-cover[hidden] { display: none; }
+.tiktok-cover canvas { display: block; width: 100%; height: auto; background: #000; border-radius: var(--radius-m); }
+.tiktok-crop { position: absolute; left: 0; right: 0; box-sizing: border-box; background: var(--scrim); border-block: 1px dashed var(--accent); pointer-events: none; }

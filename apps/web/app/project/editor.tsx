@@ -5,7 +5,7 @@ import {
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
-  fxSpans, missingTriggers, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
+  fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource
@@ -18,6 +18,8 @@ import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
+import { TikTokScreen } from "./tiktok-screen";
+import { exportIsStale } from "../../lib/publish";
 import { CommandBar } from "./command-bar";
 import { EffectsPanel, type FxChange } from "./effects-panel";
 import { SpeedPanel } from "./speed-panel";
@@ -732,6 +734,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   };
   const stopPreview = () => { player.pause(); setPreview(null); afterSegments.current = () => void player.seek(0); };
 
+  // Export for TikTok (Session 26). The post details are part of the project; they never change the video.
+  const [tiktokOpen, setTiktokOpen] = useState(false);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const openTiktok = () => { player.pause(); setPick(null); setRaw(null); setExportOpen(false); if (previewing) stopPreview(); setTiktokOpen(true); };
+  const closeTiktok = () => { setTiktokOpen(false); setTimeout(() => exportButton.current?.focus()); };
+  const changePublish = useCallback((change: PublishChange) => setHistory((h) => h && commit(h, setPublish(h.present, change))), []);
+  // Worked out only when something has to be compared with it.
+  const keyNow = useMemo(() => { let k: string | null = null; return () => (k ??= project ? renderKey(project) : ""); }, [project]);
+
   // The command bar (Session 25). Its changes are worked out first; applying them is one commit.
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandNext, setCommandNext] = useState<Project | null>(null);
@@ -765,8 +776,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     });
   }, []);
 
-  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen, commandOpen, openCommand });
-  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen, commandOpen, openCommand };
+  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || tiktokOpen, commandOpen, openCommand });
+  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || tiktokOpen, commandOpen, openCommand };
   useEffect(() => {
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
     // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
@@ -774,7 +785,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const down = (e: KeyboardEvent) => {
       // Ctrl/Cmd+K opens the command bar from anywhere, also from a text field.
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k" && !keys.current.labOpen) { e.preventDefault(); if (!keys.current.commandOpen) keys.current.openCommand(); return; }
-      if (typing(e.target) || keys.current.labOpen || keys.current.commandOpen) return; // the Hook lab and the command bar cover the editor: its keys do nothing there
+      if (typing(e.target) || keys.current.labOpen || keys.current.commandOpen) return; // the Hook lab, the TikTok screen and the command bar cover the editor: its keys do nothing there
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
         if (k !== "z" && k !== "y") return;
@@ -828,12 +839,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <ThemeSwitch />
         <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
         <button className="secondary" disabled={!ready} onClick={openCommand} title="Ctrl/Cmd+K">Command</button>
-        <button aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
-        {ready && history && (
+        <button ref={exportButton} aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
+        {/* Not while the TikTok screen is open: it has its own, and this one reads the list afresh afterwards. */}
+        {ready && history && !tiktokOpen && (
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
             <ExportPanel ratio={ratio} onMeasured={setLastExport} projectId={projectId} ready={save === "saved" && !raw && !derived.error && !!derived.timeMap}
               whyNot={raw ? "Go back to the script to export." : derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
-              savedVersion={() => saver.current?.version() ?? null} />
+              savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} />
+            <p><button className="secondary" disabled={!derived.timeMap} onClick={openTiktok}>Export for TikTok…</button> <span className="muted">Cover, caption and checks.</span></p>
           </div>
         )}
       </header>
@@ -847,6 +860,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <HookLab project={history.present} videos={videos.filter((v) => v.status === "ready")} beats={beats} fontEpoch={font.epoch} ratio={ratio}
           saved={save === "saved"} savedVersion={() => saver.current?.version() ?? null} exports={openingExports}
           onUse={useOpening} onPreview={previewOpening} onClose={() => setLabOpen(false)} picks={labPicks} setPicks={setLabPicks} />
+      )}
+
+      {tiktokOpen && history && (
+        <TikTokScreen projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
+          whyNot={derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
+          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={font.epoch} onMeasured={setLastExport} onChange={changePublish} onClose={closeTiktok} />
       )}
 
       <div className="cols">
@@ -993,7 +1012,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 {zone && <p className="muted">{zone.label} figures: {zone.basis} Checked on {zone.checkedOn}.</p>}
               </section>
               <ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} onPunch={raw || previewing ? undefined : punchFrom} preflight={preflightList}
-                loudness={lastExport ? { loudness: lastExport.loudness, stale: lastExport.docVersion < (history?.present.version ?? 0) } : null}
+                loudness={lastExport ? { loudness: lastExport.loudness, stale: exportIsStale(lastExport, keyNow, history.present.version) } : null}
                 scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} />
               <section aria-label="Framing">
                 <h2>Framing</h2>

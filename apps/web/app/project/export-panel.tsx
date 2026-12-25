@@ -3,11 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../lib/api";
 import { RATIO_SIZE, loudnessCheck, parseExportLoudness, type ExportLoudness, type Ratio } from "@reelwright/core";
 import { explainExport, isLive, statusText, type ExportView } from "../../lib/exports";
+import { exportIsStale, type FinishedExport } from "../../lib/publish";
 
-interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown }
+interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }
 
 /** What the newest finished export measures, for the Checks panel. loudness null = that export has no report. */
-export interface ExportMeasured { exportId: string; docVersion: number; loudness: ExportLoudness | null }
+export interface ExportMeasured { exportId: string; docVersion: number; loudness: ExportLoudness | null; renderKey: string | null }
 
 export interface ExportPanelProps {
   projectId: string;
@@ -22,10 +23,14 @@ export interface ExportPanelProps {
   onMeasured?: (m: ExportMeasured) => void;
   /** Session 17: the shape chosen above the preview: what Export makes, and whose files are shown. */
   ratio?: Ratio;
+  /** Session 26: the fingerprint of the project now, to tell whether a finished video is out of date. */
+  keyNow?: () => string;
+  /** Session 26: the finished export whose links are showing, or null when there is none. */
+  onDone?: (e: FinishedExport | null) => void;
 }
 
 /** Start an export of the saved project, watch it, and download the video, SRT and VTT. */
-export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16" }: ExportPanelProps) {
+export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16", keyNow, onDone }: ExportPanelProps) {
   const [list, setList] = useState<ExportView[] | null>(null);
   const [problem, setProblem] = useState(""); // a start or retry that was refused
   const [listProblem, setListProblem] = useState(""); // the list could not be read
@@ -56,7 +61,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
 
   const fetchLinks = useCallback(async (id: string) => {
     try {
-      const r = await api<{ videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown }>(`/api/exports/${id}/downloads`);
+      const r = await api<{ videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }>(`/api/exports/${id}/downloads`);
       if (alive.current) { setLinks({ id, ...r }); setLinkProblem(""); }
     } catch (e) { if (alive.current) setLinkProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
   }, []);
@@ -64,7 +69,14 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   useEffect(() => { if (doneId && links?.id !== doneId) void fetchLinks(doneId); }, [doneId, links?.id, fetchLinks]);
   const measured = links && latest && links.id === latest.id ? parseExportLoudness(links.loudness ?? null) : null;
   const latestVersion = latest?.docVersion;
-  useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null) }); }, [links, doneId, latestVersion, onMeasured]);
+  useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null }); }, [links, doneId, latestVersion, onMeasured]);
+  const durationMs = latest?.durationMs ?? null, videoBytes = latest?.videoBytes ?? null;
+  useEffect(() => {
+    if (!onDone) return;
+    onDone(links && doneId && links.id === doneId && latestVersion !== undefined
+      ? { exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, videoUrl: links.videoUrl, durationMs, videoBytes }
+      : null);
+  }, [links, doneId, latestVersion, durationMs, videoBytes, onDone]);
 
   async function start() {
     setBusy(true); setProblem(""); setLinks(null);
@@ -82,7 +94,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   }
 
   const suffix = ratio === "9:16" ? "" : `-${ratio.replace(":", "x")}`;
-  const stale = latest?.status === "done" && savedVersion() !== null && latest.docVersion < (savedVersion() as number);
+  const stale = latest?.status === "done" && exportIsStale({ docVersion: latest.docVersion, renderKey: links && links.id === latest.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
   return (
     <section aria-label="Export" className="export">
       <h2>Export</h2>

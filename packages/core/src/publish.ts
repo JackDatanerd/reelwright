@@ -14,6 +14,20 @@ export const PUBLISH_LIMITS = {
   hashtagChars: 100,
 } as const;
 
+export const POST_PLATFORMS = ["tiktok", "reels", "shorts"] as const;
+export type PostPlatform = (typeof POST_PLATFORMS)[number];
+
+/**
+ * What each app takes as post text. Checked 2026-12-26 on third-party pages, some quoting the official help;
+ * none of it was tried in the apps. TikTok and Instagram: 2200 characters and 5 hashtags. YouTube: a title of 100
+ * characters, a description of 5000 BYTES, neither with < or >, and more than 60 hashtags means all are ignored.
+ */
+export const PLATFORM_TEXT = {
+  tiktok: { postChars: 2200, hashtags: 5 },
+  reels: { postChars: 2200, hashtags: 5 },
+  shorts: { titleChars: 100, descriptionBytes: 5000, hashtags: 60 },
+} as const;
+
 export const EMPTY_PUBLISH: Publish = { title: "", caption: "", hashtags: [] };
 
 /** "#Food, street_food  #food" -> ["Food", "street_food"]. Letters, marks, numbers and _ only; first spelling wins. */
@@ -35,6 +49,26 @@ export function parseHashtags(text: string): string[] {
 export function postText(p: Pick<Publish, "caption" | "hashtags">): string {
   const tags = p.hashtags.map((t) => `#${t}`).join(" ");
   return [p.caption.trim(), tags].filter(Boolean).join("\n\n");
+}
+
+export interface PlatformText {
+  /** The text to paste: the caption, then as many of the hashtags as the app takes. */
+  body: string;
+  /** Hashtags from the box that `body` leaves out, because the app takes no more. */
+  leftOut: string[];
+  /** Hashtags in `body`, counting those typed inside the caption. */
+  tags: number;
+}
+
+/** The post text for one app. The saved hashtags are not changed: another app may take more of them. */
+export function platformText(platform: PostPlatform, p: Pick<Publish, "caption" | "hashtags">): PlatformText {
+  const inCaption = p.caption.match(/(?<![\p{L}\p{M}\p{N}_])#[\p{L}\p{M}\p{N}_]+/gu) ?? [];
+  const used = new Set(inCaption.map((t) => t.slice(1).toLowerCase()));
+  const extra = p.hashtags.filter((t) => !used.has(t.toLowerCase())); // one already in the caption is not written twice
+  // YouTube's limit is not a cap to cut at: past it every tag is ignored, so it is a check instead.
+  const room = platform === "shorts" ? extra.length : Math.max(0, PLATFORM_TEXT[platform].hashtags - inCaption.length);
+  const kept = extra.slice(0, room);
+  return { body: postText({ caption: p.caption, hashtags: kept }), leftOut: extra.slice(room), tags: inCaption.length + kept.length };
 }
 
 const isEmpty = (p: Publish): boolean => !p.title && !p.caption && p.hashtags.length === 0 && !p.cover && !p.coverTitle;

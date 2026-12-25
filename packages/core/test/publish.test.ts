@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  PUBLISH_LIMITS, addTranscript, coverAt, coverTime, createTimeMap, emptyProject, parseDocument, parseHashtags, postText,
+  PUBLISH_LIMITS, addTranscript, coverAt, coverTime, createTimeMap, emptyProject, parseDocument, parseHashtags, platformText, postText,
   removeTokens, renderKey, serializeDocument, setPublish, splitClip, type Project, type Token,
 } from "../src";
 
@@ -84,5 +84,22 @@ describe("renderKey", () => {
     expect(renderKey(load(p))).toBe(key);
     expect(renderKey(removeTokens(p, p.sequence[0]!.id, ["A-w1"]))).not.toBe(key);
     expect(renderKey({ ...p, captionStyle: { templateId: "subtitle" } })).not.toBe(key);
+  });
+});
+
+describe("the text for each app", () => {
+  const six = ["a", "b", "c", "d", "e", "f"];
+  it("takes five hashtags for TikTok and Reels, all for Shorts, and leaves the saved ones alone", () => {
+    const p = { caption: "Hi", hashtags: six };
+    for (const app of ["tiktok", "reels"] as const) {
+      expect(platformText(app, p)).toEqual({ body: "Hi\n\n#a #b #c #d #e", leftOut: ["f"], tags: 5 });
+    }
+    expect(platformText("shorts", p).leftOut).toEqual([]);
+    expect(p.hashtags).toEqual(six);
+  });
+  it("counts hashtags typed in the caption and does not write one twice", () => {
+    const t = platformText("reels", { caption: "#A and #z", hashtags: ["a", "b", "c", "d", "e"] });
+    expect(t).toEqual({ body: "#A and #z\n\n#b #c #d", leftOut: ["e"], tags: 5 });
+    expect(platformText("reels", { caption: "item#1", hashtags: ["a"] }).tags).toBe(1); // not a hashtag
   });
 });

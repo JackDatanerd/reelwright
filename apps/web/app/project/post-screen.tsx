@@ -1,12 +1,12 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PUBLISH_LIMITS, coverAt, coverTime, createTimeMap, parseHashtags, postText, setPublish, summarize, type Check, type Project, type PublishChange, type PublishCover } from "@reelwright/core";
+import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, coverAt, coverTime, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover } from "@reelwright/core";
 import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { formatBytes } from "../../lib/exports";
-import { canShareVideo, drawCoverTitle, exportIsStale, tiktokChecks, tiktokProjectChecks, type FinishedExport } from "../../lib/publish";
+import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 
-export interface TikTokScreenProps {
+export interface PostScreenProps {
   projectId: string;
   project: Project;
   ready: boolean;
@@ -25,8 +25,11 @@ const MARK: Record<Check["status"], string> = { pass: "✓", fail: "✗", unknow
 const SAID: Record<Check["status"], string> = { pass: "Passes", fail: "Fails", unknown: "Not measured" };
 const at = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(1).padStart(4, "0")}`;
 
-/** Session 26: get a finished video, a cover and the post text ready, and hand them to TikTok yourself. Nothing is posted from here. */
-export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, keyNow, fontEpoch, onMeasured, onChange, onClose }: TikTokScreenProps) {
+/** Session 26 and 26b: get a finished video, a cover and the post text ready, and post them yourself. Nothing is posted from here. */
+export function PostScreen({ projectId, project, ready, whyNot, savedVersion, keyNow, fontEpoch, onMeasured, onChange, onClose }: PostScreenProps) {
+  // Which app the checks and the words are for. A view: it is not saved, and the video is the same for all three.
+  const [platform, setPlatform] = useState<PostPlatform>("tiktok");
+  const to = APPS[platform];
   const [title, setTitle] = useState(project.publish?.title ?? "");
   const [caption, setCaption] = useState(project.publish?.caption ?? "");
   const [tags, setTags] = useState((project.publish?.hashtags ?? []).map((t) => `#${t}`).join(" "));
@@ -47,8 +50,8 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
   const state: "none" | "current" | "stale" = !done ? "none" : exportIsStale(done, keyNow, savedVersion()) ? "stale" : "current";
   const tm = useMemo(() => createTimeMap(project), [project]);
   // Laying captions out needs the font, so it is done again when one arrives.
-  const fromProject = useMemo(() => tiktokProjectChecks(project), [project, fontEpoch]);
-  const checks = tiktokChecks({ fromProject, publish: typed, video: state, loudness: done?.loudness ?? null });
+  const fromProject = useMemo(() => postProjectChecks(project, platform), [project, platform, fontEpoch]);
+  const checks = postChecks({ platform, fromProject, publish: typed, video: state, loudness: done?.loudness ?? null });
   const counted = summarize(checks);
 
   // ---- cover ---------------------------------------------------------------------------------------------------
@@ -104,11 +107,11 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
 
   // ---- copy and send -------------------------------------------------------------------------------------------
   const [copied, setCopied] = useState("");
-  const text = postText(typed);
-  useEffect(() => setCopied(""), [text]);
-  const copy = async () => {
+  const { body, leftOut } = platformText(platform, typed);
+  useEffect(() => setCopied(""), [platform, title, body]);
+  const copy = async (words: string, said: string) => {
     save();
-    try { await navigator.clipboard.writeText(text); setCopied("Copied."); }
+    try { await navigator.clipboard.writeText(words); setCopied(said); }
     catch { setCopied("The browser would not copy. Select the text above and copy it yourself."); }
   };
   const [shareable] = useState(canShareVideo);
@@ -123,7 +126,7 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
     try {
       const r = await fetch(done.videoUrl);
       if (!r.ok) throw new Error("bad");
-      setFile({ of: done.exportId, file: new File([await r.blob()], "reelwright-tiktok.mp4", { type: "video/mp4" }) });
+      setFile({ of: done.exportId, file: new File([await r.blob()], "reelwright.mp4", { type: "video/mp4" }) });
     } catch { setShareProblem("The video could not be fetched. Use Download instead; if the link is old, press Refresh links."); }
     setSending("");
   };
@@ -146,21 +149,29 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
   const close = () => { save(); onClose(); };
 
   return (
-    <div className="hooklab tiktok" role="dialog" aria-modal="true" aria-label="Export for TikTok" ref={root} onKeyDown={(e) => { if (e.key === "Escape") close(); }}>
+    <div className="hooklab post" role="dialog" aria-modal="true" aria-label="Export for posting" ref={root} onKeyDown={(e) => { if (e.key === "Escape") close(); }}>
       <header className="hooklab-head">
         <div>
-          <h1>Export for TikTok</h1>
-          <p className="muted">Reelwright makes the video, the cover and the post text. You post them in TikTok yourself; nothing is sent from here to your account.</p>
+          <h1>Export for posting</h1>
+          <p className="muted">Reelwright makes the video, the cover and the post text. You post them in {to.app} yourself; nothing is sent from here to your account.</p>
         </div>
         <button className="secondary" ref={back} onClick={close}>Back to the editor</button>
       </header>
+
+      <div className="zones post-to" role="group" aria-label="Post to">
+        <span className="muted">Post to</span>
+        {POST_PLATFORMS.map((p) => (
+          <button key={p} className="secondary" aria-pressed={platform === p} onClick={() => setPlatform(p)}>{APPS[p].tab}</button>
+        ))}
+        <span className="muted">All three take the same video.</span>
+      </div>
 
       <div className="hook-grid">
         <section className="hook-card" aria-label="Video">
           <h2>1. Video</h2>
           <ExportPanel ratio="9:16" projectId={projectId} ready={ready} whyNot={whyNot} savedVersion={savedVersion} keyNow={keyNow} onMeasured={onMeasured} onDone={setDone} />
           {done && (
-            <video key={`${done.videoUrl} ${readable}`} ref={video} className="tiktok-video" controls playsInline preload="metadata" src={done.videoUrl}
+            <video key={`${done.videoUrl} ${readable}`} ref={video} className="post-video" controls playsInline preload="metadata" src={done.videoUrl}
               {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => readable && setReadable(false)} aria-label="Finished video" />
           )}
           {done?.durationMs != null && <p className="muted">{at(done.durationMs)}{done.videoBytes != null ? ` · ${formatBytes(done.videoBytes)}` : ""} · 1080 × 1920 MP4</p>}
@@ -169,7 +180,7 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
               {ready2
                 ? <button onClick={() => void send()}>Send to another app</button>
                 : <button className="secondary" disabled={sending !== ""} onClick={() => void prepare()}>{sending ? "Getting the video…" : "Get the video ready to send"}</button>}
-              <span className="muted">Opens your device’s share sheet. Choose TikTok if it is listed.</span>
+              <span className="muted">Opens your device’s share sheet. Choose {to.app} if it is listed.</span>
             </div>
           )}
           {shareProblem && <p className="error" role="alert">{shareProblem}</p>}
@@ -178,22 +189,20 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
         <section className="hook-card" aria-label="Cover">
           <h2>2. Cover</h2>
           {!done && <p className="muted">Export the video first. The cover is a frame of the finished video.</p>}
-          {done && !readable && <p className="warn">This browser was not allowed to read the video’s pictures (the storage CORS setting), so a cover cannot be made here. In TikTok you can still choose a cover.</p>}
+          {done && !readable && <p className="warn">This browser was not allowed to read the video’s pictures (the storage CORS setting), so a cover cannot be made here. In {to.app} you can still choose a cover.</p>}
           {done && readable && <>
             {state === "stale" && <p className="warn">Export again before choosing a cover: this video is older than your project.</p>}
             <button className="secondary" disabled={state !== "current"} onClick={useThisFrame}>Use the frame the video is paused on</button>
             <video ref={source} src={done.videoUrl} crossOrigin="anonymous" muted playsInline preload="auto" hidden data-testid="cover-source"
               onLoadedData={() => setLoaded((n) => n + 1)} onSeeked={paint} />
             {cover && state === "current" && coverMs === null && <p className="warn">The moment you chose has been cut. Choose another frame.</p>}
-            <div className="tiktok-cover" hidden={coverMs === null}>
+            <div className="post-cover" hidden={coverMs === null}>
               <canvas ref={picture} width={1080} height={1920} data-testid="cover-canvas" data-frame={frameAt === null ? "" : frameAt.toFixed(3)} aria-label="Cover picture" role="img" />
-              {grid && coveredRects(grid).map((r, i) => <div key={i} className="tiktok-crop" aria-hidden="true" style={{ top: `${r.y * 100}%`, height: `${r.h * 100}%` }} />)}
+              {grid && to.gridCrop && coveredRects(grid).map((r, i) => <div key={i} className="post-crop" aria-hidden="true" style={{ top: `${r.y * 100}%`, height: `${r.h * 100}%` }} />)}
             </div>
             <label className="check"><input type="checkbox" checked={coverTitle} onChange={(e) => onChange({ ...typed, coverTitle: e.currentTarget.checked ? true : undefined })} /> Write the title on the cover</label>
-            <div className="field"><label htmlFor="tt-title">Title</label>
-              <input id="tt-title" type="text" value={title} maxLength={PUBLISH_LIMITS.titleChars} onChange={(e) => setTitle(e.currentTarget.value)} onBlur={save} /></div>
             {coverMs !== null && <>
-              <p className="muted">Frame at {at(coverMs)}. The shaded parts are usually cut off in a profile grid. TikTok may not accept a separate picture: then pick the same moment there.</p>
+              <p className="muted">Frame at {at(coverMs)}. {to.coverNote}</p>
               <button disabled={frameAt === null} onClick={download}>Download cover (JPG)</button>
             </>}
             {coverProblem && <p className="error" role="alert">{coverProblem}</p>}
@@ -202,12 +211,25 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
 
         <section className="hook-card" aria-label="Post text">
           <h2>3. Post text</h2>
-          <div className="field"><label htmlFor="tt-caption">Caption</label>
-            <textarea id="tt-caption" rows={6} value={caption} maxLength={PUBLISH_LIMITS.postChars} onChange={(e) => setCaption(e.currentTarget.value)} onBlur={save} /></div>
-          <div className="field"><label htmlFor="tt-tags">Hashtags</label>
-            <input id="tt-tags" type="text" value={tags} onChange={(e) => setTags(e.currentTarget.value)} onBlur={save} placeholder="#one #two" /></div>
-          <p className={text.length > PUBLISH_LIMITS.postChars ? "warn" : "muted"} data-testid="post-count">{text.length} of {PUBLISH_LIMITS.postChars} characters</p>
-          <button disabled={!text} onClick={() => void copy()}>Copy caption and hashtags</button>
+          <div className="field"><label htmlFor="post-title">Title</label>
+            <input id="post-title" type="text" value={title} maxLength={PUBLISH_LIMITS.titleChars} onChange={(e) => setTitle(e.currentTarget.value)} onBlur={save} aria-describedby="post-title-note" />
+            <span id="post-title-note" className={platform === "shorts" && title.trim().length > PLATFORM_TEXT.shorts.titleChars ? "warn" : "muted"}>
+              {platform === "shorts" ? `${title.trim().length} of ${PLATFORM_TEXT.shorts.titleChars} characters. Also used on the cover if you tick it.` : "Only used on the cover."}
+            </span></div>
+          <div className="field"><label htmlFor="post-caption">{platform === "shorts" ? "Description" : "Caption"}</label>
+            <textarea id="post-caption" rows={6} value={caption} maxLength={PUBLISH_LIMITS.postChars} onChange={(e) => setCaption(e.currentTarget.value)} onBlur={save} /></div>
+          <div className="field"><label htmlFor="post-tags">Hashtags</label>
+            <input id="post-tags" type="text" value={tags} onChange={(e) => setTags(e.currentTarget.value)} onBlur={save} placeholder="#one #two" /></div>
+          {leftOut.length > 0 && <p className="warn" data-testid="left-out">{to.app} takes {PLATFORM_TEXT[platform].hashtags} hashtags, so the copy leaves out {leftOut.map((t) => `#${t}`).join(" ")}.</p>}
+          {platform === "shorts" ? (
+            <div className="row">
+              <button disabled={!title.trim()} onClick={() => void copy(title.trim(), "Title copied.")}>Copy title</button>
+              <button disabled={!body} onClick={() => void copy(body, "Description copied.")}>Copy description and hashtags</button>
+            </div>
+          ) : <>
+            <p className={body.length > PLATFORM_TEXT[platform].postChars ? "warn" : "muted"} data-testid="post-count">{body.length} of {PLATFORM_TEXT[platform].postChars} characters</p>
+            <button disabled={!body} onClick={() => void copy(body, "Copied.")}>Copy caption and hashtags</button>
+          </>}
           {copied && <p className="muted" role="status">{copied}</p>}
         </section>
 
@@ -222,7 +244,7 @@ export function TikTokScreen({ projectId, project, ready, whyNot, savedVersion, 
               </li>
             ))}
           </ul>
-          <p className="muted">These are reminders, not rules: you can post whatever they say. To post on a set day, use TikTok’s own scheduling if your account has it.</p>
+          <p className="muted">These are reminders, not rules: you can post whatever they say. To post on a set day, use {to.app}’s own scheduling if your account has it.</p>
         </section>
       </div>
     </div>

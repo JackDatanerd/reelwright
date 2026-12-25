@@ -1,4 +1,4 @@
-// Session 26: "Export for TikTok" in a real browser. The "finished export" is an invented picture served as the video;
+// Session 26: "Export for posting" in a real browser. The "finished export" is an invented picture served as the video;
 // the cover must be a real 1080x1920 JPG of the chosen moment, and nothing may be sent anywhere but the fake backend.
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
@@ -43,7 +43,7 @@ async function open(page: Page, o: { videoUrl?: string } = {}) {
 }
 async function openScreen(page: Page) {
   await page.getByRole("button", { name: "Export", exact: true }).click();
-  await page.getByRole("button", { name: "Export for TikTok…" }).click();
+  await page.getByRole("button", { name: "Export for posting…" }).click();
 }
 
 /** Pause the finished video at `sec` and take that frame as the cover. */
@@ -63,10 +63,10 @@ const pixels = (page: Page) => page.getByTestId("cover-canvas").evaluate((c: HTM
   return { small: s.toDataURL(), white };
 });
 
-test("cover, post text, checks: kept with the project and ready to take to TikTok", async ({ page, context }) => {
+test("cover, post text, checks: kept with the project and ready to take to the app", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const puts = await open(page);
-  const dialog = page.getByRole("dialog", { name: "Export for TikTok" });
+  const dialog = page.getByRole("dialog", { name: "Export for posting" });
   const canvas = page.getByTestId("cover-canvas");
   await expect(dialog.locator('[data-check="video"]')).toHaveAttribute("data-status", "pass");
 
@@ -94,12 +94,28 @@ test("cover, post text, checks: kept with the project and ready to take to TikTo
   await dialog.getByRole("button", { name: "Copy caption and hashtags" }).click();
   await expect(dialog.getByText("Copied.")).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Dinner in ten minutes\n\n#food #quick");
-  await page.screenshot({ path: "test-results/tiktok-desktop.png", fullPage: true });
+  await page.screenshot({ path: "test-results/post-desktop.png", fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.setViewportSize({ width: 1280, height: 720 });
   // Editing the post never made the video out of date.
   await expect(dialog.locator('[data-check="video"]')).toHaveAttribute("data-status", "pass");
+
+  // Reels and Shorts: the same video and words, their own checks.
+  await dialog.getByRole("button", { name: "Reels", exact: true }).click();
+  await expect(dialog.locator('[data-check="zone-reels"]')).toBeVisible();
+  await expect(dialog.locator(".post-crop")).toHaveCount(2);
+  await dialog.getByRole("button", { name: "Shorts", exact: true }).click();
+  await expect(dialog.locator('[data-check="length-shorts"]')).toHaveAttribute("data-status", "pass");
+  await expect(dialog.locator(".post-crop")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Copy title" }).click();
+  await expect(dialog.getByText("Title copied.")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Five quick dinners");
+  await page.screenshot({ path: "test-results/post-shorts.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: "test-results/post-phone.png" });
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await dialog.getByRole("button", { name: "Back to the editor" }).click();
   await expect.poll(() => puts.at(-1)?.publish).toMatchObject({ title: "Five quick dinners", caption: "Dinner in ten minutes", hashtags: ["food", "quick"], coverTitle: true, cover: { assetId: "A" } });
@@ -124,7 +140,7 @@ test("where the storage does not let the picture be read (a REAL local server), 
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   try {
     await open(page, { videoUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/x.webm` });
-    const dialog = page.getByRole("dialog", { name: "Export for TikTok" });
+    const dialog = page.getByRole("dialog", { name: "Export for posting" });
     await expect(dialog.getByText(/storage CORS setting/)).toBeVisible();
     await expect.poll(() => dialog.getByLabel("Finished video").evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(1);
   } finally { server.closeAllConnections(); server.close(); }
@@ -140,5 +156,5 @@ test("Send to another app fetches the video and hands the file to the share shee
   await open(page);
   await page.getByRole("button", { name: "Get the video ready to send" }).click();
   await page.getByRole("button", { name: "Send to another app" }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { shared: unknown[] }).shared)).toEqual([["reelwright-tiktok.mp4", "video/mp4", readFileSync(video).length]]);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { shared: unknown[] }).shared)).toEqual([["reelwright.mp4", "video/mp4", readFileSync(video).length]]);
 });

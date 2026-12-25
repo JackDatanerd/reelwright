@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-// Session 26: the "Export for TikTok" screen with a fake API. What needs a real video is in e2e/tiktok.spec.ts.
+// Session 26: the "Export for posting" screen with a fake API. What needs a real video is in e2e/post.spec.ts.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addTranscript, emptyProject, renderKey, setPublish, type Project, type Token } from "@reelwright/core";
-import { exportIsStale, tiktokChecks, tiktokProjectChecks, wrapTitle } from "../lib/publish";
-import { TikTokScreen, type TikTokScreenProps } from "../app/project/tiktok-screen";
+import { exportIsStale, postChecks, postProjectChecks, postTextChecks, wrapTitle } from "../lib/publish";
+import { PostScreen, type PostScreenProps } from "../app/project/post-screen";
 
 const world = vi.hoisted(() => ({ exports: [] as unknown[], key: "" as string | null, posts: [] as unknown[] }));
 vi.mock("../lib/api", async () => {
@@ -23,13 +23,13 @@ const words: Token[] = ["Cook", "this", "tonight."].map((text, i) => ({ id: `A-w
 const base = (): Project => ({ ...addTranscript(emptyProject(), "A", words).project, version: 3 });
 const done = { id: "e1", status: "done", attempts: 1, error: null, docVersion: 3, durationMs: 1400, videoBytes: 2_000_000, createdAt: "", finishedAt: "" };
 
-const open = (over: Partial<TikTokScreenProps> = {}) => {
+const open = (over: Partial<PostScreenProps> = {}) => {
   const project = over.project ?? base();
-  const props: TikTokScreenProps = {
+  const props: PostScreenProps = {
     projectId: "p", project, ready: true, whyNot: "", savedVersion: () => project.version, keyNow: () => renderKey(project), fontEpoch: 0,
     onMeasured: () => {}, onChange: vi.fn(), onClose: vi.fn(), ...over,
   };
-  return { props, ...render(<TikTokScreen {...props} />) };
+  return { props, ...render(<PostScreen {...props} />) };
 };
 const check = (id: string) => document.querySelector(`[data-check="${id}"]`)!.getAttribute("data-status");
 beforeEach(() => { world.exports = []; world.posts = []; world.key = renderKey(base()); });
@@ -127,7 +127,7 @@ describe("sending to another app", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Get the video ready to send" }));
     fireEvent.click(await screen.findByRole("button", { name: "Send to another app" }));
     await waitFor(() => expect(shared).toHaveLength(1));
-    expect([shared[0]!.name, shared[0]!.type]).toEqual(["reelwright-tiktok.mp4", "video/mp4"]);
+    expect([shared[0]!.name, shared[0]!.type]).toEqual(["reelwright.mp4", "video/mp4"]);
     expect(within(screen.getByRole("region", { name: "Video" })).queryByRole("alert")).toBeNull();
   });
   it("points to Download when sharing is refused", async () => {
@@ -139,6 +139,70 @@ describe("sending to another app", () => {
   });
 });
 
+const six = ["a", "b", "c", "d", "e", "f"];
+const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const clipboard = () => {
+  const written: string[] = [];
+  vi.stubGlobal("navigator", { userAgent: "jsdom", clipboard: { writeText: async (t: string) => { written.push(t); } } });
+  return written;
+};
+
+describe("Reels and Shorts", () => {
+  it("copies five hashtags, says which are left out, and keeps all of them in the box", async () => {
+    const written = clipboard();
+    open({ project: setPublish(base(), { caption: "Hi", hashtags: six }) });
+    press("Reels");
+    expect(screen.getByTestId("left-out").textContent).toBe("Instagram takes 5 hashtags, so the copy leaves out #f.");
+    press("Copy caption and hashtags");
+    await screen.findByText("Copied.");
+    expect(written).toEqual(["Hi\n\n#a #b #c #d #e"]);
+    expect((screen.getByLabelText("Hashtags") as HTMLInputElement).value).toBe("#a #b #c #d #e #f");
+    expect(check("length-reels")).toBe("pass");
+    expect(document.querySelector('[data-check="zone-reels"]')).not.toBeNull();
+    expect(document.querySelector('[data-check="zone-tiktok"]')).toBeNull();
+  });
+  it("gives Shorts a title and a description to copy separately, and needs the title before any export", async () => {
+    const written = clipboard();
+    open({ project: setPublish(base(), { caption: "About it", hashtags: six }) });
+    press("Shorts");
+    expect(check("title")).toBe("fail");
+    expect((screen.getByRole("button", { name: "Copy title" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: " Ten minute dinner " } });
+    expect([check("title"), check("text"), check("length-shorts")]).toEqual(["pass", "pass", "pass"]);
+    expect(screen.queryByTestId("left-out")).toBeNull(); // YouTube takes all six
+    press("Copy title");
+    await screen.findByText("Title copied.");
+    press("Copy description and hashtags");
+    await screen.findByText("Description copied.");
+    expect(written).toEqual(["Ten minute dinner", "About it\n\n#a #b #c #d #e #f"]);
+  });
+  it("does not shade the profile grid on a Short's cover", async () => {
+    world.exports = [done];
+    open();
+    await screen.findByLabelText("Finished video");
+    expect(document.querySelectorAll(".post-crop").length).toBe(2);
+    press("Shorts");
+    expect(document.querySelectorAll(".post-crop").length).toBe(0);
+  });
+});
+
+describe("the text checks", () => {
+  const of = (platform: "tiktok" | "reels" | "shorts", p: Partial<{ title: string; caption: string; hashtags: string[] }>) =>
+    Object.fromEntries(postTextChecks(platform, { title: "T", caption: "", hashtags: [], ...p }).map((c) => [c.id, c.status]));
+  it("fails a caption that has more than five hashtags of its own", () => {
+    expect(of("reels", { caption: "#a #b #c #d #e #f" })).toEqual({ text: "fail" });
+    expect(of("tiktok", { caption: "#a #b #c #d #e" })).toEqual({ text: "pass" });
+  });
+  it("applies YouTube's title and description rules", () => {
+    expect(of("shorts", {})).toEqual({ title: "pass", text: "pass" });
+    expect(of("shorts", { title: "x".repeat(101) })["title"]).toBe("fail");
+    expect(of("shorts", { title: "a <b>" })["title"]).toBe("fail");
+    expect(of("shorts", { caption: "1 > 0" })["text"]).toBe("fail");
+    expect(of("shorts", { caption: "\u20ac".repeat(1667) })["text"]).toBe("fail"); // 3 bytes each: 5001
+    expect(of("shorts", { caption: "\u20ac".repeat(1666) })["text"]).toBe("pass");
+  });
+});
+
 describe("the helpers", () => {
   it("judges staleness by the fingerprint, and by the version only when there is none", () => {
     expect(exportIsStale({ renderKey: "a", docVersion: 1 }, () => "a", 9)).toBe(false);
@@ -146,10 +210,10 @@ describe("the helpers", () => {
     expect(exportIsStale({ renderKey: null, docVersion: 1 }, () => "a", 2)).toBe(true);
     expect(exportIsStale({ docVersion: 2 }, undefined, 2)).toBe(false);
   });
-  it("checks TikTok's zone and length, and loudness only of a current video", () => {
+  it("checks the chosen app's zone and length, and loudness only of a current video", () => {
     const loud = { v: 1 as const, silent: false as const, integratedLufs: -14, truePeakDb: -2, lra: 4, targetLufs: -14, targetPeakDb: -1.5 };
     const p = base();
-    const by = (video: "current" | "stale") => new Map(tiktokChecks({ fromProject: tiktokProjectChecks(p), publish: { caption: "x".repeat(2199), hashtags: ["ab"] }, video, loudness: loud }).map((c) => [c.id, c.status]));
+    const by = (video: "current" | "stale") => new Map(postChecks({ platform: "tiktok", fromProject: postProjectChecks(p, "tiktok"), publish: { title: "", caption: "x".repeat(2199), hashtags: ["ab"] }, video, loudness: loud }).map((c) => [c.id, c.status]));
     expect([...by("current").keys()]).toEqual(["video", "text", "fillers", "pauses", "zone-tiktok", "length-tiktok", "loudness"]);
     expect(by("current").get("loudness")).toBe("pass");
     expect(by("stale").get("loudness")).toBe("unknown");

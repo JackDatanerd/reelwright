@@ -1,7 +1,7 @@
-// Session 26: what the "Export for TikTok" screen works out. No React, so it can be tested alone.
+// Session 26 and 26b: what the "Export for posting" screen works out. No React, so it can be tested alone.
 import {
-  PUBLISH_LIMITS, createTimeMap, deriveCaptions, loudnessCheck, postText, preflight, suggestCleanup,
-  type Check, type ExportLoudness, type Project, type Publish,
+  PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, suggestCleanup,
+  type Check, type ExportLoudness, type PostPlatform, type Project, type Publish,
 } from "@reelwright/core";
 import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
@@ -24,11 +24,18 @@ export function exportIsStale(e: { renderKey?: string | null; docVersion: number
   return savedVersion !== null && e.docVersion < savedVersion;
 }
 
+/** The app each choice is posted in, and the few things the screen says differently for it. */
+export const APPS: Record<PostPlatform, { tab: string; app: string; coverNote: string; gridCrop: boolean }> = {
+  tiktok: { tab: "TikTok", app: "TikTok", gridCrop: true, coverNote: "The shaded parts are usually cut off in a profile grid. TikTok may not accept a separate picture: then pick the same moment there." },
+  reels: { tab: "Reels", app: "Instagram", gridCrop: true, coverNote: "The shaded parts are usually cut off in the Instagram profile grid. If Instagram will not take this picture, pick the same moment there." },
+  shorts: { tab: "Shorts", app: "YouTube", gridCrop: false, coverNote: "A custom thumbnail for a Short needs YouTube Studio on a computer and a verified account. Without that, pick the same moment in YouTube if it lets you." },
+};
+
 /** The checks that depend only on the project: they lay out every caption, so work them out once, not per keystroke. */
-export function tiktokProjectChecks(project: Project): Check[] {
+export function postProjectChecks(project: Project, platform: PostPlatform): Check[] {
   // The video is 9:16, whatever shape the editor is showing.
   const template = resolveTemplate(styleForRatio(project.captionStyle, "9:16"));
-  const zone = zoneById("tiktok")!;
+  const zone = zoneById(platform)!;
   const worst = worstBlock(makeMeasure(template), deriveCaptions(project, captionOptionsOf(template)), { width: 1080, height: 1920 }, template);
   const left = suggestCleanup(project);
   return preflight({
@@ -39,20 +46,44 @@ export function tiktokProjectChecks(project: Project): Check[] {
   });
 }
 
-/** The whole list before posting: the video and the post text, the project's checks, the sound. */
-export function tiktokChecks(i: { fromProject: readonly Check[]; publish: Pick<Publish, "caption" | "hashtags">; video: "none" | "current" | "stale"; loudness: ExportLoudness | null }): Check[] {
-  const video: Check = i.video === "current"
-    ? { id: "video", label: "Video exported", status: "pass", detail: "The finished video matches the project." }
-    : i.video === "stale"
-      ? { id: "video", label: "Video exported", status: "fail", detail: "The video was made before your latest changes. Export again." }
-      : { id: "video", label: "Video exported", status: "fail", detail: "Export the video first." };
-  const length = postText(i.publish).length;
-  const text: Check = length === 0
-    ? { id: "text", label: "Post text", status: "fail", detail: "No caption or hashtags yet." }
-    : length > PUBLISH_LIMITS.postChars
-      ? { id: "text", label: "Post text", status: "fail", detail: `${length - PUBLISH_LIMITS.postChars} characters over ${PUBLISH_LIMITS.postChars}.` }
-      : { id: "text", label: "Post text", status: "pass", detail: `${length} of ${PUBLISH_LIMITS.postChars} characters.` };
-  return [video, text, ...i.fromProject, loudnessCheck(i.video === "current" ? i.loudness : null)];
+type PostDetails = Pick<Publish, "title" | "caption" | "hashtags">;
+const check = (id: string, label: string, problem: string | null, fine: string): Check =>
+  ({ id, label, status: problem === null ? "pass" : "fail", detail: problem ?? fine });
+
+/** The checks of the words: one for TikTok and Reels, the title and the description for Shorts. */
+export function postTextChecks(platform: PostPlatform, publish: PostDetails): Check[] {
+  const { body, leftOut, tags } = platformText(platform, publish);
+  if (platform === "shorts") {
+    const limit = PLATFORM_TEXT.shorts;
+    const title = publish.title.trim();
+    const bytes = new TextEncoder().encode(body).length;
+    return [
+      check("title", "Title",
+        !title ? "YouTube asks for a title."
+          : title.length > limit.titleChars ? `${title.length - limit.titleChars} characters over ${limit.titleChars}.`
+            : /[<>]/.test(title) ? "YouTube does not take < or > in a title." : null,
+        `${title.length} of ${limit.titleChars} characters.`),
+      check("text", "Description",
+        /[<>]/.test(body) ? "YouTube does not take < or > in a description."
+          : bytes > limit.descriptionBytes ? `${bytes - limit.descriptionBytes} bytes over ${limit.descriptionBytes}.`
+            : tags > limit.hashtags ? `More than ${limit.hashtags} hashtags: YouTube then ignores all of them.` : null,
+        body ? `${bytes} of ${limit.descriptionBytes} bytes.` : "None. YouTube does not require one."),
+    ];
+  }
+  const limit = PLATFORM_TEXT[platform];
+  return [check("text", "Post text",
+    !body ? "No caption or hashtags yet."
+      : body.length > limit.postChars ? `${body.length - limit.postChars} characters over ${limit.postChars}.`
+        : tags > limit.hashtags ? `The caption itself has more than ${limit.hashtags} hashtags.` : null,
+    `${body.length} of ${limit.postChars} characters.${leftOut.length ? ` ${leftOut.length} hashtag${leftOut.length === 1 ? " is" : "s are"} left out.` : ""}`)];
+}
+
+/** The whole list before posting: the video and the words, the project's checks, the sound. */
+export function postChecks(i: { platform: PostPlatform; fromProject: readonly Check[]; publish: PostDetails; video: "none" | "current" | "stale"; loudness: ExportLoudness | null }): Check[] {
+  const video = check("video", "Video exported",
+    i.video === "current" ? null : i.video === "stale" ? "The video was made before your latest changes. Export again." : "Export the video first.",
+    "The finished video matches the project.");
+  return [video, ...postTextChecks(i.platform, i.publish), ...i.fromProject, loudnessCheck(i.video === "current" ? i.loudness : null)];
 }
 
 /** Lines of a cover title: as many words as fit on each. A single word wider than the line stays on its own. */

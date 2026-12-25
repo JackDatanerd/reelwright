@@ -18,7 +18,7 @@ import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
-import { TikTokScreen } from "./tiktok-screen";
+import { PostScreen } from "./post-screen";
 import { exportIsStale } from "../../lib/publish";
 import { CommandBar } from "./command-bar";
 import { EffectsPanel, type FxChange } from "./effects-panel";
@@ -734,11 +734,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   };
   const stopPreview = () => { player.pause(); setPreview(null); afterSegments.current = () => void player.seek(0); };
 
-  // Export for TikTok (Session 26). The post details are part of the project; they never change the video.
-  const [tiktokOpen, setTiktokOpen] = useState(false);
+  // Export for posting (Session 26, 26b). The post details are part of the project; they never change the video.
+  const [postOpen, setPostOpen] = useState(false);
   const exportButton = useRef<HTMLButtonElement>(null);
-  const openTiktok = () => { player.pause(); setPick(null); setRaw(null); setExportOpen(false); if (previewing) stopPreview(); setTiktokOpen(true); };
-  const closeTiktok = () => { setTiktokOpen(false); setTimeout(() => exportButton.current?.focus()); };
+  const openPost = () => { player.pause(); setPick(null); setRaw(null); setExportOpen(false); if (previewing) stopPreview(); setPostOpen(true); };
+  const closePost = () => { setPostOpen(false); setTimeout(() => exportButton.current?.focus()); };
   const changePublish = useCallback((change: PublishChange) => setHistory((h) => h && commit(h, setPublish(h.present, change))), []);
   // Worked out only when something has to be compared with it.
   const keyNow = useMemo(() => { let k: string | null = null; return () => (k ??= project ? renderKey(project) : ""); }, [project]);
@@ -776,8 +776,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     });
   }, []);
 
-  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || tiktokOpen, commandOpen, openCommand });
-  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || tiktokOpen, commandOpen, openCommand };
+  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || postOpen, commandOpen, openCommand });
+  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || postOpen, commandOpen, openCommand };
   useEffect(() => {
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
     // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
@@ -785,7 +785,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const down = (e: KeyboardEvent) => {
       // Ctrl/Cmd+K opens the command bar from anywhere, also from a text field.
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k" && !keys.current.labOpen) { e.preventDefault(); if (!keys.current.commandOpen) keys.current.openCommand(); return; }
-      if (typing(e.target) || keys.current.labOpen || keys.current.commandOpen) return; // the Hook lab, the TikTok screen and the command bar cover the editor: its keys do nothing there
+      if (typing(e.target) || keys.current.labOpen || keys.current.commandOpen) return; // the Hook lab, the posting screen and the command bar cover the editor: its keys do nothing there
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
         if (k !== "z" && k !== "y") return;
@@ -840,13 +840,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
         <button className="secondary" disabled={!ready} onClick={openCommand} title="Ctrl/Cmd+K">Command</button>
         <button ref={exportButton} aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
-        {/* Not while the TikTok screen is open: it has its own, and this one reads the list afresh afterwards. */}
-        {ready && history && !tiktokOpen && (
+        {/* Not while the posting screen is open: it has its own, and this one reads the list afresh afterwards. */}
+        {ready && history && !postOpen && (
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
             <ExportPanel ratio={ratio} onMeasured={setLastExport} projectId={projectId} ready={save === "saved" && !raw && !derived.error && !!derived.timeMap}
               whyNot={raw ? "Go back to the script to export." : derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
               savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} />
-            <p><button className="secondary" disabled={!derived.timeMap} onClick={openTiktok}>Export for TikTok…</button> <span className="muted">Cover, caption and checks.</span></p>
+            <p><button className="secondary" disabled={!derived.timeMap} onClick={openPost}>Export for posting…</button> <span className="muted">TikTok, Reels or Shorts: cover, text and checks.</span></p>
           </div>
         )}
       </header>
@@ -862,10 +862,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           onUse={useOpening} onPreview={previewOpening} onClose={() => setLabOpen(false)} picks={labPicks} setPicks={setLabPicks} />
       )}
 
-      {tiktokOpen && history && (
-        <TikTokScreen projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
+      {postOpen && history && (
+        <PostScreen projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
           whyNot={derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
-          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={font.epoch} onMeasured={setLastExport} onChange={changePublish} onClose={closeTiktok} />
+          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={font.epoch} onMeasured={setLastExport} onChange={changePublish} onClose={closePost} />
       )}
 
       <div className="cols">

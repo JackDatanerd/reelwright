@@ -140,7 +140,7 @@ hashtags, pre-flight, save to device and send through the device's share sheet.
 Done when: on my phone or computer I can get the video, cover and post text of a real project into a TikTok post.
 
 ## 26b. Reels and Shorts
-Session 26b. SPEC 13.12. Only if I ask: the same screen with each platform's safe zone and length.
+Session 26b. SPEC 13.12. The same screen with a TikTok / Reels / Shorts switch: each app's safe zone, length and text limits.
 No publishing, so no approvals.
 Done when: as Session 26, for each platform.
 

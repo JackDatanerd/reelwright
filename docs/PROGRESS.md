@@ -1,4 +1,31 @@
 # Progress
+SESSION 26b (Reels and Shorts) built and tested with a fake API, plus real Chromium on an invented picture. No migration, no new routes, no new dependencies, no publishing. Redeploy the WEB APP only. NEEDS YOU: "Your checks (Session 26b)" and, if not done yet, those of Session 26.
+
+## Done (Session 26b)
+- "Export for TikTok" is now "Export for posting" with a TikTok / Reels / Shorts switch. Files renamed: `post-screen.tsx`, `post.test.tsx`, `post.spec.ts`.
+- Per app: caption safe zone and length checks, text checks, wording. Profile-grid shading on the cover for TikTok and Reels only.
+- Core `platformText`: five hashtags for TikTok and Reels (counting those typed in the caption); the saved list is not cut. Shorts: title (100) and description (5000 bytes, no < >) copied separately.
+- The Title box moved from Cover to Post text, so it can be typed before there is a video.
+
+## Decisions (Session 26b, approved)
+- One title, caption and hashtag list for all three: no data model change. One video for all three.
+- Also changed TikTok: it now copies five hashtags, not all of them (third-party reports of a five-tag cap since 2025).
+- Limits are from third-party pages read 2026-12-26; none was tried in an app.
+
+## Verified (Session 26b)
+- Typecheck clean. Tests: core 510, web 394. Workers, templates, renderer, media, db and media-worker tests were not rerun (not changed).
+- Web build. Chromium 138: e2e/post.spec.ts (3) and e2e/layout.spec.ts (13) pass. The other e2e specs were not run.
+
+## Not verified (Session 26b)
+- Instagram and YouTube themselves: share sheet, cover upload, text limits. Phones, Safari, Firefox, staging.
+
+## Your checks (Session 26b)
+1. Deploy the web app. Open a project, Export > "Export for posting", try each tab.
+2. If "Captions clear of ..." fails, move the caption box (editor, Safe zones) and export again. The default position fails; the zones are ad zones, so stricter than an ordinary post needs.
+3. On your phone, send the video to Instagram and to YouTube. Are they listed, and does it arrive?
+4. Paste the text; see whether the app accepts it and the cover.
+
+---
 SESSION 26 (Export for TikTok) built and tested with a fake API, plus real Chromium on an invented picture. No migration, no new routes, no new dependencies, NO publishing. Redeploy in this order: API Worker, then web app (an old Worker silently DROPS the title, caption, hashtags and cover when the project is saved). The media-worker needs no redeploy. NEEDS YOU: "Your checks (Session 26)".
 
 ## Done (Session 26)

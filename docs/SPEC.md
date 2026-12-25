@@ -159,12 +159,15 @@ operations from a fixed list, checked against a schema, shown for review, applie
 one undo step. Anything else is refused. Behind a Planner interface like Transcriber;
 the provider is chosen by a test of 20 sample commands on accuracy, cost per command
 and data terms, run against at least two providers, with no preference built in.
-13.12 Export for TikTok (decided in Session 26; replaces "Cover and publish"). Reelwright is a personal
-tool: it prepares a post and the owner posts it in TikTok. It never posts, uploads or schedules, and
-holds no platform account or token. The screen has: the 9:16 export; a cover frame taken from the
-finished video, with an optional title, downloaded as JPG; caption and hashtags with a copy button;
-checks before posting; download, and the device's share sheet where the browser can share a video.
-The post details are saved in Project.publish and never change the video.
+13.12 Export for posting (decided in Session 26, Reels and Shorts added in 26b; replaces "Cover and
+publish"). Reelwright is a personal tool: it prepares a post and the owner posts it in TikTok, Instagram or
+YouTube. It never posts, uploads or schedules, and holds no platform account or token. The screen has: a
+TikTok / Reels / Shorts switch; the 9:16 export, the same file for all three; a cover frame taken from the
+finished video, with an optional title, downloaded as JPG; title, caption and hashtags with copy buttons;
+checks before posting for the chosen app (its safe zone, length and text limits); download, and the device's
+share sheet where the browser can share a video. The post details are saved in Project.publish, are shared
+by the three apps and never change the video. TikTok and Reels copy the first five hashtags and say which
+are left out. Shorts copies the title and the description separately.
 Why no publishing (TikTok developer docs, read 2026-12-26): Direct Post rules list a tool that only
 uploads to the owner's own accounts as not acceptable; app review rules say apps must not be for
 private or personal use; without the audit every Direct Post is private.

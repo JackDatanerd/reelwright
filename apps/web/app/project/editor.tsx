@@ -7,8 +7,8 @@ import {
   addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
-  cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit,
-  HOOK_CHECK_LIMITS, hookChecks, pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, type HookInput, segmentSource
+  cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
+  pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -54,6 +54,9 @@ import { SFX_NAME, SFX_TEXT, type Cue } from "../../lib/sfx";
 import { decodeMono, SAMPLE_RATE } from "../../lib/beats";
 import type { BrollFile } from "../../lib/broll";
 import { useBeats } from "../../lib/use-beats";
+import { HookLab, type HookPicks } from "./hook-lab";
+import { hookList as buildHookList, lastCutOff, visibleMeasured, type Measured } from "../../lib/openings";
+import { useOpeningExports } from "../../lib/use-opening-exports";
 
 const SAVE_TEXT: Record<SaveState, string> = {
   saved: "All changes saved", unsaved: "Unsaved changes", saving: "Saving…", offline: "Can't save. Retrying…",
@@ -67,7 +70,6 @@ const PLAYER_TEXT = { load_failed: "The video could not be loaded. Click a word 
 const CASE_LABEL: Record<CaseMode, string> = { as_typed: "As typed", upper: "UPPER CASE", lower: "lower case", title: "Capitalised" };
 const PUNCT_LABEL: Record<PunctuationMode, string> = { keep: "Keep", strip: "Remove all", trim_end: "Remove at the end" };
 const FONT_TEXT = "The caption font could not be loaded, so captions use a standard font for now. Choose the template again to retry.";
-const BROLL_HIDES = "B-roll covers this part of the video, so the picture of the clip underneath was not measured.";
 const code = (e: unknown) => explain(e instanceof ApiError ? e.code : "network");
 
 export interface PlayRequest { assetId: string; n: number }
@@ -102,12 +104,6 @@ const NO_CAPTIONS: readonly Caption[] = [];
 const NO_MUSIC: readonly MusicFile[] = [];
 const NO_TARGETS: readonly PasteTarget[] = [];
 const NO_VIDEOS: readonly BrollFile[] = [];
-
-/** A sound effect that hits earlier than anything in the clip's own sound is the first hit. */
-function withEffectHit<T extends { soundHitMs?: number | null }>(measured: T, effectMs: number | undefined): T {
-  if (effectMs === undefined || effectMs > HOOK_CHECK_LIMITS.soundByMs) return measured;
-  return { ...measured, soundHitMs: Math.min(measured.soundHitMs ?? effectMs, effectMs) };
-}
 
 function fmt(ms: number): string {
   const s = Math.max(0, Math.round(ms / 100) / 10);
@@ -363,7 +359,6 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const zoneProblem = zone && worstNow ? touchesZone(zone, boxNow, worstNow, baseTemplate) : false;
 
   // Checks (Session 16, SPEC 13.2): rules with numbers; whatever has to be measured from the video is measured here in the browser.
-  type Measured = Pick<HookInput, "faceFirstMs" | "soundHitMs" | "motion" | "loop" | "why">;
   const [measured, setMeasured] = useState<Measured>({ why: {} });
   const [measuring, setMeasuring] = useState(false);
   const [measuredFor, setMeasuredFor] = useState("");
@@ -381,25 +376,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     return () => { stop = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pieceKey]);
-  const lastCutOffMs = useMemo(() => {
-    if (!beats || !project || raw || !derived.timeMap) return undefined;
-    const last = cutsOf(derived.timeMap, shownProject ?? project).at(-1);
-    return last ? Math.abs(nearestBeat(beats, last.at)! - last.at) : null;
-  }, [beats, project, shownProject, raw, derived.timeMap]);
-  // The picture checks read the clips' own video. Where B-roll covers that stretch, their answer would be about a
-  // picture nobody sees, so they say "not measured" instead.
-  const shownMeasured = useMemo((): Measured => {
-    if (!broll.length) return measured;
-    const total = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
-    const over = (from: number, to: number) => broll.some((s) => s.start < to && s.end > from);
-    const out: Measured = { ...measured, why: { ...measured.why } };
-    const opening = over(0, HOOK_CHECK_LIMITS.motionGapMs + 1);
-    if (over(0, HOOK_CHECK_LIMITS.faceByMs)) { delete out.faceFirstMs; out.why!.face = BROLL_HIDES; }
-    if (opening) { delete out.motion; out.why!.motion = BROLL_HIDES; }
-    if (opening || over(total - 80, total)) { delete out.loop; out.why!.loop = BROLL_HIDES; }
-    return out;
-  }, [measured, broll, segments]);
-  const hookList = useMemo(() => hookChecks({ captionStartMs: captions[0]?.start ?? null, voiceStartMs: captions[0]?.words[0]?.start ?? null, ...withEffectHit(shownMeasured, sfx.placed[0]?.atMs), ...(lastCutOffMs === undefined ? {} : { lastCutOffMs }) }), [captions, shownMeasured, lastCutOffMs, sfx]);
+  const lastCutOffMs = useMemo(() => (project && !raw && derived.timeMap ? lastCutOff(shownProject ?? project, derived.timeMap, beats) : undefined), [beats, project, shownProject, raw, derived.timeMap]);
+  const shownMeasured = useMemo(() => visibleMeasured(measured, broll, segments.length ? segments[segments.length - 1]!.tlEnd : 0), [measured, broll, segments]);
+  const hookList = useMemo(() => buildHookList({ captions, measured: shownMeasured, firstEffectMs: sfx.placed[0]?.atMs, lastCutOffMs }), [captions, shownMeasured, lastCutOffMs, sfx]);
   const pacing = useMemo(() => pacingReport(pacingPieces(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; }), broll)), [segments, reframeOf, broll]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
@@ -573,12 +552,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const total = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
   const nearest = beats ? nearestBeat(beats, player.timelineMs) : null;
   const sfxBeat = nearest !== null && nearest < total ? nearest : null;
-  const offBeat = useMemo(() => new Set(beatState.kind === "working" ? [] : sfx.placed.filter((x) => !x.cut && !(beats && onBeat(beats, x.atMs))).map((x) => x.sfx.id)), [sfx, beats, beatState.kind]);
-  const placeSounds = (sound: NewSound, where: CutChoice[] | { beatMs: number }, gainDb: number) => {
+  const offBeat = useMemo(() => new Set(beatState.kind === "working" ? [] : sfx.placed.filter((x) => x.sfx.anchor.on === "beat" && !(beats && onBeat(beats, x.atMs))).map((x) => x.sfx.id)), [sfx, beats, beatState.kind]);
+  const placeSounds = (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number) => {
     // The newest history: finding an uploaded file's hit point takes a moment.
     const h = histRef.current;
     if (!h) return;
-    const anchors = Array.isArray(where) ? where.map((c) => ({ on: "cut" as const, clipId: c.clipId, wordId: c.wordId })) : [{ on: "beat" as const, atMs: where.beatMs }];
+    const anchors: SfxAnchor[] = Array.isArray(where) ? where.map((c) => ({ on: "cut", clipId: c.clipId, wordId: c.wordId })) : "start" in where ? [{ on: "start" }] : [{ on: "beat", atMs: where.beatMs }];
     sfxDone(addSfx(h.present, sound, anchors, gainDb), "Added the sound effect. Undo removes it.");
   };
   const findHit = async (assetId: string): Promise<number | null> => {
@@ -732,6 +711,27 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   }, [raw, previewing]);
   const undoDraft = useCallback(() => setHistory((h) => (h && draftInfo?.result && h.present === draftInfo.result ? undo(h) : h)), [draftInfo]);
 
+  // The Hook lab (Session 24). An opening is a derived project: previewing shows it without saving, using it is one commit.
+  const [labOpen, setLabOpen] = useState(false);
+  const [labPicks, setLabPicks] = useState<HookPicks>({});
+  const openingExports = useOpeningExports(projectId);
+  const openLab = () => { player.pause(); setPreview(null); setPick(null); setRaw(null); setExportOpen(false); setLabOpen(true); };
+  const useOpening = (kind: OpeningKind, next: Project) => {
+    if (!history) return;
+    setPreview(null); setLabOpen(false); setMsg(""); setLabPicks({});
+    setNote(`Now using the “${OPENING_NAME[kind]}” opening. Undo brings your own back.`);
+    setHistory(commit(history, { ...next, version: history.present.version + 1 }));
+    afterSegments.current = () => void player.seek(0);
+  };
+  const previewOpening = (kind: OpeningKind, next: Project) => {
+    if (!project) return;
+    setLabOpen(false); setNote("");
+    setPreview({ id: `opening:${kind}`, of: project, project: next });
+    afterSegments.current = () => void player.seek(0).then(() => player.play());
+  };
+  const stopPreview = () => { player.pause(); setPreview(null); afterSegments.current = () => void player.seek(0); };
+  const previewKind = previewing?.id.startsWith("opening:") ? (previewing.id.slice(8) as OpeningKind) : null;
+
   const finish = useCallback((tokenId: string, text: string | null) => {
     setEditing(null);
     if (text === null) return;
@@ -743,14 +743,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     });
   }, []);
 
-  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip });
-  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip };
+  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen });
+  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen };
   useEffect(() => {
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
     // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
     const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || (!!t.closest(".script, .stage") && !t.closest(".line-head")) || t.matches("input[type='range']");
     const down = (e: KeyboardEvent) => {
-      if (typing(e.target)) return;
+      if (typing(e.target) || keys.current.labOpen) return; // the Hook lab covers the editor: its keys do nothing there
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
         if (k !== "z" && k !== "y") return;
@@ -802,6 +802,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <button className="secondary" disabled={!history?.past.length} onClick={() => history && setHistory(undo(history))}>Undo</button>
         <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>
         <ThemeSwitch />
+        <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
         <button aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
         {ready && history && (
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
@@ -811,6 +812,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           </div>
         )}
       </header>
+
+      {labOpen && history && (
+        <HookLab project={history.present} videos={videos.filter((v) => v.status === "ready")} beats={beats} fontEpoch={font.epoch} ratio={ratio}
+          saved={save === "saved"} savedVersion={() => saver.current?.version() ?? null} exports={openingExports}
+          onUse={useOpening} onPreview={previewOpening} onClose={() => setLabOpen(false)} picks={labPicks} setPicks={setLabPicks} />
+      )}
 
       <div className="cols">
         <aside className="panel left" aria-label="Script panel" hidden={!showsScript(view)}>
@@ -859,6 +866,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               {RATIOS.map((r) => <button key={r} aria-pressed={ratio === r} onClick={() => { setRatio(r); setDragBox(null); }}>{r}</button>)}
             </div>
           </div>
+          {previewKind && (
+            <div className="row preview-bar" role="status" data-testid="opening-preview">
+              <span><strong>Previewing “{OPENING_NAME[previewKind]}”.</strong> Not saved.</span>
+              <button onClick={() => useOpening(previewKind, previewing!.project)}>Use this opening</button>
+              <button className="secondary" onClick={() => { stopPreview(); setLabOpen(true); }}>Back to the Hook lab</button>
+              <button className="secondary" onClick={stopPreview}>Stop previewing</button>
+            </div>
+          )}
           <div className="stage-wrap">
             <div className="stage" data-testid="stage" data-ratio={ratio} style={{ "--ar": size.width / size.height } as React.CSSProperties}>
               <div className="stage-picture">

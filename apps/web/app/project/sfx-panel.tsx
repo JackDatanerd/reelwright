@@ -19,7 +19,7 @@ export interface SfxPanelProps {
   disabled: boolean;
   /** Find the hit point of an uploaded file; null when it could not be read. */
   findHit: (assetId: string) => Promise<number | null>;
-  add: (sound: NewSound, where: CutChoice[] | { beatMs: number }, gainDb: number) => void;
+  add: (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number) => void;
   change: (id: string, c: { gainDb?: number; hitMs?: number; licence?: string }) => void;
   remove: (id: string) => void;
   goTo: (ms: number) => void;
@@ -44,7 +44,7 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
   const full = (project.sfx?.length ?? 0) >= MAX_SFX;
   const blocked = disabled || busy || full || (assetId !== null && !licence.trim());
 
-  const place = async (where: CutChoice[] | { beatMs: number }) => {
+  const place = async (where: CutChoice[] | { beatMs: number } | { start: true }) => {
     if (assetId === null) { add({ builtin: chosen.slice(8) as BuiltinSfx }, where, gain); return; }
     let hitMs = used?.hitMs;
     if (hitMs === undefined) {
@@ -57,6 +57,7 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
 
   const nameOf = (s: Sfx) => (s.builtin ? SFX_NAME[s.builtin] : files.find((f) => f.id === s.assetId)?.filename ?? "A sound file");
   const rows = [...placed.map((p) => ({ s: p.sfx, at: p.atMs as number | null, onCut: p.cut })), ...lost.map((s) => ({ s, at: null, onCut: s.anchor.on === "cut" }))];
+  const where = (s: Sfx, onCut: boolean) => (s.anchor.on === "start" ? "at the start" : onCut ? "on a cut" : "on a beat");
 
   return (
     <>
@@ -85,6 +86,9 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
           </>
         : <p className="muted">There are no cuts yet.</p>}
       <div className="row">
+        <button className="secondary" disabled={blocked} onClick={() => void place({ start: true })}>Put at the start of the video</button>
+      </div>
+      <div className="row">
         <button className="secondary" disabled={blocked || beatMs === null} onClick={() => beatMs !== null && void place({ beatMs })}>Put on the beat at the playhead{beatMs === null ? "" : ` (${secs(beatMs)} s)`}</button>
       </div>
       {beatMs === null && <p className="muted">Beats need a music track with a steady beat.</p>}
@@ -95,7 +99,7 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
           const name = `Effect ${i + 1}`;
           return (
             <li key={s.id} aria-label={name}>
-              <span><strong>{nameOf(s)}</strong> on a {onCut ? "cut" : "beat"}</span>
+              <span><strong>{nameOf(s)}</strong> {where(s, onCut)}</span>
               {at === null
                 ? <span className="warn">Not played: its {onCut ? "cut is gone" : "time is past the end of the video"}.</span>
                 : <span className="muted">at {secs(at)} s</span>}

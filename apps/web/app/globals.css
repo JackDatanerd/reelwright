@@ -196,3 +196,27 @@ details.paste { margin-bottom: var(--space-3); }
 details.paste summary { cursor: pointer; }
 details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--space-3) 0; resize: vertical; font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface-2); color: inherit; }
 .paste-review ul { max-height: 16rem; overflow: auto; padding: 0; list-style: none; }
+
+/* Hook lab (Session 24) */
+.hooklab { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); padding: var(--space-4); }
+.hooklab-head { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-start; justify-content: space-between; }
+.hooklab-head h1 { margin: 0; font-size: 1.6rem; }
+.hooklab-head p { max-width: 70ch; margin: var(--space-1) 0 var(--space-3); }
+.hook-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: var(--space-3); align-items: start; }
+.hook-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-l); padding: var(--space-3); min-width: 0; font-size: var(--text-sm); }
+.hook-card h2 { margin: 0 0 var(--space-1); font-size: 1rem; }
+.hook-card select { width: 100%; }
+.hooklab .check { display: flex; gap: var(--space-2); align-items: center; }
+.hook-options { display: grid; gap: var(--space-1); margin-bottom: var(--space-2); }
+.hook-still { position: relative; width: min(180px, 100%); margin: 0 auto var(--space-2); background: #000; border-radius: var(--radius-m); overflow: hidden; }
+.hook-still img, .hook-still canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hook-still .zone-label { display: none; }
+.hook-line { font-weight: 600; font-size: 1rem; }
+.hook-events, .hook-changes { list-style: none; margin: 0 0 var(--space-2); padding: 0; display: grid; gap: var(--space-1); }
+.hook-time { color: var(--accent-text); font-variant-numeric: tabular-nums; font-weight: 600; margin-right: var(--space-1); }
+.hook-changes { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.hook-checks li { display: flex; gap: var(--space-2); }
+.hook-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.hooklab-foot { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-top: var(--space-3); }
+.preview-bar { margin-bottom: var(--space-2); font-size: var(--text-sm); justify-content: center; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

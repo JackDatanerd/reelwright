@@ -43,7 +43,8 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   }, [projectId]);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const latest = list?.find((e) => (e.ratio ?? "9:16") === ratio);
+  // Hook lab openings have their own place (Session 24); this panel is about the project as it is.
+  const latest = list?.find((e) => !e.opening && (e.ratio ?? "9:16") === ratio);
   // One render per project at a time, whatever its shape, so the newest of all is what decides.
   const running = list?.find((e) => isLive(e));
   const live = !!running;
@@ -90,7 +91,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
         {!ready && <span className="muted">{whyNot}</span>}
         <span className="muted">{RATIO_SIZE[ratio].width} × {RATIO_SIZE[ratio].height}, with captions. Also gives you SRT and VTT caption files.</span>
       </div>
-      {running && running !== latest && <p className="muted" data-testid="export-other">A {running.ratio ?? "9:16"} export is running. You can start this one when it has finished.</p>}
+      {running && running !== latest && <p className="muted" data-testid="export-other">{running.opening ? "A Hook lab export" : `A ${running.ratio ?? "9:16"} export`} is running. You can start this one when it has finished.</p>}
       {latest && (
         <p className={latest.status === "failed" ? "error" : "muted"} role="status" data-testid="export-status">{statusText(latest)}</p>
       )}

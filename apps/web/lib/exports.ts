@@ -9,6 +9,8 @@ export interface ExportView {
   docVersion: number;
   /** Session 17. Absent from a Worker that predates it: that is 9:16. */
   ratio?: string;
+  /** Session 24: the Hook lab opening this export is; null or absent = the project as it is. */
+  opening?: string | null;
   durationMs: number | null;
   videoBytes: number | null;
   createdAt: string;

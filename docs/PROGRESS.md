@@ -1,4 +1,35 @@
 # Progress
+SESSION 24 (hook lab) built and tested offline, plus real Chromium on an invented picture and a real FFmpeg export. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261225000100_export_opening.sql`, then the API Worker, then the web app (the new Worker reads the new column; an old Worker ignores an opening and exports the normal video, and refuses to save a start-of-video sound). The media-worker needs no redeploy. NEEDS YOU: "Your checks (Session 24)".
+
+## Done (Session 24)
+- Core `openings.ts`: three rules (command, result first, object first) that move one of your own sentences to 0:00 and may add one or two extras; `buildOpening` makes a derived project that is never stored.
+- Web: "Hook lab" screen (current opening + three: still, safe zones, first 3 s, checklist), Preview without saving, Use this opening (one undo step), Export all three.
+- Worker: `POST exports` takes `opening`; the Worker builds it from the SAVED project and stores that as the export's snapshot.
+- Model (approved): sound anchor `{ on: "start" }`, also a button in Sound effects. Column `exports.opening` (approved).
+
+## Decisions (Session 24)
+- No score and no "best predicted" from the mock: cards count checks passed. No automatic cuts onto beats.
+- Command: an instruction word first. Result first: a Payoff line, else a number, else a result word. Object first: "this", "these", "here's". English word lists only; any line can be chosen by hand.
+- Extras (each can be switched off): punch-in and hit at 0:00; riser into the cut; whoosh on the cut. B-roll for object first only if you pick the video.
+- "Export all three" runs in the browser, one at a time (one live export per project). Closing the tab stops what has not started.
+
+## Verified (Session 24)
+- Typecheck clean. Tests: core 498, web 371, workers 176, db 36, templates 139, renderer 84, media 39; media-worker passes run in parts (1 opt-in test skipped).
+- Real FFmpeg: an exported command opening starts with the moved line; its hit is at 0.00 ms.
+- Real Chromium: 71 specs run (2 new, e2e/hook-lab.spec.ts). 69 pass. Two older ones are timing-unreliable in this sandbox on unmodified main too: broll.spec.ts "playing: the B-roll comes up" and speed.spec.ts "playing: the video runs at the clip's speed". Not fixed.
+- Web build, OpenNext build, media-worker build and smoke pass.
+
+## Not verified (Session 24)
+- The rules on real speech; nothing for Swahili. Safari, Firefox, phones, staging. The migration on hosted Supabase.
+- Card stills are not compared pixel by pixel with the export.
+- "Export all three" against a real renderer (tested with a fake API).
+
+## Your checks (Session 24)
+1. Deploy in the order above, open a real project, open Hook lab: are the suggested lines sensible?
+2. Preview each opening and listen. Use one, then Undo: everything should be back.
+3. Export all three with the tab open. Each file should open its own way, and the Export panel should still show your normal video.
+
+---
 SESSION 23 (sound effects) built and tested offline, plus real Chromium against the real exporter on invented sounds. No migration, no new routes, no new dependencies. Redeploy in this order: media-worker, API Worker, web app (an old container exports WITHOUT the effects and says nothing; an old Worker drops them on save). NEEDS YOU: "Your checks (Session 23)".
 
 ## Done (Session 23)

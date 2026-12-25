@@ -8,7 +8,7 @@ import {
   type Caption, type Check, type OpeningChoice, type OpeningKind, type OpeningResult, type OpeningSuggestion, type Project, type Ratio,
 } from "@reelwright/core";
 import { drawCaption, type Ctx2D } from "@reelwright/renderer";
-import { captionOptionsOf, resolveTemplate, zoneById, type Template } from "@reelwright/templates";
+import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById, type Template } from "@reelwright/templates";
 import { api, ApiError } from "../../lib/api";
 import { explainExport, isLive, statusText, type ExportView } from "../../lib/exports";
 import { grabFrames } from "../../lib/frame-source";
@@ -205,7 +205,7 @@ function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind
 }
 
 export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, savedVersion, exports, onUse, onPreview, onClose, picks, setPicks }: HookLabProps) {
-  const template = useMemo(() => resolveTemplate(project.captionStyle), [project.captionStyle]);
+  const template = useMemo(() => resolveTemplate(styleForRatio(project.captionStyle, ratio)), [project.captionStyle, ratio]);
   const options = useMemo(() => captionOptionsOf(template), [template]);
   const lines = useMemo(() => openingLines(project), [project]);
   const suggested = useMemo(() => suggestOpenings(project), [project]);

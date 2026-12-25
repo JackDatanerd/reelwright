@@ -149,7 +149,7 @@ transcript.
 cuts and reorders move it. Swap clip replaces a line's picture, not its voice. Speed
 per clip (0.5x to 2x) and ramps; pitch kept; time map includes speed.
 13.9 Sound effects [M]. Riser, hit, whoosh: own uploads or open-licensed sounds (licence
-recorded per file), placed on beats or cuts, mixed before loudness.
+recorded per file), placed on beats or cuts (or the start of the video, Session 24), mixed before loudness.
 13.10 Hook lab [M]. Three openings built from my own lines and footage: command, result
 first, object first. Each is a derived project, shown with its own checklist; Preview
 plays it without saving; Use this opening is one undo step; Export all three.

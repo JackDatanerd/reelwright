@@ -88,13 +88,13 @@ Proposed for section 13 (targets set after a test on my clips, as for test 1):
     rejected; applying it is one undo step.
 13. Safe-zone overlay and caption keep-out equal the platform table; each
     checklist item fails on a synthetic video built to fail it.
-14. A scheduled post is created once, however often the job is retried.
+14. (Removed in Session 26: there are no scheduled posts.)
 
 ## 12. Safety and licensing
 Signed uploads, limits, sandboxed media processing, user deletion. Review Kenya Data
 Protection Act duties. Check FFmpeg GPL build options. Meter cost per exported minute.
-Publishing: platform tokens encrypted, least scopes, revocable by the user, never
-logged; check each platform's current API rules and approval steps before building.
+Publishing: none (13.12). If it is ever added: platform tokens encrypted, least scopes, revocable by
+the user, never logged; check the platform's current API rules and approval steps before building.
 Command bar: the model sees only the text it needs; provider and data terms are an
 owner decision; cost per command is logged.
 
@@ -107,7 +107,8 @@ first. Tags: [M] measured from the project, [E] needs outside approval or accoun
 [D] needs real data, [O] needs an owner decision.
 Proposed model additions (final shape decided in their sessions): Clip.label?,
 Clip.speed?, Clip.effects?, Project.overlays[] (B-roll, anchored to token ids),
-Project.sfx[], Project.brand?, Project.publish?; beat grid derived from music, cached.
+Project.sfx[], Project.brand?, Project.publish? (title, caption,
+hashtags, cover moment); beat grid derived from music, cached.
 
 13.1 Layout. Dark editor, lime accent, three columns, preview always visible, lanes:
 beats, advice, captions, B-roll, A-roll, voice, music, SFX. Words stay the timeline.
@@ -158,22 +159,15 @@ operations from a fixed list, checked against a schema, shown for review, applie
 one undo step. Anything else is refused. Behind a Planner interface like Transcriber;
 the provider is chosen by a test of 20 sample commands on accuracy, cost per command
 and data terms, run against at least two providers, with no preference built in.
-13.12 Cover and publish [E]. Cover frame and title with the 4:5 crop shown; caption and
-hashtags per platform; post now or schedule; save to device only. Posting is
-idempotent; failures are visible and retryable. TikTok first, then Reels and Shorts.
-TikTok (official docs, checked December 2026; check again when building): two ways.
-Draft upload (scope video.upload) puts the video in the creator's TikTok inbox and the
-creator finishes the post in TikTok. Direct Post (scope video.publish) posts from
-Reelwright, but until TikTok audits the app every post is private, on private accounts,
-for up to 5 users a day. TikTok says the audit is for apps meant for a wide audience
-and lists a tool that only uploads to accounts its own team manages as not acceptable.
-Direct Post also requires: fetching the creator's current options each time, a preview,
-the creator choosing title, privacy and comment/duet/stitch settings, TikTok's consent
-wording before the Post button, a commercial-content choice, a check against the
-maximum video length it reports, no watermark, and a note that processing takes
-minutes. About 15 posts per creator per day. I found no scheduling option in the
-Direct Post fields, so a scheduled TikTok post would be a delayed job in Reelwright
-or a draft; check before promising it.
+13.12 Export for TikTok (decided in Session 26; replaces "Cover and publish"). Reelwright is a personal
+tool: it prepares a post and the owner posts it in TikTok. It never posts, uploads or schedules, and
+holds no platform account or token. The screen has: the 9:16 export; a cover frame taken from the
+finished video, with an optional title, downloaded as JPG; caption and hashtags with a copy button;
+checks before posting; download, and the device's share sheet where the browser can share a video.
+The post details are saved in Project.publish and never change the video.
+Why no publishing (TikTok developer docs, read 2026-12-26): Direct Post rules list a tool that only
+uploads to the owner's own accounts as not acceptable; app review rules say apps must not be for
+private or personal use; without the audit every Direct Post is private.
 13.13 Brand. Logo, colours, fonts and an end card, applied through template overrides.
 13.14 Phone layout. Same data and operations: preview, condensed timeline, script
 lines, bottom tabs, touch trims.

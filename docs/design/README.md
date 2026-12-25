@@ -12,7 +12,7 @@ picture in the mocks is a placeholder (see "Placeholders" below).
 | 1 `target-1-editor-desktop.png` | Editor, desktop | 12b (shell), then each feature below |
 | 2 `target-2-editor-phone.png` | Editor, phone | 28 |
 | 3 `target-3-hook-lab.png` | Hook lab | 24 |
-| 4 `target-4-export-publish.png` | Export and publish | 26 (with 16 and 17) |
+| 4 `target-4-export-publish.png` | Export (no publishing, SPEC 13.12) | 26 (with 16 and 17) |
 
 ## Page 1, by area
 | Area in the mock | Status | Session |

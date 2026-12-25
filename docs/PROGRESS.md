@@ -1,4 +1,38 @@
 # Progress
+SESSION 26 (Export for TikTok) built and tested with a fake API, plus real Chromium on an invented picture. No migration, no new routes, no new dependencies, NO publishing. Redeploy in this order: API Worker, then web app (an old Worker silently DROPS the title, caption, hashtags and cover when the project is saved). The media-worker needs no redeploy. NEEDS YOU: "Your checks (Session 26)".
+
+## Done (Session 26)
+- Core `publish.ts`: title, caption, hashtags, cover moment; limits; `renderKey`, a fingerprint of everything that can change the video.
+- Model (approved): `Project.publish?`. The cover is stored as a source moment, so edits move it; if its moment is cut the screen says so.
+- Worker: `GET /api/exports/:id/downloads` also returns `renderKey` of the export's snapshot (null for Hook lab openings).
+- Web: Export > "Export for TikTok": 9:16 export, cover (frame of the finished video, optional title, JPG), caption and hashtags with Copy, checks, share sheet. Keys of the editor are off while it is open.
+- "Out of date" now compares the fingerprint, not the version, so typing a caption does not ask for a new export. Undoing an edit back to what was exported also counts as current again.
+
+## Decisions (Session 26, approved)
+- Personal tool: no draft upload, Direct Post, scheduling, TikTok app registration or mock TikTok API. Reasons and sources are in SPEC 13.12. SESSIONS 26 and 26b and acceptance test 14 were rewritten.
+- "Send to another app" is the device's share sheet. It is not the "Share" button of SPEC 13.17.
+- Sharing takes two presses: the video is fetched first, because a browser opens the share sheet only straight after a press.
+- 2,200 characters is the post-text limit TikTok's posting API documents; the app may allow more.
+
+## Verified (Session 26)
+- Typecheck clean. Tests: core 508, workers 228, web 389. Templates, renderer, media, db and media-worker tests were not rerun (not changed).
+- Real Chromium: all 75 specs pass in one run (3 new in e2e/tiktok.spec.ts: cover is a 1080x1920 JPG of the chosen moment; no CORS, checked with a real local server; share gets the MP4).
+- Web build.
+
+## Not verified (Session 26)
+- The share sheet on a real phone, and whether TikTok is listed there. Safari, Firefox.
+- Whether TikTok accepts the JPG as a cover.
+- A real export (H.264) in the cover picker: the test video is VP8. R2 CORS on staging. A long video's memory use when sharing.
+- One web test, reframe-ui "Go moves the playhead to a key", failed once in a full run and passed alone and in the next full run.
+
+## Your checks (Session 26)
+1. Deploy in the order above. Open a project, Export > "Export for TikTok", export.
+2. Choose a cover frame, tick the title, download the JPG. If it says the storage CORS setting blocks it, fix R2 CORS (docs/STAGING-SETUP.md).
+3. On your phone: "Get the video ready to send", then "Send to another app". Is TikTok listed, and does the video arrive?
+4. In TikTok, see whether you can use the JPG as the cover; if not, pick the same moment. Paste the copied text.
+5. Edit a word, go back to the screen: it should say to export again.
+
+---
 SESSION 25 (command bar) built and tested with mocked model and transcriber, plus real Chromium with a fake microphone. NO real model or ElevenLabs call was made. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261226000100_command_log.sql`, then the API Worker, then the web app. The media-worker needs no redeploy. The bar says "not set up" until a provider, model and key are set. NEEDS YOU: "Your checks (Session 25)".
 
 ## Done (Session 25)

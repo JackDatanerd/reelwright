@@ -134,19 +134,14 @@ a script that runs 20 sample commands against at least two providers and reports
 cost and data terms; I pick the provider from that.
 Done when: 20 sample commands map to the right operations with the mocked model, and bad output is refused.
 
-## 26. Cover and publish (TikTok)
-Session 26. SPEC 13.12, 12, target page 4. TikTok only. Cover picker and title, caption and
-hashtags, pre-flight, save to device, then TikTok draft upload, then Direct Post with
-TikTok's required posting screen, then scheduling as a delayed job. Mocked TikTok API, plus
-a script I run against my own private test account. At the start, give me the list of
-things I must do first: register the app, add the Content Posting API, public site with
-terms and privacy pages, demo video, and the audit question in SPEC 13.12.
-Done when: a post is created once under repeated retries, failures show and retry, and
-the screen has every item TikTok requires.
+## 26. Export for TikTok
+Session 26. SPEC 13.12, target page 4. No publishing from the app. Cover picker and title, caption and
+hashtags, pre-flight, save to device and send through the device's share sheet.
+Done when: on my phone or computer I can get the video, cover and post text of a real project into a TikTok post.
 
 ## 26b. Reels and Shorts
-Session 26b. SPEC 13.12. The same screen for Instagram Reels and YouTube Shorts. Check each
-platform's current rules first and tell me which approvals to apply for.
+Session 26b. SPEC 13.12. Only if I ask: the same screen with each platform's safe zone and length.
+No publishing, so no approvals.
 Done when: as Session 26, for each platform.
 
 ## 27. Brand

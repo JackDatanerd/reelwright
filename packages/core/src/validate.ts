@@ -2,6 +2,7 @@ import { overlayProblems } from "./broll";
 import { CoreError } from "./errors";
 import { OTHER_RATIOS } from "./ratio";
 import { keysProblem } from "./reframe";
+import { sfxProblems } from "./sfx";
 import { speedProblem } from "./speed";
 import type { Project } from "./types";
 
@@ -88,7 +89,7 @@ export function validateProject(p: Project): string[] {
       tight.add(id);
     }
   }
-  issues.push(...overlayProblems(p, index));
+  issues.push(...overlayProblems(p, index), ...sfxProblems(p));
   return issues;
 }
 

@@ -3,10 +3,11 @@ import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
+import { LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
-import type { Clip, MusicSettings, Project, Token, Overlay } from "./types";
+import type { Clip, MusicSettings, Project, Token, Overlay, Sfx } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
 // browser through the API with an optimistic version check, so it must be parsed as UNTRUSTED input:
@@ -148,6 +149,21 @@ function parseOverlay(raw: unknown, i: number): Overlay | string {
   return { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}), ...(fit ? { fit: true as const } : {}) };
 }
 
+/** Session 23. Ranges are checked by validateProject; here the shape, so that nothing unknown is stored. */
+function parseSfx(raw: unknown, i: number): Sfx | string {
+  if (!isRecord(raw)) return `sfx[${i}] is not an object`;
+  const { id, builtin, assetId, licence, hitMs, gainDb, anchor } = raw;
+  if (!isId(id) || !isMs(hitMs) || typeof gainDb !== "number" || !isRecord(anchor)) return `sfx[${i}] is invalid`;
+  let at: Sfx["anchor"];
+  if (anchor.on === "beat" && isMs(anchor.atMs)) at = { on: "beat", atMs: anchor.atMs };
+  else if (anchor.on === "cut" && isId(anchor.clipId) && isId(anchor.wordId)) at = { on: "cut", clipId: anchor.clipId, wordId: anchor.wordId };
+  else return `sfx[${i}].anchor is invalid`;
+  if (builtin !== undefined && assetId === undefined && isBuiltinSfx(builtin)) return { id, builtin, hitMs, anchor: at, gainDb };
+  if (builtin !== undefined || !isId(assetId)) return `sfx[${i}] has no valid sound`;
+  if (typeof licence !== "string" || licence.length > 2 * LICENCE_MAX || !cleanLicence(licence)) return `sfx[${i}].licence is invalid`;
+  return { id, assetId, licence: cleanLicence(licence), hitMs, anchor: at, gainDb };
+}
+
 /** Session 13. Absent or null means no music. */
 export function parseMusic(raw: unknown): MusicSettings | null | string {
   if (raw === null || raw === undefined) return null;
@@ -200,10 +216,20 @@ export function parseDocument(input: unknown): ParseResult {
       overlays.push(o);
     }
   }
+  const sfx: Sfx[] = [];
+  if (p.sfx !== undefined) {
+    if (!Array.isArray(p.sfx) || p.sfx.length > MAX_SFX) return bad("sfx are invalid or too many");
+    for (let i = 0; i < p.sfx.length; i++) {
+      const x = parseSfx(p.sfx[i], i);
+      if (typeof x === "string") return bad(x);
+      sfx.push(x);
+    }
+  }
   const music = parseMusic(p.music);
   if (typeof music === "string") return bad(music);
   const project: Project = { tokens, sequence, music, captionStyle: JSON.parse(JSON.stringify(p.captionStyle)) as Record<string, unknown>, version: p.version };
   if (overlays.length) project.overlays = overlays;
+  if (sfx.length) project.sfx = sfx;
   if (p.audio !== undefined) {
     if (!isRecord(p.audio) || typeof p.audio.loudness !== "boolean" || typeof p.audio.denoise !== "boolean") return bad("audio is invalid");
     project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };
@@ -215,5 +241,5 @@ export function parseDocument(input: unknown): ParseResult {
 
 /** The asset ids a project refers to. The API checks each belongs to the project's owner. */
 export function documentAssetIds(p: Project): string[] {
-  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : [])])];
+  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : []), ...(p.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : []))])];
 }

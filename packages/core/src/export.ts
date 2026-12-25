@@ -7,6 +7,7 @@ import { audioSettings } from "./cleanup";
 import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
 import { TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
 import { createTimeMap, playsStraightOn } from "./timemap";
+import { MAX_SFX, SFX_GAIN_DB, SFX_MAX_MS, isBuiltinSfx, placeSfx, type BuiltinSfx } from "./sfx";
 import { outputMs, speedAt, speedProblem, type SpeedKey } from "./speed";
 import { validateProject } from "./validate";
 import type { AudioSettings, Project } from "./types";
@@ -82,6 +83,19 @@ export interface ExportPlan {
   fx?: FxSpan[];
   /** Session 21. B-roll over the voice's picture, in timeline order, never overlapping (see broll.ts). Absent = none. */
   broll?: BrollSpan[];
+  /** Session 23. Sound effects, mixed in after the music and before loudness (see sfx.ts). Absent = none. */
+  sfx?: PlanSfx[];
+}
+export interface PlanSfx {
+  /** Exactly one of the two. */
+  builtin?: BuiltinSfx;
+  assetId?: string;
+  /** Timeline ms of the mark; the sound's hit point lands on it. */
+  atMs: number;
+  /** The mark is a cut: the exporter uses the frame that cut really falls on. */
+  cut?: true;
+  hitMs: number;
+  gainDb: number;
 }
 export interface PlanMusic {
   assetId: string;
@@ -130,6 +144,10 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
   }));
   const fx = fxSpans(project, tm);
   const broll = brollSpans(project, tm);
+  const sfx: PlanSfx[] = placeSfx(project, tm).placed.map(({ sfx: s, atMs, cut }) => ({
+    ...(s.builtin ? { builtin: s.builtin } : { assetId: s.assetId! }),
+    atMs, hitMs: s.hitMs, gainDb: s.gainDb, ...(cut ? { cut: true as const } : {}),
+  }));
 
   return {
     ok: true,
@@ -145,6 +163,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       audio: { ...audioSettings(project) },
       ...(fx.length ? { fx } : {}),
       ...(broll.length ? { broll } : {}),
+      ...(sfx.length ? { sfx } : {}),
       ...(project.music
         ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project) } }
         : {}),
@@ -250,6 +269,12 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     if (plan.broll?.some((s) => s.assetId === m.assetId)) return bad("music is also used as a picture");
     plan.music = m;
   }
+  if (input.sfx !== undefined) {
+    const sfx = parsePlanSfx(input.sfx, total);
+    if (typeof sfx === "string") return bad(sfx);
+    if (sfx.some((s) => s.assetId !== undefined && (segments.some((x) => x.assetId === s.assetId) || plan.broll?.some((x) => x.assetId === s.assetId)))) return bad("a sound effect is also used as a picture");
+    plan.sfx = sfx;
+  }
   return { ok: true, plan };
 }
 
@@ -291,6 +316,23 @@ function parsePlanBroll(raw: unknown, total: number): BrollSpan[] | string {
   return out;
 }
 
+function parsePlanSfx(raw: unknown, total: number): PlanSfx[] | string {
+  if (!Array.isArray(raw) || raw.length > MAX_SFX) return "sfx is invalid";
+  const out: PlanSfx[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const s: unknown = raw[i];
+    if (!isRecord(s)) return `sfx[${i}] is invalid`;
+    const { builtin, assetId, atMs, cut, hitMs, gainDb } = s;
+    const uploaded = builtin === undefined && typeof assetId === "string" && assetId.length >= 1 && assetId.length <= 100;
+    if (!uploaded && !(isBuiltinSfx(builtin) && assetId === undefined)) return `sfx[${i}] has no valid sound`;
+    if (!isMs(atMs) || atMs > total || !isMs(hitMs) || hitMs > SFX_MAX_MS) return `sfx[${i}] has an invalid time`;
+    if (typeof gainDb !== "number" || !Number.isInteger(gainDb) || gainDb < SFX_GAIN_DB[0] || gainDb > SFX_GAIN_DB[1]) return `sfx[${i}].gainDb is invalid`;
+    if (cut !== undefined && cut !== true) return `sfx[${i}] is invalid`;
+    out.push({ ...(uploaded ? { assetId: assetId as string } : { builtin: builtin as BuiltinSfx }), atMs, hitMs, gainDb, ...(cut ? { cut: true as const } : {}) });
+  }
+  return out;
+}
+
 function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {
   if (!isRecord(raw)) return "music is invalid";
   const { assetId, gainDb, duck, blocks } = raw;
@@ -312,9 +354,12 @@ function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {
   return { assetId, gainDb, duck: { on: duck.on, amountDb: duck.amountDb }, blocks: out };
 }
 
-/** The asset ids a plan reads, in first-use order. The music file comes last. */
+/** The asset ids of uploaded sound effects in a plan. */
+export const planSfxAssetIds = (plan: ExportPlan): string[] => [...new Set((plan.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : [])))];
+
+/** The asset ids a plan reads, in first-use order. Sound files (music, effects) come last. */
 export function planAssetIds(plan: ExportPlan): string[] {
-  return [...new Set([...plan.segments.map((s) => s.assetId), ...(plan.broll ?? []).map((s) => s.assetId), ...(plan.music ? [plan.music.assetId] : [])])];
+  return [...new Set([...plan.segments.map((s) => s.assetId), ...(plan.broll ?? []).map((s) => s.assetId), ...(plan.music ? [plan.music.assetId] : []), ...planSfxAssetIds(plan)])];
 }
 
 // ---- Frame schedule: shared by the exporter and its tests ----
@@ -372,6 +417,21 @@ export function frameSchedule(plan: { fps: number; segments: ReadonlyArray<Pick<
       return planStart[j]! + ((k - segmentFirstFrame[j]!) * 1000) / fps;
     },
   };
+}
+
+/**
+ * Where a sound effect's mark falls in the finished file (ms). A beat is a music time, and the music runs in the file's
+ * own time. A cut is wherever that cut really is: the first frame of its segment.
+ */
+export function sfxMarkMs(plan: { fps: number; segments: ReadonlyArray<Pick<PlanSegment, "srcStart" | "srcEnd" | "speed">> }, sched: FrameSchedule, s: Pick<PlanSfx, "atMs" | "cut">): number {
+  if (!s.cut) return s.atMs;
+  let t = 0;
+  for (let i = 0; i < plan.segments.length; i++) {
+    if (t === s.atMs) return (sched.segmentFirstFrame[i]! * 1000) / plan.fps;
+    const seg = plan.segments[i]!;
+    t += outputMs(seg.speed, seg.srcStart, seg.srcEnd);
+  }
+  return s.atMs;
 }
 
 // ---- SRT and VTT ----

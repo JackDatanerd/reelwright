@@ -103,6 +103,27 @@ export interface ClipFx {
   flash?: "beat" | "hit";
 }
 
+/** Session 23: what a sound effect is placed on. */
+export type SfxAnchor =
+  /** The cut after this word of this line; it follows the cut through edits. */
+  | { on: "cut"; clipId: string; wordId: string }
+  /** A beat of the music: a timeline time, which edits do not move. */
+  | { on: "beat"; atMs: number };
+
+/** Session 23: one sound effect (see sfx.ts). Exactly one of `builtin` and `assetId`. */
+export interface Sfx {
+  id: string;
+  builtin?: "riser" | "hit" | "whoosh";
+  /** An asset of kind "audio" in the same project, at most 10 s. */
+  assetId?: string;
+  /** Where an uploaded file came from and under what licence. Required with `assetId`. */
+  licence?: string;
+  /** The moment inside the file (ms) that lands on the mark. */
+  hitMs: number;
+  anchor: SfxAnchor;
+  gainDb: number;
+}
+
 /** Session 21: a second picture over the voice, on some words of one clip (see broll.ts). */
 export interface Overlay {
   id: string;
@@ -134,6 +155,8 @@ export interface Project {
   audio?: AudioSettings;
   /** Session 21: B-roll. Absent = none. */
   overlays?: Overlay[];
+  /** Session 23: sound effects. Absent = none. */
+  sfx?: Sfx[];
 }
 
 export function emptyProject(): Project {

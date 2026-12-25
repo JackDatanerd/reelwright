@@ -1,4 +1,5 @@
 import { splitOverlays, withOverlays } from "./broll";
+import { splitSfx, withSfx } from "./sfx";
 import { SPEED } from "./speed";
 import { deriveCaptions } from "./captions";
 import type { CaptionOptions } from "./chunker";
@@ -145,11 +146,12 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
       assertValidProject(candidate);
       const after = mergedSpans(createTimeMap(candidate), [clipId, newClipId]);
       if (JSON.stringify(after) !== JSON.stringify(before)) continue;
-      if (!base.overlays) return { project: candidate, changed: true };
+      const sounds = withSfx(candidate, splitSfx(base, clip, k, newClipId));
+      if (!base.overlays) return { project: sounds, changed: true };
       // Session 21: B-roll across the split becomes two pieces that carry on into each other.
       const overlays = splitOverlays(base, clip, k, newClipId, createTimeMap(candidate).clipStart(newClipId));
       if (overlays === null) return same(p, "broll_full");
-      return { project: withOverlays(candidate, overlays), changed: true };
+      return { project: withOverlays(sounds, overlays), changed: true };
     } catch (e) {
       if (!(e instanceof CoreError)) throw e;
     }

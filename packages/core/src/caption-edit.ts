@@ -1,4 +1,5 @@
 import { MAX_CAPTION_WORDS, resolveOptions, type CaptionOptions } from "./chunker";
+import { cleanString } from "./text";
 import { captionStartIds, clipWords } from "./captions";
 import { MAX_WORD_CHARS } from "./tokens";
 import { assertValidProject } from "./validate";
@@ -191,7 +192,7 @@ export function mergeAtCursor(p: Project, clipId: string, tokenId: string, charO
 }
 
 function cleanText(text: string): string {
-  const t = text.trim();
+  const t = cleanString(text).trim();
   if (t === "") throw new CoreError("bad_text", "word text is empty");
   if (/\s/u.test(t)) throw new CoreError("bad_text", "a word cannot contain spaces; edit one word at a time");
   if (/\p{Cc}/u.test(t)) throw new CoreError("bad_text", "a word cannot contain control characters");

@@ -1,7 +1,7 @@
 "use client";
 // Session 21 (SPEC 13.8): B-roll. Put another video's picture over some words, or over a whole line; the voice stays.
 import { useState } from "react";
-import { MAX_OVERLAYS, type OverlaySpan, type Project } from "@reelwright/core";
+import { MAX_OVERLAYS, type OverlaySpan, type Project, DOCUMENT_LIMITS } from "@reelwright/core";
 import type { BrollFile } from "../../lib/broll";
 import { clipLabel } from "../../lib/timeline";
 
@@ -67,8 +67,12 @@ export function BrollPanel({ project, videos, spans, words, line, disabled, add,
                 : <span className="warn">Hidden: its words are cut or trimmed away.</span>}
               {short > 50 && <span className="warn">The video ends {secs(short)} s early; your own picture comes back.</span>}
               <span className="row">
-                <label>Starts at (s) <input key={o.srcStartMs} type="number" min={0} step={0.1} defaultValue={o.srcStartMs / 1000} disabled={disabled} aria-label={`${name}: starts at, seconds into its video`}
-                  onBlur={(e) => change(o.id, { srcStartMs: Number(e.currentTarget.value) * 1000 })}
+                <label>Starts at (s) <input key={o.srcStartMs} type="number" min={0} max={(videos.find((v) => v.id === o.assetId)?.durationMs ?? DOCUMENT_LIMITS.maxTimeMs) / 1000} step={0.1} defaultValue={o.srcStartMs / 1000} disabled={disabled} aria-label={`${name}: starts at, seconds into its video`}
+                  onBlur={(e) => {
+                    const typed = Number(e.currentTarget.value), most = Number(e.currentTarget.max);
+                    if (typed > most) e.currentTarget.value = String(most); // past the end of that video there is nothing to start on
+                    change(o.id, { srcStartMs: Math.min(typed, most) * 1000 });
+                  }}
                   onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>
                 <label className="check"><input type="checkbox" checked={o.fit === true} disabled={disabled} onChange={(e) => change(o.id, { fit: e.currentTarget.checked })} /> Whole picture</label>
               </span>

@@ -1,3 +1,4 @@
+import { cleanString } from "./text";
 import { MAX_OVERLAYS } from "./broll";
 import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
@@ -22,7 +23,7 @@ import type { Clip, MusicSettings, Project, Publish, Token, Overlay, Sfx } from 
 export const DOCUMENT_SCHEMA_VERSION = 1;
 
 export const DOCUMENT_LIMITS = {
-  maxTokens: 60_000, // about 25 minutes of fast speech with gaps; one 10-minute clip is far below this
+  maxTokens: 60_000, // words and pauses; the size cap below is reached first
   maxClips: 500,
   maxRemoved: 60_000,
   maxIdChars: 100,
@@ -30,8 +31,15 @@ export const DOCUMENT_LIMITS = {
   maxTimeMs: 24 * 60 * 60 * 1000,
   maxVersion: 2_000_000_000,
   maxCaptionStyleBytes: 10_000,
-  /** Serialized size cap, also enforced by the API before parsing and by a database CHECK. */
-  maxBytes: 4_000_000,
+  /**
+   * Serialized size cap in UTF-8 bytes: about 2 hours of speech. The API refuses a larger request body, and the database
+   * CHECK is 1.5 times this, because jsonb's text form adds a space after every colon and comma.
+   */
+  maxBytes: 8_000_000,
+  /** Videos whose script the person removed. */
+  maxExcluded: 200,
+  /** Nothing in a real document nests deeper than about 8. */
+  maxDepth: 32,
 } as const;
 
 export interface ProjectDocument {
@@ -206,9 +214,55 @@ export function parseMusic(raw: unknown): MusicSettings | null | string {
   return out;
 }
 
+/** UTF-8 bytes of the project as it is saved. */
+export const documentBytes = (project: Project): number => new TextEncoder().encode(JSON.stringify(serializeDocument(project))).length;
+
+const TOO_DEEP = Symbol("too deep");
+
+/** A copy with every string made storable. Stops at maxDepth, so hostile nesting cannot overflow the stack. */
+function scrub(v: unknown, depth: number): unknown {
+  if (typeof v === "string") return cleanString(v);
+  if (typeof v !== "object" || v === null) return v;
+  if (depth >= DOCUMENT_LIMITS.maxDepth) throw TOO_DEEP;
+  if (Array.isArray(v)) return v.map((x) => scrub(x, depth + 1));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [cleanString(k), scrub(x, depth + 1)]));
+}
+
+// A field added to these types must be added here, or the build fails.
+const PROJECT_KEYS: Record<keyof Project, true> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true };
+const TOKEN_KEYS: Record<keyof Token, true> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true };
+// Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
+const RETIRED_TOKEN_KEYS = { timingFlag: true };
+const CLIP_KEYS: Record<keyof Clip, true> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, reframeAt: true, speed: true, fx: true };
+
+/**
+ * Names of fields in a document that this code does not know, and so would drop when saving. That happens when the
+ * page is newer than the server, and the person has to be told.
+ */
+export function unknownFields(input: unknown): string[] {
+  const out = new Set<string>();
+  const look = (v: unknown, known: object, prefix: string) => {
+    if (isRecord(v)) for (const k of Object.keys(v)) if (!Object.hasOwn(known, k)) out.add(prefix + k.slice(0, 40));
+  };
+  const p = isRecord(input) ? input.project : undefined;
+  if (!isRecord(p)) return [];
+  look(p, PROJECT_KEYS, "");
+  if (Array.isArray(p.tokens)) for (const t of p.tokens) look(t, { ...TOKEN_KEYS, ...RETIRED_TOKEN_KEYS }, "tokens.");
+  if (Array.isArray(p.sequence)) for (const c of p.sequence) look(c, CLIP_KEYS, "sequence.");
+  return [...out].slice(0, 20);
+}
+
+/** Why this project cannot be saved, or null. The very check the server runs. */
+export function saveProblem(project: Project): string | null {
+  const r = parseDocument(serializeDocument(project));
+  return r.ok ? null : r.reason;
+}
+
 /** Check and rebuild a saved document from untrusted JSON. Never throws. */
-export function parseDocument(input: unknown): ParseResult {
+export function parseDocument(raw: unknown): ParseResult {
   const bad = (reason: string): ParseResult => ({ ok: false, reason });
+  let input: unknown;
+  try { input = scrub(raw, 0); } catch { return bad("document is nested too deeply"); }
   if (!isRecord(input)) return bad("document is not an object");
   if (input.schemaVersion !== DOCUMENT_SCHEMA_VERSION) return bad("unsupported_schema");
   const p = input.project;
@@ -267,18 +321,21 @@ export function parseDocument(input: unknown): ParseResult {
     if (!isRecord(p.audio) || typeof p.audio.loudness !== "boolean" || typeof p.audio.denoise !== "boolean") return bad("audio is invalid");
     project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };
   }
+  if (p.excluded !== undefined) {
+    if (!Array.isArray(p.excluded) || p.excluded.length > DOCUMENT_LIMITS.maxExcluded || !p.excluded.every(isId)) return bad("excluded is invalid");
+    if (p.excluded.length) project.excluded = [...new Set(p.excluded)];
+  }
   const issues = validateProject(project);
   if (issues.length > 0) return bad(`inconsistent project: ${issues[0]}`);
+  if (documentBytes(project) > DOCUMENT_LIMITS.maxBytes) return bad("document_too_big");
   return { ok: true, project };
 }
 
-const utf8 = new TextEncoder();
-
 /** Whether a save of this project would be accepted: the size limit is on its compact JSON. */
 export const fitsDocument = (p: Project): boolean =>
-  p.tokens.length <= DOCUMENT_LIMITS.maxTokens && p.sequence.length <= DOCUMENT_LIMITS.maxClips && utf8.encode(JSON.stringify(serializeDocument(p))).length <= DOCUMENT_LIMITS.maxBytes;
+  p.tokens.length <= DOCUMENT_LIMITS.maxTokens && p.sequence.length <= DOCUMENT_LIMITS.maxClips && documentBytes(p) <= DOCUMENT_LIMITS.maxBytes;
 
 /** The asset ids a project refers to. The API checks each belongs to the project's owner. */
 export function documentAssetIds(p: Project): string[] {
-  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : []), ...(p.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : []))])];
+  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : []), ...(p.publish?.cover ? [p.publish.cover.assetId] : []), ...(p.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : []))])];
 }

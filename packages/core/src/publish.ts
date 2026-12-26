@@ -1,6 +1,7 @@
 // Session 26 (SPEC 13.12): what is prepared for a post: a title, the post text, hashtags and a cover frame.
 // Nothing here posts anywhere. The person saves the video and posts it in the platform's own app.
 // None of it changes the video, which is why "is this export still current?" is asked of renderKey, not of the version.
+import { cutUnits } from "./text";
 import { parseDocument, serializeDocument } from "./document";
 import type { TimeMap } from "./timemap";
 import { segmentSource } from "./timemap";
@@ -35,7 +36,7 @@ export function parseHashtags(text: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of text.split(/[\s,#]+/u)) {
-    const tag = raw.replace(/[^\p{L}\p{M}\p{N}_]/gu, "").slice(0, PUBLISH_LIMITS.hashtagChars);
+    const tag = cutUnits(raw.replace(/[^\p{L}\p{M}\p{N}_]/gu, ""), PUBLISH_LIMITS.hashtagChars);
     const key = tag.toLowerCase();
     if (!tag || seen.has(key)) continue;
     seen.add(key);
@@ -81,8 +82,8 @@ export function setPublish(project: Project, change: PublishChange): Project {
   const now = project.publish ?? EMPTY_PUBLISH;
   const merged = { ...now, ...change };
   const next: Publish = {
-    title: merged.title.slice(0, PUBLISH_LIMITS.titleChars),
-    caption: merged.caption.slice(0, PUBLISH_LIMITS.postChars),
+    title: cutUnits(merged.title, PUBLISH_LIMITS.titleChars),
+    caption: cutUnits(merged.caption, PUBLISH_LIMITS.postChars),
     hashtags: parseHashtags(merged.hashtags.join(" ")),
     ...(merged.cover ? { cover: merged.cover } : {}),
     ...(merged.coverTitle ? { coverTitle: true as const } : {}),
@@ -128,8 +129,13 @@ function stable(v: unknown): string {
 export function renderKey(project: Project): string {
   const parsed = parseDocument(serializeDocument(project));
   if (!parsed.ok) return "";
-  const { version: _v, publish: _p, ...rest } = parsed.project;
-  const text = stable(rest);
+  // Section names, "keep this pause" marks and the list of removed videos are notes for editing: none reaches the video.
+  const { version: _v, publish: _p, excluded: _x, tokens, sequence, ...rest } = parsed.project;
+  const text = stable({
+    ...rest,
+    tokens: tokens.map(({ hold: _h, ...t }) => t),
+    sequence: sequence.map(({ label: _l, ...c }) => c),
+  });
   // FNV-1a, twice with different starts. Not for security: only to notice a change.
   let a = 0x811c9dc5, b = 0x01000193;
   for (let i = 0; i < text.length; i++) {

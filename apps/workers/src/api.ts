@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -136,6 +136,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
         // Only words that are in no clip are left: take them out, or every later save would name a missing asset.
         const saved = await d.db.saveDocument({ projectId: asset.project_id, ownerId: asset.owner_id, expectedVersion: row.version, version: without.version, document: serializeDocument(without) });
         if (saved === "conflict") return c.json({ error: "conflict" }, 409);
+        if (saved === "refused") return c.json({ error: "invalid_project" }, 422);
         documentChanged = true;
       }
     }
@@ -286,14 +287,15 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
 
+    // A page newer than this server would have its new fields dropped without a word. Say so instead.
+    const unknown = unknownFields(body.document);
+    if (unknown.length) return c.json({ error: "newer_app", detail: unknown.join(", ") }, 422);
     const parsed = parseDocument(body.document);
-    if (!parsed.ok) return c.json({ error: "invalid_document", detail: parsed.reason }, 400);
+    if (!parsed.ok) return parsed.reason === "document_too_big" ? c.json({ error: "document_too_large" }, 413) : c.json({ error: "invalid_document", detail: parsed.reason }, 400);
     const version = parsed.project.version;
     if (expected !== null && version <= expected) return c.json({ error: "bad_version" }, 400);
 
     const stored = serializeDocument(parsed.project);
-    if (!storableText(stored)) return c.json({ error: "invalid_document", detail: "text has characters that cannot be stored" }, 400);
-    if (new TextEncoder().encode(JSON.stringify(stored)).length > DOCUMENT_LIMITS.maxBytes) return c.json({ error: "document_too_large" }, 413);
 
     // A document may only mention assets of this very project (so it can never name someone else's clip).
     const own = new Set(await d.db.assetIdsInProject(projectId));
@@ -310,6 +312,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
 
     // Store the rebuilt document (unknown fields dropped), not what the client sent.
     const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: expected, version, document: stored });
+    if (saved === "refused") return c.json({ error: "document_too_large" }, 413);
     if (saved === "conflict") {
       // The same save sent again after its answer was lost: it is already there, so say so.
       const now = await d.db.userDocument(c.get("token"), projectId);
@@ -659,7 +662,9 @@ async function hasRoomFor(d: Deps, token: string, projectId: string, assetId: st
   const saved = await d.db.userDocument(token, projectId);
   const parsed = saved ? parseDocument(saved.document) : null;
   const inDocument = new Set(parsed?.ok ? parsed.project.tokens.map((t) => t.assetId) : []);
-  const pending = (await d.db.transcribedInProject(projectId)).filter((t) => t.assetId !== assetId && !inDocument.has(t.assetId));
+  // A video whose script was removed is not on its way in.
+  const removed = new Set(parsed?.ok ? parsed.project.excluded : []);
+  const pending = (await d.db.transcribedInProject(projectId)).filter((t) => t.assetId !== assetId && !inDocument.has(t.assetId) && !removed.has(t.assetId));
   const minutesOf = (ms: number) => Math.ceil(Math.min(ms, LIMITS.maxDurationSec * 1000) / 60_000); // no clip is longer
   const minutes = pending.reduce((n, t) => n + minutesOf(t.audioMs), minutesOf(durationMs));
   const used = saved ? new TextEncoder().encode(JSON.stringify(saved.document)).byteLength : 0;
@@ -672,14 +677,6 @@ function cleanFilename(name: string): string {
 }
 
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-
-/** Postgres refuses a NUL or half a surrogate pair in jsonb, keys included. */
-function storableText(v: unknown): boolean {
-  if (typeof v === "string") return !v.includes("\u0000") && v.search(LONE_SURROGATE) < 0;
-  if (Array.isArray(v)) return v.every(storableText);
-  if (typeof v === "object" && v !== null) return Object.entries(v).every(([k, x]) => storableText(k) && storableText(x));
-  return true;
-}
 
 /** Equal as JSON, whatever order the keys are in (jsonb does not keep it). */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -694,6 +691,11 @@ function withoutAsset(p: Project, assetId: string): Project | "in_use" | null {
   if (p.music?.assetId === assetId || p.sequence.some((x) => x.assetId === assetId) || (p.overlays ?? []).some((x) => x.assetId === assetId) || (p.sfx ?? []).some((x) => x.assetId === assetId)) return "in_use";
   if (!documentAssetIds(p).includes(assetId)) return null;
   const next: Project = { ...p, tokens: p.tokens.filter((t) => t.assetId !== assetId), version: p.version + 1 };
+  // A cover picked from this video points at nothing now: every line that showed it is gone.
+  if (next.publish?.cover?.assetId === assetId) {
+    const { cover: _c, ...publish } = next.publish;
+    next.publish = publish;
+  }
   return documentAssetIds(next).includes(assetId) ? "in_use" : next;
 }
 

@@ -227,6 +227,12 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = a.expectedVersion === null
         ? await fetchImpl(rest("project_documents"), { method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates,return=representation" }, body })
         : await fetchImpl(rest(`project_documents?project_id=eq.${enc(a.projectId)}&owner_id=eq.${enc(a.ownerId)}&version=eq.${a.expectedVersion}`), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body });
+      // A failed check or unstorable text: the database will not hold this document, and sending it again cannot work.
+      // The caller has to be able to say so instead of retrying a "server error" for ever.
+      if (r.status === 400) {
+        const { code } = (await r.json().catch(() => ({}))) as { code?: string };
+        if (code === "23514" || code === "22P05") return "refused";
+      }
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length > 0 ? "saved" : "conflict";
     },

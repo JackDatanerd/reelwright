@@ -1110,3 +1110,14 @@ Added: cancel for exports, render progress, output checks for media and face job
 No new migration. NOT checked against real Cloudflare.
 Deploy the Worker and the container image together (the container now writes progress.json).
 Open: progress and cancel cover exports only; no hard limit on the number of containers running at once.
+
+## Section 8 (saved documents) audit, round 1
+Run migration 20270101000100 BEFORE deploying. Deploy the API Worker first, then the web app (an older Worker would
+silently drop the new `excluded` field).
+Fixed: B-roll start times, opening moves and splits could make a project that could not be saved; the parser could
+throw on hostile nesting and passed NULs and half characters; the cover's video was not checked for ownership;
+leaving the editor during a save dropped the newest edit; a refused save stopped saving for good; section names and
+held pauses marked an export out of date.
+Added: room for about two hours of speech (8 MB); "Videos in this script" with Remove script and Add to script; a warning
+from 80% full; a page newer than the server is told so instead of losing fields.
+NOT checked against real Cloudflare, Supabase or in a browser.

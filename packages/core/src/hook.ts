@@ -83,6 +83,8 @@ export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
   other_asset: "A clip can only use one video.",
   crosses_edge: "The start of a clip cannot pass its end.",
   bad_speed: "Speed can be set from 0.5x to 2x.",
+  too_many_clips: "This project has as many lines as it can hold.",
+  too_many_keys: "This clip has as many framing keys as it can hold. Remove some first.",
   no_change: "Nothing to change.",
   between_cuts: "This line sits next to a cut, so it cannot be moved cleanly. Bring the cut back first.",
   timing_would_change: "Moving this line would change how a cut fades, so it was not done.",
@@ -122,7 +124,8 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
     if (edge && edge.kind === "gap" && tight.has(edge.id)) cur = restorePause(cur, clip.id, edge.id);
   }
   let hookId = clip.id;
-  const stem = `${clip.id}-hook`;
+  // Built from the line's first name, not its last: "-hook-1-hook-1-…" would outgrow the longest id a document takes.
+  const stem = `${clip.id.replace(/(-hook-\d+)+$/, "").slice(0, 80)}-hook`;
   if (f > a) {
     hookId = freeId(cur, stem);
     const r = splitClip(cur, clip.id, c.firstTokenId, hookId);
@@ -142,7 +145,8 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
     cur = r.project;
   }
   if (tight.size) {
-    const pieces = new Set([clip.id, hookId, ...cur.sequence.map((x) => x.id).filter((id) => id.startsWith(stem))]);
+    const before = new Set(p.sequence.map((x) => x.id));
+    const pieces = new Set([clip.id, hookId, ...cur.sequence.map((x) => x.id).filter((id) => !before.has(id))]);
     for (const piece of cur.sequence.filter((x) => pieces.has(x.id))) {
       const a2 = cur.tokens.findIndex((t) => t.id === piece.firstTokenId);
       const b2 = cur.tokens.findIndex((t) => t.id === piece.lastTokenId);

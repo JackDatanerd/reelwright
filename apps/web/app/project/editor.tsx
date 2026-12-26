@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -30,6 +30,7 @@ import { KeywordsPanel } from "./keywords-panel";
 import { ChecksPanel, type ScopesState } from "./checks-panel";
 import { ScriptLines } from "./script-lines";
 import { PastePanel, type PasteTarget } from "./paste-panel";
+import { SCRIPT_VIDEOS_TEXT, ScriptVideos } from "./script-videos";
 import { useThumbs } from "../../lib/use-thumbs";
 import { liveMeasureDeps } from "../../lib/measure-live";
 import { measureHook, MEASURE_TEXT } from "../../lib/measure";
@@ -70,6 +71,13 @@ const SAVE_TEXT: Record<SaveState, string> = {
   saved: "All changes saved", unsaved: "Unsaved changes", saving: "Saving…", offline: "Can't save. Retrying…",
   conflict: "This project changed in another tab. Reload to continue. Edits since then are not saved.",
   rejected: "This change could not be saved. Reload the page.",
+};
+/** A refused document can be put right and saved, so say how. By the API's error code. */
+const REFUSED_TEXT: Record<string, string> = {
+  document_too_large: "Not saved: the project is full. Remove a video's script (Script tab) or undo your last change.",
+  invalid_document: "Not saved: your last change can't be stored. Undo it to carry on.",
+  newer_app: "Not saved: this page is newer than the server. Your next change tries again.",
+  unknown_asset: "Not saved: a file this project uses was deleted. Remove its script (Script tab) or reload.",
 };
 const START_TEXT: Record<StartReason, string> = {
   clip_start: "start of a clip", user_break: "you set this break", sentence_end: "after the end of a sentence", pause: "after a pause", auto: "to keep the caption short and easy to read",
@@ -177,7 +185,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     void (async () => {
       // One at a time, so clips always join the sequence in the order they were transcribed.
       for (const id of wanted.split(",").filter(Boolean)) {
-        if (history.present.tokens.some((t) => t.assetId === id)) continue;
+        if (history.present.excluded?.includes(id) || history.present.tokens.some((t) => t.assetId === id)) continue;
         try {
           const r = await api<{ tokens: Token[] }>(`/api/assets/${id}/transcript`);
           setHistory((h) => {
@@ -195,6 +203,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
 
   const project = history?.present;
   useEffect(() => { if (project) saver.current?.schedule(project); }, [project]);
+  // How full the project is. Measured a moment after the typing stops: it means writing the whole document out.
+  const [fullPercent, setFullPercent] = useState<number | null>(null);
+  useEffect(() => {
+    if (!project) return;
+    const t = setTimeout(() => setFullPercent(Math.ceil((100 * Math.max(documentBytes(project) / DOCUMENT_LIMITS.maxBytes, project.sequence.length / DOCUMENT_LIMITS.maxClips)))), 1200);
+    return () => clearTimeout(t);
+  }, [project]);
   const scriptAssets = project ? [...new Set(project.tokens.map((t) => t.assetId))].join(",") : "";
   useEffect(() => { onScript?.(scriptAssets ? scriptAssets.split(",") : []); }, [scriptAssets, onScript]);
   const items = useMemo(() => (project ? scriptItems(project) : []), [project]);
@@ -355,6 +370,29 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setPick((cur) => ((shift || extendingRef.current) && cur && rangeOf(itemsRef.current, cur.anchor, it.key) ? { anchor: cur.anchor, to: it.key } : { anchor: it.key, to: it.key }));
     jump(it);
   }, [jump]);
+
+  // One video's script out of the project, or back in. Each is one step that Undo takes back.
+  const commitNext = useCallback((h: History, next: Project) => setHistory(commit(h, { ...next, version: h.present.version + 1 })), []);
+  const removeScript = useCallback((assetId: string) => {
+    const h = histRef.current;
+    if (!h) return;
+    const r = removeTranscript(h.present, assetId);
+    if (!r.changed) return;
+    setPick(null); setClipPick(null); setMsg(""); setNote(SCRIPT_VIDEOS_TEXT.removed);
+    commitNext(h, r.project);
+  }, [commitNext]);
+  const addScript = useCallback(async (assetId: string) => {
+    setMsg("");
+    try {
+      const { tokens } = await api<{ tokens: Token[] }>(`/api/assets/${assetId}/transcript`);
+      const h = histRef.current;
+      if (!h || tokens.length === 0) return;
+      const r = addTranscript(h.present, assetId, tokens);
+      if (!r.changed) { if (r.reason === SCRIPT_FULL) setMsg(SCRIPT_FULL); return; }
+      setNote(SCRIPT_VIDEOS_TEXT.added);
+      commitNext(h, r.project);
+    } catch (e) { setMsg(code(e)); }
+  }, [commitNext]);
 
   const optionsRef = useRef<typeof options>(undefined as never);
   optionsRef.current = options;
@@ -741,8 +779,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // The draft (Session 15): built once the transcript is in the project, as ONE commit, so one Undo takes all of it back.
   const [draftInfo, setDraftInfo] = useState<{ report: DraftReport; note: string; result: Project | null; rejected: ReadonlySet<string>; problem: NonNullable<HookResult["note"]> | null } | null>(null);
   const draftDone = useRef(0);
+  const draftAdded = useRef(0);
   useEffect(() => {
     if (!draft || !history || draft.n === draftDone.current) return;
+    // Asking for a draft of a removed video brings its script back first.
+    if (history.present.excluded?.includes(draft.assetId) && draft.n !== draftAdded.current) {
+      draftAdded.current = draft.n;
+      void addScript(draft.assetId);
+      return;
+    }
     if (!history.present.tokens.some((t) => t.assetId === draft.assetId)) return; // the transcript is still being merged: runs again when it is
     draftDone.current = draft.n;
     const r = applyDraft(history.present, draft.assetId, draft.faces);
@@ -750,7 +795,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setDraftInfo({ report: r.report, note: draft.note, result: r.changed ? r.project : null, rejected: new Set(), problem: null });
     setLeftTab("script");
     setPhoneTab("script");
-  }, [draft, history]);
+  }, [draft, history, addScript]);
   const hook = useMemo(() => (project && draftInfo ? suggestHooks(project, draftInfo.rejected, 1)[0] ?? null : null), [project, draftInfo]);
   const rejectHook = useCallback((c: HookCandidate) => setDraftInfo((d) => d && { ...d, rejected: new Set([...d.rejected, c.id]), problem: null }), []);
   const useHook = useCallback((c: HookCandidate) => {
@@ -950,7 +995,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           : <a className="brand" href="/" title="Back to your projects">Reelwright</a>}
         {name && <span className="name" title={name}>{name}</span>}
         {/* A phone has no room for the save state: it is still announced, and a problem is shown under the bar. */}
-        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{SAVE_TEXT[save]}</span>
+        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{(save === "rejected" && REFUSED_TEXT[saver.current?.refusal() ?? ""]) || SAVE_TEXT[save]}</span>
         {!phone && (
           <div className="seg" role="group" aria-label="View">
             {VIEWS.map((v) => <button key={v.id} aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>)}
@@ -1015,6 +1060,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             <h2>Script</h2>
             {!history && !msg && <p className="muted">Loading script…</p>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
+            {history && <ScriptVideos project={history.present} videos={videos} transcribed={transcribed} fullPercent={fullPercent} disabled={!!raw || !!previewing} remove={removeScript} add={(id) => void addScript(id)} />}
             {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}
             {history && items.length > 0 && (
               <>

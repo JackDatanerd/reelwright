@@ -6,6 +6,7 @@ export type CoreErrorCode =
   | "bad_index"
   | "not_a_word"
   | "bad_text"
+  | "too_many_clips"
   | "bad_timing"
   | "no_room"
   | "duplicate_id"

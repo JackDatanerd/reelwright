@@ -1,3 +1,4 @@
+import { cleanString } from "./text";
 import type { Token } from "./types";
 
 export const DEFAULT_GAP_MIN_MS = 200;
@@ -50,7 +51,7 @@ export function buildTokens(opts: BuildTokensOptions): Token[] {
 
   for (const word of opts.words) {
     // A transcriber's word must always be saveable: no control characters (the database refuses NUL), never too long.
-    const text = clampWord(word.text.replace(/\p{Cc}/gu, "").trim());
+    const text = clampWord(cleanString(word.text.replace(/\p{Cc}/gu, "")).trim());
     if (text === "") continue;
     const start = Math.max(Math.round(word.startMs), prevEnd);
     const end = Math.max(Math.round(word.endMs), start);

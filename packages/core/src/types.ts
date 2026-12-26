@@ -179,6 +179,8 @@ export interface Project {
   audio?: AudioSettings;
   /** Session 21: B-roll. Absent = none. */
   overlays?: Overlay[];
+  /** Videos whose script was removed from the project: their transcript is not added again. Absent = none. */
+  excluded?: string[];
   /** Session 23: sound effects. Absent = none. */
   sfx?: Sfx[];
   /** Session 26: title, post text and cover. Absent = none. */

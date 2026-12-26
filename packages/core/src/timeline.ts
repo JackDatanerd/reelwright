@@ -1,3 +1,5 @@
+import { REFRAME_LIMITS } from "./reframe";
+import { DOCUMENT_LIMITS } from "./document";
 import { splitOverlays, withOverlays } from "./broll";
 import { splitSfx, withSfx } from "./sfx";
 import { SPEED } from "./speed";
@@ -26,7 +28,9 @@ export type TimelineNote =
   | "timing_would_change"
   | "bad_speed"
   | "id_in_use"
-  | "broll_full";
+  | "broll_full"
+  | "too_many_clips"
+  | "too_many_keys";
 
 export interface TimelineResult {
   project: Project;
@@ -45,6 +49,8 @@ export const TIMELINE_MESSAGE: Record<TimelineNote, string> = {
   between_cuts: "This spot is inside a cut. Bring the cut back or pick a spot next to a word that stays.",
   timing_would_change: "Splitting exactly here would change how a cut fades, so it was not done. Pick a spot a word further on.",
   id_in_use: "That clip id is already used.",
+  too_many_clips: "This project has as many lines as it can hold.",
+  too_many_keys: "This clip has as many framing keys as it can hold. Remove some before splitting it.",
   broll_full: "Splitting here would make more pieces of B-roll than a project can hold. Remove one first.",
 };
 
@@ -86,6 +92,7 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
   const clip = p.sequence[at];
   if (clip === undefined) return same(p, "unknown_clip");
   if (p.sequence.some((c) => c.id === newClipId)) return same(p, "id_in_use");
+  if (p.sequence.length >= DOCUMENT_LIMITS.maxClips) return same(p, "too_many_clips");
   const { a, b } = range(p, clip);
   const k = p.tokens.findIndex((t) => t.id === tokenId);
   if (k < 0 || k < a || k > b) return same(p, "unknown_token");
@@ -128,6 +135,8 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
       first.reframeAt = { ...first.reframeAt, [ratio]: a! };
       second.reframeAt = { ...second.reframeAt, [ratio]: b! };
     }
+    const framings = [first, second].flatMap((c) => [c.reframe, ...OTHER_RATIOS.map((r) => c.reframeAt?.[r])]);
+    if (framings.some((f) => f !== undefined && f !== "fit" && f.keys.length > REFRAME_LIMITS.maxKeys)) return same(p, "too_many_keys");
     if (second.fx?.whip) {
       // The whip belongs to the start of the clip, which stays with the first half.
       const { whip: _w, ...rest } = second.fx;

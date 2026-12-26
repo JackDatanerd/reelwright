@@ -225,8 +225,8 @@ describe("Session 5 migration: transcripts and documents", () => {
   it("documents must be objects with a schemaVersion and stay under the size cap", async () => {
     await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '[]')`)).rejects.toThrow(/check/);
     await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '{"project":{"version":1}}')`)).rejects.toThrow(/check/);
-    const big = JSON.stringify({ schemaVersion: 1, project: { version: 1, pad: "x".repeat(8_000_001) } });
-    await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '${big}')`)).rejects.toThrow(/check/);
+    // Built inside the database: a 16 MB statement is more than the in-process Postgres can parse.
+    await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, jsonb_build_object('schemaVersion', 1, 'pad', repeat('x', 16000000)))`)).rejects.toThrow(/check/);
   });
 
   it("deleting a project cascades to its transcripts and document", async () => {
@@ -510,7 +510,7 @@ describe("API hardening", () => {
   });
   it("accepts a document whose database text is longer than the API's limit", async () => {
     const q = await one(`insert into projects (owner_id,name) values ('${A}','big') returning id as v`);
-    const doc = JSON.stringify({ schemaVersion: 1, project: { version: 1, t: Array.from({ length: 1_300_000 }, () => 1) } });
+    const doc = JSON.stringify({ schemaVersion: 1, project: { version: 1, t: Array.from({ length: 2_700_000 }, () => 1) } });
     await db.query("insert into project_documents (project_id,owner_id,version,document) values ($1,$2,1,$3::jsonb)", [q, A, doc]);
   });
 });

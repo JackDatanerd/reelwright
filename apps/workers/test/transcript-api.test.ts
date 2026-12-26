@@ -172,12 +172,27 @@ describe("GET and PUT /document", () => {
     for (const v of [3, 2]) expect(await json(await put(U1, P1, docFor(a1, v), 3))).toEqual({ error: "bad_version" });
     expect(w.documents[0]!.version).toBe(3);
   });
-  it("stores the rebuilt document, not the client's extra fields", async () => {
-    const doc = serializeDocument(docFor(a1, 1)) as unknown as { project: { tokens: Record<string, unknown>[]; evil?: string } };
-    doc.project.tokens[0]!.evil = "<script>alert(1)</script>";
-    doc.project.evil = "x";
-    expect((await put(U1, P1, doc, null)).status).toBe(200);
-    expect(JSON.stringify(w.documents[0]!.document)).not.toContain("evil");
+  it("never stores fields it does not know, and says so rather than dropping them", async () => {
+    const extra = (change: (d: { project: Record<string, unknown> & { tokens: Record<string, unknown>[] } }) => void) => {
+      const d = serializeDocument(docFor(a1, 1)) as unknown as { project: Record<string, unknown> & { tokens: Record<string, unknown>[] } };
+      change(d);
+      return d;
+    };
+    for (const d of [extra((x) => { x.project.evil = "x"; }), extra((x) => { x.project.tokens[0]!.evil = "<script>alert(1)</script>"; })]) {
+      const r = await put(U1, P1, d, null);
+      expect(r.status).toBe(422);
+      expect(await json(r)).toMatchObject({ error: "newer_app" });
+    }
+    expect(w.documents).toHaveLength(0);
+    // A field this app used to have is dropped quietly: that page is old, not new.
+    expect((await put(U1, P1, extra((x) => { x.project.tokens[0]!.timingFlag = "realign_failed"; }), null)).status).toBe(200);
+    expect(JSON.stringify(w.documents[0]!.document)).not.toContain("timingFlag");
+  });
+  it("a document the database will not hold is refused, not reported as a server error", async () => {
+    w.deps.db.saveDocument = async () => "refused";
+    const r = await put(U1, P1, serializeDocument(docFor(a1, 1)), null);
+    expect(r.status).toBe(413);
+    expect(await json(r)).toEqual({ error: "document_too_large" });
   });
   it("refuses invalid documents without writing anything", async () => {
     const bad = serializeDocument(docFor(a1, 1)) as unknown as { project: { tokens: { start: number }[] } };

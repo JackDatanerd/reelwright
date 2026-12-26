@@ -134,6 +134,8 @@ describe("PostgREST client: Session 5", () => {
     expect(await mk(200, []).saveDocument({ projectId: "p", ownerId: "o", expectedVersion: 3, version: 5, document: {} })).toBe("conflict");
     await expect(mk(500, {}).saveDocument({ projectId: "p", ownerId: "o", expectedVersion: 3, version: 5, document: {} })).rejects.toThrow();
     await expect(mk(400, {}).saveDocument({ projectId: "p", ownerId: "o", expectedVersion: null, version: 5, document: {} })).rejects.toThrow();
+    // Except a document the database will not hold: that one is named, so that it is not sent again for ever.
+    expect(await mk(400, { code: "23514" }).saveDocument({ projectId: "p", ownerId: "o", expectedVersion: 3, version: 5, document: {} })).toBe("refused");
   });
   it("encodes ids in the new queries", async () => {
     calls.length = 0;

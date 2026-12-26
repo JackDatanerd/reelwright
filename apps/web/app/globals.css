@@ -377,3 +377,4 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
     .left .cleanup { order: 0; }
   }
 }
+.script-videos { margin: 0 0 8px; }

@@ -80,10 +80,11 @@ export function parseSrt(text: string): SrtRead {
   return { cues, skipped, overlapped };
 }
 
-export type PasteProblem = "no_cues" | "too_long" | "word_too_long" | "asset_has_script" | "outside_video";
+export type PasteProblem = "no_cues" | "too_long" | "word_too_long" | "asset_has_script" | "outside_video" | "project_full";
 export const PASTE_MESSAGE: Record<PasteProblem, string> = {
   no_cues: "No usable SRT cues were found. Without a transcription, the times must come from an SRT.",
   too_long: "That text is too long to use.",
+  project_full: "This project's script is full. Remove another video's script to make room.",
   word_too_long: "One of the pasted words is too long. Check that spaces were not lost.",
   asset_has_script: "That clip already has a script.",
   outside_video: "All the cues are after the end of that video. Is this the SRT for this clip?",
@@ -136,7 +137,7 @@ export function addPastedCues(p: Project, assetId: string, srt: string, duration
   const tokens: Token[] = buildTokens({ assetId, words, durationMs: total }).map((t) =>
     t.kind === "word" ? { ...t, estimated: true, ...(firsts[w++] ? { break: "force" as const } : {}) } : t,
   );
-  if (p.tokens.length + tokens.length > DOCUMENT_LIMITS.maxTokens) return no("too_long");
+  if (p.tokens.length + tokens.length > DOCUMENT_LIMITS.maxTokens) return no("project_full");
 
   const added = addTranscript(p, assetId, tokens);
   // Silence too short to be a pause token is still part of the video. (Only before the first word: a clip
@@ -146,7 +147,7 @@ export function addPastedCues(p: Project, assetId: string, srt: string, duration
     ? { ...added.project, sequence: added.project.sequence.map((c) => (c.assetId === assetId ? { ...c, spanStart: 0 } : c)) }
     : added.project;
   assertValidProject(project);
-  if (!added.changed || !fitsDocument(project)) return no("too_long");
+  if (!added.changed || !fitsDocument(project)) return no("project_full");
   return { project, changed: true, report: { cues, words: words.length, skipped, overlapped: read.overlapped, pastEnd } };
 }
 

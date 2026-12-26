@@ -25,7 +25,7 @@ export const LIMITS = {
   /** The Worker reads the whole audio file into memory to send it to the transcriber. */
   maxTranscribeAudioBytes: 40 * 1024 * 1024,
   /** Bodies of PUT /document are refused above this before parsing (matches DOCUMENT_LIMITS.maxBytes plus the envelope). */
-  maxDocumentBodyBytes: 4_200_000,
+  maxDocumentBodyBytes: 8_400_000,
   /** Session 25: command bar requests (typed or spoken) one user may make in 24 hours. */
   maxCommandsPerDay: 50,
   /** Session 25: a spoken command (the browser stops at 15 s). */

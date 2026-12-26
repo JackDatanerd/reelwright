@@ -1,3 +1,4 @@
+import { DOCUMENT_LIMITS } from "./document";
 import { copyOverlays, withOverlays } from "./broll";
 import { CoreError } from "./errors";
 import type { Clip, Project } from "./types";
@@ -83,7 +84,9 @@ function sortByToken(p: Project, ids: Iterable<string>): string[] {
 export function removeTokens(p: Project, clipId: string, tokenIds: readonly string[]): Project {
   const { clip, at } = findClip(p, clipId);
   checkInRange(p, clip, tokenIds);
-  const removed = sortByToken(p, new Set([...clip.removed, ...tokenIds]));
+  const all = new Set([...clip.removed, ...tokenIds]);
+  if (all.size === clip.removed.length) return p; // cutting what is already cut is not an edit
+  const removed = sortByToken(p, all);
   return replaceClip(p, at, { ...clip, removed });
 }
 
@@ -93,12 +96,14 @@ export function restoreTokens(p: Project, clipId: string, tokenIds: readonly str
   checkInRange(p, clip, tokenIds);
   const drop = new Set(tokenIds);
   const removed = clip.removed.filter((id) => !drop.has(id));
+  if (removed.length === clip.removed.length) return p;
   return replaceClip(p, at, { ...clip, removed });
 }
 
 /** Reuse a line: a second, independent clip of the same range. Starts with the same cuts. */
 export function duplicateClip(p: Project, clipId: string, newId: string, atIndex?: number): Project {
   const { clip, at } = findClip(p, clipId);
+  if (p.sequence.length >= DOCUMENT_LIMITS.maxClips) throw new CoreError("too_many_clips", `a project can hold ${DOCUMENT_LIMITS.maxClips} lines`);
   if (p.sequence.some((c) => c.id === newId)) throw new CoreError("bad_range", `clip id ${newId} already exists`);
   const to = atIndex ?? at + 1;
   if (!Number.isInteger(to) || to < 0 || to > p.sequence.length) throw new CoreError("bad_index", `bad index ${to}`);

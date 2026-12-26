@@ -29,8 +29,16 @@ describe("pasted captions", () => {
   it("is refused when the result could not be saved", () => {
     const stamp = (n: number) => new Date(n).toISOString().slice(11, 23).replace(".", ",");
     const cues = Array.from({ length: 2000 }, (_, i) => `${stamp(i * 1000)} --> ${stamp(i * 1000 + 700)}\n${"abcdefghijklmno ".repeat(10)}\n`).join("\n");
-    const r = C.addPastedCues(C.emptyProject(), "0f8fad5b-d9cb-469f-a165-70867728950e", cues, 2_000_000);
-    expect([r.changed, r.problem]).toEqual([false, "too_long"]);
+    // One paste cannot fill a project by itself; several can.
+    let p = C.emptyProject();
+    let r = C.addPastedCues(p, "0f8fad5b-d9cb-469f-a165-70867728950e", cues, 2_000_000);
+    for (let i = 1; r.changed && i < 10; i++) {
+      p = r.project;
+      r = C.addPastedCues(p, `0f8fad5b-d9cb-469f-a165-70867728950${i}`, cues, 2_000_000);
+    }
+    expect([r.changed, r.problem]).toEqual([false, "project_full"]);
+    expect(r.project).toBe(p);
+    expect(C.saveProblem(p)).toBeNull();
   });
   it("does not pre-cut at guessed times", () => {
     const { project } = srt(THREE);

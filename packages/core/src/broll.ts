@@ -1,6 +1,7 @@
 // Session 21 (SPEC 13.8): B-roll, a second picture over the voice. It is anchored to words of one clip, so cuts,
 // reorders and trims move it; the voice and the captions never change. Where it shows on the timeline is derived
 // here, once, and the preview and the export plan both read that answer. Pure.
+import { DOCUMENT_LIMITS } from "./document";
 import { createTimeMap, segmentTimeline, type Segment, type TimeMap } from "./timemap";
 import type { Clip, Overlay, Project, Token } from "./types";
 
@@ -154,6 +155,9 @@ export function brollSpans(p: Project, tm: TimeMap = createTimeMap(p)): BrollSpa
   return out;
 }
 
+/** Inside what a saved document takes. Past the end of the B-roll video the picture holds its last frame anyway. */
+const startWithin = (ms: number): number => (Number.isFinite(ms) ? Math.min(DOCUMENT_LIMITS.maxTimeMs, Math.max(0, Math.round(ms))) : 0);
+
 export interface NewOverlay { id: string; clipId: string; firstTokenId: string; lastTokenId: string; assetId: string; srcStartMs?: number }
 
 /** Put B-roll on the words from `firstTokenId` to `lastTokenId` (either order) of one clip. */
@@ -175,7 +179,7 @@ export function addOverlay(p: Project, input: NewOverlay): BrollResult {
   const list = p.overlays ?? [];
   if (list.some((o) => o.clipId === clip.id && idx.get(o.firstTokenId)! <= y! && idx.get(o.lastTokenId)! >= x!)) return same(p, "taken");
   if (list.length >= MAX_OVERLAYS || list.some((o) => o.id === input.id)) return same(p, "too_many");
-  return edited(p, [...list, { id: input.id, clipId: clip.id, firstTokenId: p.tokens[x]!.id, lastTokenId: p.tokens[y]!.id, assetId: input.assetId, srcStartMs: input.srcStartMs ?? 0, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}) }]);
+  return edited(p, [...list, { id: input.id, clipId: clip.id, firstTokenId: p.tokens[x]!.id, lastTokenId: p.tokens[y]!.id, assetId: input.assetId, srcStartMs: startWithin(input.srcStartMs ?? 0), ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}) }]);
 }
 
 /** "Swap clip": the whole line gets this picture instead of its own, replacing any B-roll on it. The voice stays. */
@@ -198,7 +202,7 @@ export function updateOverlay(p: Project, id: string, change: { srcStartMs?: num
   const old = list.find((o) => o.id === id);
   if (!old) return same(p, "unknown_overlay");
   const next: Overlay = { ...old };
-  if (change.srcStartMs !== undefined && Number.isFinite(change.srcStartMs)) next.srcStartMs = Math.max(0, Math.round(change.srcStartMs));
+  if (change.srcStartMs !== undefined && Number.isFinite(change.srcStartMs)) next.srcStartMs = startWithin(change.srcStartMs);
   if (change.fit !== undefined) { if (change.fit) next.fit = true; else delete next.fit; }
   if (next.srcStartMs === old.srcStartMs && next.fit === old.fit) return same(p, "no_change");
   return edited(p, list.map((o) => (o === old ? next : o)));
@@ -227,9 +231,9 @@ export function splitOverlays(before: Project, clip: Clip, k: number, newId: str
       return { ...rest, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}) };
     };
     if (idx.get(o.lastTokenId)! < k) { out.push(marked(o, o.fromStart === true, span ? upTo : o.toEnd === true)); continue; }
-    if (idx.get(o.firstTokenId)! >= k) { out.push(marked({ ...o, clipId: newId, srcStartMs: o.srcStartMs + later }, span ? from : o.fromStart === true, o.toEnd === true)); continue; }
+    if (idx.get(o.firstTokenId)! >= k) { out.push(marked({ ...o, clipId: newId, srcStartMs: startWithin(o.srcStartMs + later) }, span ? from : o.fromStart === true, o.toEnd === true)); continue; }
     out.push(marked({ ...o, lastTokenId: before.tokens[k - 1]!.id }, o.fromStart === true, upTo));
-    out.push(marked({ ...o, id: freeOverlayId(used, o.id), clipId: newId, firstTokenId: before.tokens[k]!.id, srcStartMs: o.srcStartMs + later }, from, o.toEnd === true));
+    out.push(marked({ ...o, id: freeOverlayId(used, o.id), clipId: newId, firstTokenId: before.tokens[k]!.id, srcStartMs: startWithin(o.srcStartMs + later) }, from, o.toEnd === true));
   }
   return out.length > MAX_OVERLAYS ? null : out;
 }

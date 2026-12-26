@@ -184,7 +184,7 @@ export interface Db {
   userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
   /** Failed -> queued, attempts 0. null if it is not failed any more or the project has another live export. */
   requeueFailedExport(id: string): Promise<ExportRow | null>;
-  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict">;
+  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused">;
 }
 
 export interface ObjectStore {

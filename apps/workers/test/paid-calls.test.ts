@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TranscriberError, createPlanner, parseScribeResponse, serializeDocument } from "@reelwright/core";
+import { TranscriberError, createPlanner, parseScribeResponse, serializeDocument, DOCUMENT_LIMITS } from "@reelwright/core";
 import { LIMITS, assetPrefix, keys, type TranscribeParams } from "@reelwright/media";
 import { createApi } from "../src/api";
 import { createDb } from "../src/supabase";
@@ -43,7 +43,7 @@ describe("asking for a transcript", () => {
   });
   it("refuses a clip whose transcript the project could not save", async () => {
     const { w, transcribe } = await setup(600_000);
-    w.documents.push({ project_id: P1, owner_id: U1, version: 1, document: { pad: "x".repeat(3_900_000) } });
+    w.documents.push({ project_id: P1, owner_id: U1, version: 1, document: { pad: "x".repeat(DOCUMENT_LIMITS.maxBytes - 100_000) } });
     const r = await transcribe();
     expect(r.status).toBe(409);
     expect(await r.json()).toEqual({ error: "project_full" });
@@ -55,7 +55,7 @@ describe("asking for a transcript", () => {
 describe("room in the project", () => {
   it("counts a transcript that is still on the way", async () => {
     const { w, transcribe } = await setup(600_000);
-    w.documents.push({ project_id: P1, owner_id: U1, version: 1, document: { pad: "x".repeat(3_500_000) } });
+    w.documents.push({ project_id: P1, owner_id: U1, version: 1, document: { pad: "x".repeat(DOCUMENT_LIMITS.maxBytes - 500_000) } });
     const other = w.addAsset({ project_id: P1, owner_id: U1, filename: "b.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
     await w.deps.db.updateAsset(other.id, { status: "ready", has_audio: true, duration_ms: 600_000 });
     await w.deps.db.createJobIfNone(other.id, U1, "transcribe", EN);

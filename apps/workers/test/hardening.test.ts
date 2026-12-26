@@ -116,10 +116,11 @@ describe("limits", () => {
 
 describe("saving", () => {
   const put = (body: unknown, expectedVersion: number | null = null) => call("PUT", `/api/projects/${P1}/document`, U1, { expectedVersion, document: body });
-  it("refuses text the database cannot store", async () => {
+  it("never passes on text the database cannot store", async () => {
     const a = clip({ status: "ready" });
-    for (const text of ["a\u0000b", "a\ud800b"]) expect((await put(doc(a.id, 1, text))).status).toBe(400);
-    expect((await put(doc(a.id, 1, "fine 😀"))).status).toBe(200);
+    // Refusing it would stop every later save over one character nobody can see, so it is taken out instead.
+    expect((await put(doc(a.id, 1, "a\u0000b\ud800c 😀"))).status).toBe(200);
+    expect(JSON.stringify(w.documents[0]!.document)).toContain('"abc 😀"');
   });
   it("the same save twice succeeds; a different one is still a conflict", async () => {
     const a = clip({ status: "ready" });

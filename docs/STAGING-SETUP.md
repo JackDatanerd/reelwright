@@ -55,6 +55,7 @@ Tell me the staging error and I will do this.
    - `20261229000100_audit_database_rules.sql`
    - `20261230000100_media_intake.sql`
    - `20261231000100_storage_retention.sql`
+   - `20270101000100_document_room.sql`
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API: copy the project URL, the `anon` key and the `service_role` key. The service key is a secret: it goes only into GitHub secrets.

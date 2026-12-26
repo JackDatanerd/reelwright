@@ -1,7 +1,7 @@
 import type { EditResult } from "./caption-edit";
 import { createClip } from "./clips";
-import { fitsDocument } from "./document";
 import { CoreError } from "./errors";
+import { DOCUMENT_LIMITS, fitsDocument } from "./document";
 import { buildTokens, clampWord, type BuildTokensOptions } from "./tokens";
 import { assertValidProject } from "./validate";
 import type { Project, Token } from "./types";
@@ -15,22 +15,58 @@ import type { Project, Token } from "./types";
 export type TranscriptTokenOptions = BuildTokensOptions;
 export const transcriptTokens = (opts: TranscriptTokenOptions): Token[] => buildTokens(opts);
 
-export const SCRIPT_FULL = "This project's script is full. Start a new project for this clip.";
+export const SCRIPT_FULL = "This project's script is full. Remove another video's script to make room.";
 
 export const clipIdForAsset = (assetId: string): string => `clip-${assetId}`;
+
+/**
+ * Take one video's script out of the project: its words, the lines that play it, and what hangs on those lines. The
+ * uploaded file stays. This is the only way to make room in a full project. One edit, so one Undo brings it back.
+ */
+export function removeTranscript(p: Project, assetId: string): EditResult {
+  if (!p.tokens.some((t) => t.assetId === assetId)) return { project: p, changed: false, reason: "asset not in project" };
+  const gone = new Set(p.sequence.filter((c) => c.assetId === assetId).map((c) => c.id));
+  const next: Project = {
+    ...p,
+    tokens: p.tokens.filter((t) => t.assetId !== assetId),
+    sequence: p.sequence.filter((c) => !gone.has(c.id)),
+    excluded: [...new Set([...(p.excluded ?? []), assetId])].slice(-DOCUMENT_LIMITS.maxExcluded),
+    version: p.version + 1,
+  };
+  const overlays = (p.overlays ?? []).filter((o) => !gone.has(o.clipId));
+  if (overlays.length) next.overlays = overlays; else delete next.overlays;
+  const sfx = (p.sfx ?? []).filter((s) => !(s.anchor.on === "cut" && gone.has(s.anchor.clipId)));
+  if (sfx.length) next.sfx = sfx; else delete next.sfx;
+  if (p.publish?.cover && gone.has(p.publish.cover.clipId)) {
+    const { cover: _c, ...rest } = p.publish;
+    if (rest.title || rest.caption || rest.hashtags.length || rest.coverTitle) next.publish = rest; else delete next.publish;
+  }
+  assertValidProject(next);
+  return { project: next, changed: true };
+}
 
 /**
  * Add one asset's transcript tokens to the project with a single clip over all of them.
  * Does nothing (same object, reason given) when the project already has tokens for that asset, so
  * repeating it after a reload, or from two tabs, cannot duplicate or overwrite edited text.
+ * `verify: false` skips the validity and size checks. It is for the older undo steps of a project whose newest step
+ * has just passed them: measuring every step would freeze the page for seconds on a big project.
  */
-export function addTranscript(p: Project, assetId: string, tokens: readonly Token[]): EditResult {
+export function addTranscript(p: Project, assetId: string, tokens: readonly Token[], { verify = true } = {}): EditResult {
   if (tokens.length === 0) throw new CoreError("bad_range", "a transcript needs at least one token");
   if (tokens.some((t) => t.assetId !== assetId)) throw new CoreError("bad_range", "transcript tokens belong to another asset");
   if (p.tokens.some((t) => t.assetId === assetId)) return { project: p, changed: false, reason: "asset already in project" };
   const withTokens: Project = { ...p, tokens: [...p.tokens, ...tokens.map((t) => (t.text === undefined || clampWord(t.text) === t.text ? t : { ...t, text: clampWord(t.text) }))] };
+  // Adding it on purpose (a paste, or "Add to script") ends the removal.
+  if (withTokens.excluded?.includes(assetId)) {
+    const rest = withTokens.excluded.filter((id) => id !== assetId);
+    if (rest.length) withTokens.excluded = rest;
+    else delete withTokens.excluded;
+  }
   const next = createClip(withTokens, { id: clipIdForAsset(assetId), firstTokenId: tokens[0]!.id, lastTokenId: tokens[tokens.length - 1]!.id });
-  assertValidProject(next);
-  if (!fitsDocument(next)) return { project: p, changed: false, reason: SCRIPT_FULL };
+  if (verify) {
+    assertValidProject(next);
+    if (!fitsDocument(next)) return { project: p, changed: false, reason: SCRIPT_FULL };
+  }
   return { project: next, changed: true };
 }

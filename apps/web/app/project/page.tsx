@@ -60,14 +60,20 @@ function Inner() {
 
   async function upload(f: File, music = false) {
     setMsg(""); setProgress(0);
+    let pending: string | null = null; // the asset whose file has not arrived yet
     try {
       const u = await api<{ assetId: string; uploadUrl: string; headers: Record<string, string> }>(`/api/projects/${id}/uploads`, {
         method: "POST", body: { filename: f.name, contentType: contentTypeFor(f), size: f.size },
       });
+      pending = u.assetId;
       await putFile(u.uploadUrl, f, u.headers, setProgress);
+      pending = null;
       await api(`/api/assets/${u.assetId}/complete`, { method: "POST" });
       await load();
     } catch (e) {
+      // A file that did not arrive must not keep its space. (If this fails too, it is cleared after a day.)
+      if (pending) await api(`/api/assets/${pending}`, { method: "DELETE" }).catch(() => {});
+      await load().catch(() => {});
       const c = e instanceof ApiError ? e.code : "network";
       setMsg(music ? explainMusic(c, explain) : explain(c));
     } finally { setProgress(null); if (file.current) file.current.value = ""; if (musicInput.current) musicInput.current.value = ""; }
@@ -83,6 +89,17 @@ function Inner() {
       await load();
     } catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
   }
+
+  async function remove(a: Asset) {
+    if (!window.confirm(`Delete “${a.filename}”? Its file and transcript are removed for good.`)) return;
+    setMsg("");
+    try {
+      await api(`/api/assets/${a.id}`, { method: "DELETE" });
+      // The editor may still hold its words, or bring it back with Undo: start it again from what is saved.
+      window.location.reload();
+    } catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
+  }
+  const deleteButton = (a: Asset) => <button className="secondary" aria-label={`Delete ${a.filename}`} onClick={() => void remove(a)}>Delete</button>;
 
   async function makeDraft(a: Asset) {
     if (drafting) return;
@@ -147,7 +164,7 @@ function Inner() {
             <span>{a.filename}</span>
             <span>{a.status === "ready" ? <span className="muted">Ready. Choose it under Music in the inspector.</span>
               : a.status === "failed" ? <span className="error">{explainMusic(a.error ?? "", explain)}</span>
-              : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>}</span>
+              : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>} {deleteButton(a)}</span>
           </li>
         ))}
       </ul>
@@ -168,6 +185,7 @@ function Inner() {
                 <button onClick={() => play(a.id)}>Play</button></span>
                 : a.status === "failed" ? <span className="error">{explain(a.error ?? "")}</span>
                 : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>}
+              {" "}{deleteButton(a)}
             </span>
           </li>
         ))}

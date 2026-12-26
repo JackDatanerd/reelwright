@@ -14,7 +14,7 @@ const saved = () => w.documents[0]!.document as { project: Project };
 
 beforeEach(async () => {
   w = makeWorld();
-  const a = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
+  const a = w.addAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
   await w.deps.db.updateAsset(a.id, { status: "ready", duration_ms: 6000 });
   const words = ([["Welcome", 0, 400], ["back.", 400, 800], ["Put", 1500, 1800], ["it", 1800, 2000], ["down.", 2000, 2400]] as const).map(([text, startMs, endMs]) => ({ text, startMs, endMs }));
   const tokens = buildTokens({ assetId: a.id, words, durationMs: 3000 });

@@ -1,3 +1,15 @@
+# API hardening (audit of Section 2, round 1)
+
+NEEDS YOU. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261228000100_api_hardening.sql`, then the API Worker (it now has a 5-minute cron), then the web app. Redeploy the media-worker image too (FFmpeg time limit is now 13 minutes).
+
+Fixed: quota and asset count are reserved in one database step; upload links bind the file size; a swapped file is not used; failed and deleted files are removed from storage; a failed queue send or a killed consumer is recovered by the sweeper (`apps/workers/src/sweep.ts`); jobs and exports are claimed before they run; duplicate transcripts; documents the database refused; repeated saves; auth outage is 503; body and filename limits.
+
+New: delete a clip, sound, project or account; daily limits (120 transcription minutes, 40 face searches, 40 exports; `LIMITS` in packages/media); 100-project cap enforced.
+
+Not verified against real services: the signed content-length on R2, the PostgREST filters in `supabase.ts`, the cron, the auth admin delete, R2 list and delete. Files of projects deleted BEFORE this migration stay in R2 and need removing by hand.
+
+Your checks: (1) upload a clip on staging; (2) delete it, wait 5 minutes, see its folder gone in R2; (3) transcribe and export once; (4) delete a test account.
+
 # Progress
 SESSION 29 (results and the prediction test) built; NOT DONE by its "Done when": there are no real post results, so the test has never run on real data. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261227000100_post_results.sql`, then the API Worker, then the web app. The media-worker needs no redeploy. NEEDS YOU: "Your checks (Session 29)".
 

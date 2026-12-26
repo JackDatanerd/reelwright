@@ -27,10 +27,10 @@ const put = (p: Project, uid = U1, projectId = P1) => call("PUT", `/api/projects
 
 beforeEach(async () => {
   w = makeWorld();
-  const clip = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
+  const clip = w.addAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
   await w.deps.db.updateAsset(clip.id, { status: "ready", duration_ms: 2000 });
   clipId = clip.id;
-  const m = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "song.mp3", content_type: "audio/mpeg", size_bytes: 10, ext: "mp3", kind: "audio" });
+  const m = w.addAsset({ project_id: P1, owner_id: U1, filename: "song.mp3", content_type: "audio/mpeg", size_bytes: 10, ext: "mp3", kind: "audio" });
   await w.deps.db.updateAsset(m.id, { status: "ready", duration_ms: 30_000, has_audio: true });
   musicId = m.id;
 });
@@ -107,7 +107,7 @@ describe("processing music", () => {
   it("a file that is not music fails for good, without a retry", async () => {
     for (const error of ["not_audio", "no_audio_stream"] as const) {
       w = makeWorld();
-      const m = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "s.mp3", content_type: "audio/mpeg", size_bytes: 10, ext: "mp3", kind: "audio" });
+      const m = w.addAsset({ project_id: P1, owner_id: U1, filename: "s.mp3", content_type: "audio/mpeg", size_bytes: 10, ext: "mp3", kind: "audio" });
       const jobId = await queued(m.id);
       w.setRunner(async () => ({ ok: false, error }));
       expect(await handleJob({ jobId }, w.deps)).toBe("ack");
@@ -128,7 +128,7 @@ describe("saving a document with music", () => {
     expect(await json(await put(asClip))).toMatchObject({ error: "bad_music_asset" });
     const missing = { ...project(1, false), music: { assetId: "no-such-asset", gainDb: -18, duck: { on: true, amountDb: 12 } } };
     expect(await json(await put(missing))).toMatchObject({ error: "unknown_asset" });
-    const other = await w.deps.db.createAsset({ project_id: P2, owner_id: U2, filename: "s.mp3", content_type: "audio/mpeg", size_bytes: 10, ext: "mp3", kind: "audio" });
+    const other = w.addAsset({ project_id: P2, owner_id: U2, filename: "s.mp3", content_type: "audio/mpeg", size_bytes: 10, ext: "mp3", kind: "audio" });
     const stolen = { ...project(1, false), music: { assetId: other.id, gainDb: -18, duck: { on: true, amountDb: 12 } } };
     expect(await json(await put(stolen))).toMatchObject({ error: "unknown_asset" });
     // the music file used as the clip of the project

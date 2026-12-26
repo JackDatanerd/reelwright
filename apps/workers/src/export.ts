@@ -2,6 +2,7 @@ import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds,
 import { assetPrefix, exportPrefix, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps } from "./env";
+import { claimExport } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
@@ -34,7 +35,7 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   if (!row) return "ack"; // project deleted meanwhile
   if (row.status === "done" || row.status === "failed") return "ack"; // duplicate delivery
   const attempt = row.attempts + 1;
-  await d.db.updateExport(row.id, { status: "running", attempts: attempt, started_at: new Date(d.now()).toISOString() });
+  if (!(await claimExport(row, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
 
   let video: { bytes: number; durationMs: number } | null = null;
   let code: ExportError | null = null;
@@ -59,7 +60,10 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
       const sfx = planSfxAssetIds(plan).includes(id);
       if ((a.kind ?? "video") !== (sfx || id === plan.music?.assetId ? "audio" : "video")) throw new Stop("asset_not_ready");
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_MS) throw new Stop("asset_not_ready");
-      inputs.push({ assetId: a.id, key: keys.original(assetPrefix(a.owner_id, a.project_id, a.id), a.ext) });
+      const key = keys.original(assetPrefix(a.owner_id, a.project_id, a.id), a.ext);
+      // The very file that was accepted, not one put there afterwards with the same upload link.
+      if (a.source_etag && (await d.storage.head(key))?.etag !== a.source_etag) throw new Stop("asset_not_ready");
+      inputs.push({ assetId: a.id, key });
     }
 
     const prefix = exportPrefix(row.owner_id, row.project_id, row.id);

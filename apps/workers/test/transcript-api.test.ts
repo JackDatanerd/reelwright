@@ -20,7 +20,7 @@ const call = (method: string, path: string, uid: string | null, body?: unknown, 
 const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
 
 async function readyAsset(owner: string, project: string, over: Record<string, unknown> = {}) {
-  const a = await w.deps.db.createAsset({ project_id: project, owner_id: owner, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
+  const a = w.addAsset({ project_id: project, owner_id: owner, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
   await w.deps.db.updateAsset(a.id, { status: "ready", has_audio: true, duration_ms: 20_000, ...over });
   return a.id;
 }
@@ -231,7 +231,7 @@ describe("GET and PUT /document", () => {
     await put(U1, P1, doc, null);
     const read = (await json(await get(U1, P1))).document;
     const again = await put(U1, P1, { ...(read as object) }, null);
-    expect(await json(again)).toEqual({ error: "conflict" }); // not "invalid_document": what the API returns is what it accepts
+    expect(await json(again)).toEqual({ version: 7 }); // not "invalid_document", and the same save twice is not a conflict
     expect(read).toEqual(serializeDocument(doc));
   });
 });

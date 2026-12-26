@@ -45,6 +45,7 @@ export const REFRAME_TEXT = {
 
 /** Why a face job failed, in words. Anything unknown gets the last line. */
 export const FACES_ERROR_TEXT: Record<string, string> = {
+  daily_limit: "You have reached today's limit for finding faces. Try again tomorrow.",
   not_ready: "This clip is still being prepared. Try again in a moment.",
   not_a_clip: "Only video clips can be reframed.",
   not_video: "That file is not a video we can read.",

@@ -17,7 +17,7 @@ let jobId: string;
 
 async function setup(opts: { status?: "ready" | "processing"; hasAudio?: boolean; audio?: boolean | number; params?: TranscribeParams } = {}) {
   w = makeWorld();
-  const a = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
+  const a = w.addAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
   await w.deps.db.updateAsset(a.id, { status: opts.status ?? "ready", has_audio: opts.hasAudio ?? true, duration_ms: 20_000 });
   assetId = a.id;
   prefix = assetPrefix(U1, P1, a.id);

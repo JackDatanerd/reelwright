@@ -64,5 +64,9 @@ export const ERROR_TEXT: Record<string, string> = {
   already_transcribed: "This clip is already transcribed.",
   not_ready: "This clip is still being prepared. Try again in a moment.",
   network: "Network error. Check your connection and try again.",
+  daily_limit: "You have reached today's limit for this. Try again tomorrow.",
+  asset_in_use: "This file is used in the project. Remove it from the timeline, music or sounds first.",
+  auth_unavailable: "Sign-in cannot be checked right now. Try again in a moment.",
+  conflict: "The project changed in another tab. Reload and try again.",
 };
 export const explain = (code: string) => ERROR_TEXT[code] ?? "Something went wrong. Try again.";

@@ -15,7 +15,7 @@ const call = (method: string, path: string, body?: unknown) => api().request(pat
 const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
 
 const asset = async (name: string, extra: { kind?: "audio"; project?: string; owner?: string } = {}) => {
-  const a = await w.deps.db.createAsset({ project_id: extra.project ?? P1, owner_id: extra.owner ?? U1, filename: name, content_type: extra.kind ? "audio/mpeg" : "video/mp4", size_bytes: 10, ext: extra.kind ? "mp3" : "mp4", ...(extra.kind ? { kind: extra.kind } : {}) });
+  const a = w.addAsset({ project_id: extra.project ?? P1, owner_id: extra.owner ?? U1, filename: name, content_type: extra.kind ? "audio/mpeg" : "video/mp4", size_bytes: 10, ext: extra.kind ? "mp3" : "mp4", ...(extra.kind ? { kind: extra.kind } : {}) });
   await w.deps.db.updateAsset(a.id, { status: "ready", duration_ms: 2000 });
   return a.id;
 };

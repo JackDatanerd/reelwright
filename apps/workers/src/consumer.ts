@@ -3,6 +3,7 @@ import { assetPrefix, keys } from "@reelwright/media";
 import type { Deps } from "./env";
 import { handleFaces } from "./faces";
 import { handleTranscribe } from "./transcribe";
+import { claimJob } from "./dispatch";
 
 const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "too_long", "too_big_dimensions"]);
 export const MAX_ATTEMPTS = 3;
@@ -19,14 +20,16 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
 
-  const attempt = job.attempts + 1; // read once: `job` may be updated in place by the store
-  await d.db.updateJob(job.id, { status: "running", attempts: attempt, started_at: new Date(d.now()).toISOString() });
+  const attempt = job.attempts + 1;
+  if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
   await d.db.updateAsset(asset.id, { status: "processing" });
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
 
   let result;
   try {
-    result = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
+    if (asset.source_etag && (await d.storage.head(keys.original(prefix, asset.ext)))?.etag !== asset.source_etag) {
+      result = { ok: false as const, error: "probe_failed" as const }; // swapped or gone since the upload was accepted
+    } else result = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
   } catch (e) {
     result = { ok: false as const, error: "ffmpeg_failed" as const };
     console.error("runMedia threw", e instanceof Error ? e.message : "unknown");

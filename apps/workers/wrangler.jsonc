@@ -11,6 +11,7 @@
   "env": {
     "staging": {
       "name": "reelwright-api-staging",
+      "triggers": { "crons": ["*/5 * * * *"] },
       "vars": {
         "SUPABASE_URL": "REPLACE_WITH_STAGING_SUPABASE_URL",
         "SUPABASE_ANON_KEY": "REPLACE_WITH_STAGING_ANON_KEY",

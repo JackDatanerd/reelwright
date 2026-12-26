@@ -47,7 +47,7 @@ describe("PostgREST client", () => {
 describe("R2 presigning", () => {
   const store = createStore({ accountId: "acct", bucketName: "bkt", accessKeyId: "AKID", secretAccessKey: "SECRET", bucket: {} as R2Bucket });
   it("PUT url is signed in the query, expires, binds host and content-type, and carries no secret", async () => {
-    const u = new URL(await store.presignPut("u/x/y/z/original.mp4", "video/mp4", 900));
+    const u = new URL(await store.presignPut("u/x/y/z/original.mp4", "video/mp4", 1234, 900));
     expect(u.host).toBe("acct.r2.cloudflarestorage.com");
     expect(u.pathname).toBe("/bkt/u/x/y/z/original.mp4");
     expect(u.searchParams.get("X-Amz-Expires")).toBe("900");
@@ -163,5 +163,15 @@ describe("R2 store: Session 5", () => {
   });
   it("a missing object is null, not an error", async () => {
     expect(await fake().store.getBytes("nope")).toBeNull();
+  });
+});
+
+describe("PostgREST client: claiming a row", () => {
+  it("quotes the lease time inside the or filter and reports whether a row matched", async () => {
+    let url = "";
+    const db = createDb("https://sb.test", "A", "S", (async (u: string) => { url = u; return new Response("[]"); }) as never);
+    expect(await db.claimJob("j", 1, "2026-01-01T00:00:00.000Z", "2026-01-01T00:16:00.000Z")).toBe(false);
+    expect(decodeURIComponent(url)).toContain('or=(status.eq.queued,and(status.eq.running,touched_at.lt."2026-01-01T00:00:00.000Z"))');
+    expect(url).toContain("attempts=eq.1");
   });
 });

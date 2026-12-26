@@ -40,6 +40,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   no_document: "Nothing is saved yet. Edit the script first.",
   document_changed: "The project changed since the page loaded. Reload the page, then export again.",
   already_running: "An export of this project is already running.",
+  daily_limit: "You have reached today's export limit. Try again tomorrow.",
   not_failed: "That export is not in a failed state.",
   not_ready: "That export is not finished yet.",
   network: "Network error. Check your connection and try again.",

@@ -1,5 +1,6 @@
-import type { AssetRow, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
+import type { AssetRow, NewAsset, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult } from "@reelwright/media";
+import { LIMITS } from "@reelwright/media";
 import type { TranscribeRequest, TranscriptResult } from "@reelwright/core";
 
 export const U1 = "11111111-1111-4111-8111-111111111111";
@@ -35,6 +36,15 @@ export function makeWorld() {
   const commandLog: Array<CommandLog & { id: string; created_at: string }> = [];
   const consents = new Set<string>();
   const postResults: PostResultRow[] = [];
+  const spends: { id: string; owner: string; kind: string; amount: number }[] = [];
+  const stale = new Set<string>();
+  const deletions: { id: number; prefix: string }[] = [];
+  const deletedUsers: string[] = [];
+  /** Puts a row straight in, as tests that need existing assets do. */
+  const addAsset = (a: NewAsset): AssetRow => {
+    const row: AssetRow = { ...a, kind: a.kind ?? "video", id: id(), status: "uploading", ext: a.ext as AssetRow["ext"], duration_ms: null, width: null, height: null, fps: null, has_audio: null, error: null };
+    assets.push(row); return row;
+  };
   const db: Db = {
     async userResultConsent(token) { return consents.has(uidOf(token)!); },
     async userPostResults(token) { return postResults.filter((r) => r.owner_id === uidOf(token)); },
@@ -56,12 +66,37 @@ export function makeWorld() {
     // Stand-in for row-level security: the user token decides which rows exist.
     async userProject(token, pid) { const u = uidOf(token); return projects.find((p) => p.id === pid && p.owner_id === u) ?? null; },
     async userAsset(token, aid) { const u = uidOf(token); return assets.find((a) => a.id === aid && a.owner_id === u) ?? null; },
-    async usage(owner) { return { bytes: assets.filter((a) => a.owner_id === owner && a.status !== "failed").reduce((s, a) => s + a.size_bytes, 0) }; },
-    async assetCountInProject(pid) { return assets.filter((a) => a.project_id === pid).length; },
-    async createAsset(a) {
-      const row: AssetRow = { ...a, kind: a.kind ?? "video", id: id(), status: "uploading", ext: a.ext as AssetRow["ext"], duration_ms: null, width: null, height: null, fps: null, has_audio: null, error: null };
-      assets.push(row); return row;
+    // Stand-in for the reserve_asset function: check and insert with nothing in between.
+    async reserveAsset(a) {
+      const used = assets.filter((x) => x.owner_id === a.owner_id && x.status !== "failed").reduce((n, x) => n + x.size_bytes, 0);
+      if (used + a.size_bytes > LIMITS.maxUserStorageBytes) return { code: "storage_quota" };
+      if (assets.filter((x) => x.project_id === a.project_id).length >= LIMITS.maxAssetsPerProject) return { code: "too_many_assets" };
+      return { code: "ok", asset: addAsset(a) };
     },
+    async markUploaded(aid, etag) { const a = assets.find((x) => x.id === aid); if (a?.status !== "uploading") return false; a.status = "uploaded"; a.source_etag = etag; return true; },
+    async deleteAsset(aid) { const i = assets.findIndex((x) => x.id === aid); if (i >= 0) assets.splice(i, 1); },
+    async deleteUser(uid) { deletedUsers.push(uid); },
+    async spend(owner, kind, amount, limit) {
+      if (spends.filter((x) => x.owner === owner && x.kind === kind).reduce((n, x) => n + x.amount, 0) + amount > limit) return null;
+      const row = { id: id(), owner, kind, amount }; spends.push(row); return row.id;
+    },
+    async unspend(sid) { const i = spends.findIndex((x) => x.id === sid); if (i >= 0) spends.splice(i, 1); },
+    async claimJob(jid, attempts) { const j = jobs.find((x) => x.id === jid); if (!j || j.attempts !== attempts || (j.status !== "queued" && !stale.has(jid))) return false; stale.delete(jid); j.status = "running"; j.attempts = attempts + 1; return true; },
+    async claimExport(eid, attempts) { const e = exportRows.find((x) => x.id === eid); if (!e || e.attempts !== attempts || (e.status !== "queued" && !stale.has(eid))) return false; stale.delete(eid); e.status = "running"; e.attempts = attempts + 1; return true; },
+    async updateIfUnchanged(table, row, patch) {
+      const t = (table === "jobs" ? jobs : exportRows).find((x) => x.id === row.id);
+      if (!t || t.status !== row.status || t.attempts !== row.attempts) return false;
+      Object.assign(t, patch); return true;
+    },
+    async failUnfinishedAsset(aid, error) { const a = assets.find((x) => x.id === aid); if (a && (a.status === "uploaded" || a.status === "processing")) Object.assign(a, { status: "failed", error }); },
+    // `stale` stands in for touched_at being old.
+    async staleJobs() { return jobs.filter((j) => stale.has(j.id) && (j.status === "queued" || j.status === "running")).map((j) => ({ ...j })); },
+    async staleExports() { return exportRows.filter((e) => stale.has(e.id) && (e.status === "queued" || e.status === "running")).map((e) => ({ ...e })); },
+    async uploadedAssets() { return assets.filter((a) => a.status === "uploaded" && stale.has(a.id)); },
+    async deleteAbandonedUploads() { for (let i = assets.length - 1; i >= 0; i--) if (assets[i]!.status === "uploading" && stale.has(assets[i]!.id)) assets.splice(i, 1); },
+    async dueDeletions() { return deletions.map((x) => ({ ...x })); },
+    async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
+    async deleteUsageBefore() {},
     async getAsset(aid) { return assets.find((a) => a.id === aid) ?? null; },
     async updateAsset(aid, patch) { Object.assign(assets.find((a) => a.id === aid)!, patch); },
     async createJobIfNone(aid, owner, kind = "process_media", params) {
@@ -113,8 +148,10 @@ export function makeWorld() {
       return "saved";
     },
   };
+  const etags = new Map<string, string>();
   const storage: ObjectStore = {
-    async head(key) { const s = objects.get(key); return s === undefined ? null : { size: s }; },
+    async head(key) { const s = objects.get(key); return s === undefined ? null : { size: s, etag: etags.get(key) ?? `etag-${s}` }; },
+    async deletePrefix(prefix) { for (const k of [...objects.keys()]) if (k.startsWith(prefix)) { objects.delete(k); blobs.delete(k); deleted.push(k); } },
     async delete(key) { objects.delete(key); blobs.delete(key); deleted.push(key); },
     async getBytes(key) { reads.push(key); return blobs.get(key) ?? null; },
     async putBytes(key, data) {
@@ -122,7 +159,7 @@ export function makeWorld() {
       const b = typeof data === "string" ? new TextEncoder().encode(data) : data;
       blobs.set(key, b); objects.set(key, b.byteLength); writes.push(key);
     },
-    async presignPut(key, _ct, ttl) { signed.push({ op: "put", key, ttl }); return `https://r2.test/${key}?sig=put`; },
+    async presignPut(key, _ct, _size, ttl) { signed.push({ op: "put", key, ttl }); return `https://r2.test/${key}?sig=put`; },
     async presignGet(key, ttl, name) { signed.push({ op: "get", key, ttl }); return `https://r2.test/${key}?sig=get${name ? `&name=${name}` : ""}`; },
   };
   const runs: RunRequest[] = [];
@@ -144,7 +181,7 @@ export function makeWorld() {
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
-    exportRows, exportRuns, faceRuns,
+    exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, etags,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

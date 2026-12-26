@@ -4,6 +4,7 @@ import { plannerFor } from "./planner";
 import { createApi } from "./api";
 import { handleJob } from "./consumer";
 import { handleExport } from "./export";
+import { sweep } from "./sweep";
 import { createDb } from "./supabase";
 import { createStore } from "./r2";
 import type { Deps, Env } from "./env";
@@ -31,6 +32,10 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const app = createApi(() => depsFor(env), () => env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean));
     return app.fetch(request, env, ctx);
+  },
+  /** Every few minutes (wrangler "triggers"): recover stuck work and remove deleted files. */
+  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+    await sweep(depsFor(env));
   },
   async queue(batch: MessageBatch<QueueMessage>, env: Env): Promise<void> {
     const d = depsFor(env);

@@ -16,7 +16,7 @@ const track = (): FaceTrack => ({ v: 1, width: 640, height: 360, durationMs: 400
 
 async function setup(over: Partial<{ status: "ready" | "processing"; kind: "audio" }> = {}) {
   w = makeWorld();
-  const a = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4", ...(over.kind ? { kind: over.kind } : {}) });
+  const a = w.addAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4", ...(over.kind ? { kind: over.kind } : {}) });
   await w.deps.db.updateAsset(a.id, { status: over.status ?? "ready", has_audio: true, duration_ms: 20_000 });
   assetId = a.id; prefix = assetPrefix(U1, P1, a.id);
 }

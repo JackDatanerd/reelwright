@@ -1,9 +1,11 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { CommandLog, Deps } from "./env";
+import { dispatch } from "./dispatch";
+import { AuthUnavailable } from "./supabase";
 
 type Ctx = { Variables: { userId: string; token: string } };
 
@@ -28,7 +30,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const h = c.req.header("authorization") ?? "";
     const m = /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(h);
     if (!m) return c.json({ error: "unauthorized" }, 401);
-    const userId = await getDeps().verifyUser(m[1]!);
+    let userId: string | null;
+    try { userId = await getDeps().verifyUser(m[1]!); } catch (e) {
+      if (!(e instanceof AuthUnavailable)) throw e;
+      return c.json({ error: "auth_unavailable" }, 503);
+    }
     if (!userId || !isUuid(userId)) return c.json({ error: "unauthorized" }, 401);
     c.set("userId", userId);
     c.set("token", m[1]!);
@@ -40,9 +46,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const d = getDeps();
     const projectId = c.req.param("projectId");
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
-    let body: { filename?: unknown; contentType?: unknown; size?: unknown };
-    try { body = await c.req.json(); } catch { return c.json({ error: "bad_request" }, 400); }
-    if (typeof body.filename !== "string" || typeof body.contentType !== "string" || typeof body.size !== "number") return c.json({ error: "bad_request" }, 400);
+    const raw = await readLimited(c.req.raw, 8192);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 413);
+    let body: { filename?: unknown; contentType?: unknown; size?: unknown } | null;
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    if (typeof body?.filename !== "string" || typeof body.contentType !== "string" || typeof body.size !== "number") return c.json({ error: "bad_request" }, 400);
     const check = checkUploadRequest(body.filename, body.contentType, body.size);
     if (!check.ok) return c.json({ error: check.reason }, check.reason === "too_large" ? 413 : 400);
 
@@ -50,14 +58,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
 
-    const usage = await d.db.usage(project.owner_id);
-    if (usage.bytes + body.size > LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
-    if ((await d.db.assetCountInProject(projectId)) >= LIMITS.maxAssetsPerProject) return c.json({ error: "too_many_assets" }, 403);
-
-    const filename = body.filename.replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 255);
-    const asset = await d.db.createAsset({ project_id: projectId, owner_id: project.owner_id, filename, content_type: check.contentType, size_bytes: body.size, ext: check.ext, ...(check.kind === "audio" ? { kind: "audio" as const } : {}) });
+    const made = await d.db.reserveAsset({ project_id: projectId, owner_id: project.owner_id, filename: cleanFilename(body.filename), content_type: check.contentType, size_bytes: body.size, ext: check.ext, ...(check.kind === "audio" ? { kind: "audio" as const } : {}) });
+    if (made.code !== "ok") return c.json({ error: made.code }, 403);
+    const asset = made.asset;
     const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
-    const uploadUrl = await d.storage.presignPut(key, check.contentType, LIMITS.presignTtlSec);
+    const uploadUrl = await d.storage.presignPut(key, check.contentType, body.size, LIMITS.presignTtlSec);
     return c.json({ assetId: asset.id, uploadUrl, headers: { "content-type": check.contentType }, expiresIn: LIMITS.presignTtlSec }, 201);
   });
 
@@ -68,21 +73,62 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
     const asset = await d.db.userAsset(c.get("token"), assetId);
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    if (asset.status !== "uploading") return c.json({ status: asset.status }, 200); // already completed or processed
+    // "uploaded" goes on: a first call may have stopped between saving that and creating the job.
+    if (asset.status !== "uploading" && asset.status !== "uploaded") return c.json({ status: asset.status }, 200); // already processed
 
-    const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
-    const head = await d.storage.head(key);
-    if (!head) return c.json({ error: "upload_missing" }, 409);
-    if (head.size !== asset.size_bytes) {
-      // Client lied about size (or sent a different file): remove it and fail the asset.
-      await d.storage.delete(key);
-      await d.db.updateAsset(asset.id, { status: "failed", error: "size_mismatch" });
-      return c.json({ error: "size_mismatch" }, 422);
+    if (asset.status === "uploading") {
+      const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
+      const head = await d.storage.head(key);
+      if (!head) return c.json({ error: "upload_missing" }, 409);
+      if (head.size !== asset.size_bytes) {
+        // Not the file that was declared: remove it and fail the asset.
+        await d.storage.delete(key);
+        await d.db.updateAsset(asset.id, { status: "failed", error: "size_mismatch" });
+        return c.json({ error: "size_mismatch" }, 422);
+      }
+      // Conditional, so a second call that arrives late cannot pull a processing or ready clip backwards.
+      if (!(await d.db.markUploaded(asset.id, head.etag ?? null))) return c.json({ status: (await d.db.getAsset(asset.id))?.status ?? "failed" }, 200);
     }
-    await d.db.updateAsset(asset.id, { status: "uploaded" });
     const job = await d.db.createJobIfNone(asset.id, asset.owner_id);
-    if (job) await d.enqueue({ jobId: job.id });
-    return c.json({ status: "uploaded", jobId: job?.id ?? null }, 202);
+    if (!job) return c.json({ status: "uploaded", jobId: null }, 200);
+    await dispatch(d, { jobId: job.id });
+    return c.json({ status: "uploaded", jobId: job.id }, 202);
+  });
+
+  // Delete one clip or sound. Its files go through the sweeper (a database trigger lists them).
+  app.delete("/api/assets/:assetId", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    let documentChanged = false;
+    const row = await d.db.userDocument(c.get("token"), asset.project_id);
+    if (row && row.owner_id === c.get("userId")) {
+      const parsed = parseDocument(row.document);
+      if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
+      const without = withoutAsset(parsed.project, assetId);
+      if (without === "in_use") return c.json({ error: "asset_in_use" }, 409);
+      if (without) {
+        // Only words that are in no clip are left: take them out, or every later save would name a missing asset.
+        const saved = await d.db.saveDocument({ projectId: asset.project_id, ownerId: asset.owner_id, expectedVersion: row.version, version: without.version, document: serializeDocument(without) });
+        if (saved === "conflict") return c.json({ error: "conflict" }, 409);
+        documentChanged = true;
+      }
+    }
+    await d.db.deleteAsset(assetId);
+    return c.json({ deleted: true, documentChanged });
+  });
+
+  // Delete the account and everything in it. The database cascades; triggers list the files for the sweeper.
+  app.delete("/api/account", async (c) => {
+    const d = getDeps();
+    const raw = await readLimited(c.req.raw, 100);
+    let body: { confirm?: unknown } | null = null;
+    if (raw !== "too_large") try { body = JSON.parse(raw); } catch { /* refused below */ }
+    if (body?.confirm !== "delete") return c.json({ error: "bad_request" }, 400);
+    await d.db.deleteUser(c.get("userId"));
+    return c.json({ deleted: true });
   });
 
   // 3) Signed playback URLs. Keys are derived from ids, never read from the database.
@@ -112,8 +158,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const assetId = c.req.param("assetId");
     if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
     let body: unknown;
-    const text = await c.req.text();
-    if (text.length > 1000) return c.json({ error: "bad_request" }, 400);
+    const text = await readLimited(c.req.raw, 1000);
+    if (text === "too_large") return c.json({ error: "bad_request" }, 400);
     if (text.trim() !== "") { try { body = JSON.parse(text); } catch { return c.json({ error: "bad_request" }, 400); } }
     const check = checkTranscribeParams(body);
     if (!check.ok) return c.json({ error: "bad_request" }, 400);
@@ -125,9 +171,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!asset.has_audio) return c.json({ error: "no_audio" }, 409);
     if (await d.db.hasTranscript(asset.id)) return c.json({ error: "already_transcribed" }, 409);
 
+    const spent = await d.db.spend(asset.owner_id, "transcribe_ms", asset.duration_ms ?? 0, LIMITS.maxTranscribeMsPerDay);
+    if (!spent) return c.json({ error: "daily_limit" }, 429);
     const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params);
-    if (!job) return c.json({ status: "already_running", jobId: null }, 202); // a live transcription job exists
-    await d.enqueue({ jobId: job.id });
+    if (!job) {
+      await d.db.unspend(spent);
+      return c.json({ status: "already_running", jobId: null }, 202); // a live transcription job exists
+    }
+    await dispatch(d, { jobId: job.id });
     return c.json({ status: "queued", jobId: job.id }, 202);
   });
 
@@ -152,9 +203,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409);
+    const spent = await d.db.spend(asset.owner_id, "faces", 1, LIMITS.maxFaceRunsPerDay);
+    if (!spent) return c.json({ error: "daily_limit" }, 429);
     const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "faces");
-    if (!job) return c.json({ status: "already_running", jobId: null }, 202);
-    await d.enqueue({ jobId: job.id });
+    if (!job) {
+      await d.db.unspend(spent);
+      return c.json({ status: "already_running", jobId: null }, 202);
+    }
+    await dispatch(d, { jobId: job.id });
     return c.json({ status: "queued", jobId: job.id }, 202);
   });
 
@@ -207,6 +263,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const version = parsed.project.version;
     if (expected !== null && version <= expected) return c.json({ error: "bad_version" }, 400);
 
+    const stored = serializeDocument(parsed.project);
+    if (!storableText(stored)) return c.json({ error: "invalid_document", detail: "text has characters that cannot be stored" }, 400);
+    if (new TextEncoder().encode(JSON.stringify(stored)).length > DOCUMENT_LIMITS.maxBytes) return c.json({ error: "document_too_large" }, 413);
+
     // A document may only mention assets of this very project (so it can never name someone else's clip).
     const own = new Set(await d.db.assetIdsInProject(projectId));
     if (!documentAssetIds(parsed.project).every((id) => own.has(id))) return c.json({ error: "unknown_asset" }, 400);
@@ -221,8 +281,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     }
 
     // Store the rebuilt document (unknown fields dropped), not what the client sent.
-    const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: expected, version, document: { schemaVersion: 1, project: parsed.project } });
-    if (saved === "conflict") return c.json({ error: "conflict" }, 409);
+    const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: expected, version, document: stored });
+    if (saved === "conflict") {
+      // The same save sent again after its answer was lost: it is already there, so say so.
+      const now = await d.db.userDocument(c.get("token"), projectId);
+      if (!now || now.version !== version || !sameJson(now.document, stored)) return c.json({ error: "conflict" }, 409);
+    }
     return c.json({ version });
   });
 
@@ -376,9 +440,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
+    const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);
+    if (!spent) return c.json({ error: "daily_limit" }, 429);
     const created = await d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}) });
-    if (!created) return c.json({ error: "already_running" }, 409);
-    await d.enqueue({ exportId: created.id });
+    if (!created) {
+      await d.db.unspend(spent);
+      return c.json({ error: "already_running" }, 409);
+    }
+    await dispatch(d, { exportId: created.id });
     // `opening` is echoed so a new web app can tell it is not talking to an older Worker, which would ignore it.
     return c.json({ exportId: created.id, status: created.status, ...(opening ? { opening: opening.kind } : {}) }, 202);
   });
@@ -401,9 +470,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const e = await d.db.userExport(c.get("token"), exportId);
     if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (e.status !== "failed") return c.json({ error: "not_failed" }, 409);
+    const spent = await d.db.spend(e.owner_id, "export", 1, LIMITS.maxExportsPerDay);
+    if (!spent) return c.json({ error: "daily_limit" }, 429);
     const row = await d.db.requeueFailedExport(exportId);
-    if (!row) return c.json({ error: "already_running" }, 409);
-    await d.enqueue({ exportId });
+    if (!row) {
+      await d.db.unspend(spent);
+      return c.json({ error: "already_running" }, 409);
+    }
+    await dispatch(d, { exportId });
     return c.json({ exportId, status: "queued" }, 202);
   });
 
@@ -504,6 +578,37 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     return c.json({ error: "internal" }, 500);
   });
   return app;
+}
+
+/** Trimmed to 255 characters without cutting one in half; control characters, slashes and lone surrogates replaced. */
+function cleanFilename(name: string): string {
+  return Array.from(name.replace(/[\u0000-\u001f\u007f/\\]/g, "_").replace(LONE_SURROGATE, "_")).slice(0, 255).join("");
+}
+
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** Postgres refuses a NUL or half a surrogate pair in jsonb, keys included. */
+function storableText(v: unknown): boolean {
+  if (typeof v === "string") return !v.includes("\u0000") && v.search(LONE_SURROGATE) < 0;
+  if (Array.isArray(v)) return v.every(storableText);
+  if (typeof v === "object" && v !== null) return Object.entries(v).every(([k, x]) => storableText(k) && storableText(x));
+  return true;
+}
+
+/** Equal as JSON, whatever order the keys are in (jsonb does not keep it). */
+function sameJson(a: unknown, b: unknown): boolean {
+  const norm = (v: unknown): unknown => Array.isArray(v) ? v.map(norm)
+    : typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, x]) => [k, norm(x)]))
+    : v;
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+/** The project without an asset's leftover words; "in_use" if the asset is on screen or heard; null if it is not named. */
+function withoutAsset(p: Project, assetId: string): Project | "in_use" | null {
+  if (p.music?.assetId === assetId || p.sequence.some((x) => x.assetId === assetId) || (p.overlays ?? []).some((x) => x.assetId === assetId) || (p.sfx ?? []).some((x) => x.assetId === assetId)) return "in_use";
+  if (!documentAssetIds(p).includes(assetId)) return null;
+  const next: Project = { ...p, tokens: p.tokens.filter((t) => t.assetId !== assetId), version: p.version + 1 };
+  return documentAssetIds(next).includes(assetId) ? "in_use" : next;
 }
 
 function cors(origin: string): Record<string, string> {

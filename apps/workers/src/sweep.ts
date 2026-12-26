@@ -1,0 +1,56 @@
+import { LIMITS } from "@reelwright/media";
+import { MAX_ATTEMPTS } from "./consumer";
+import { EXPORT_MAX_ATTEMPTS } from "./export";
+import { dispatch } from "./dispatch";
+import type { Deps } from "./env";
+
+/** A queued row untouched this long has lost its message (or waits in a long backlog: a second message is harmless). */
+const QUEUED_STALE_SEC = 10 * 60;
+/** An upload link lives 15 minutes; a slow 2 GB upload that began in time can run far longer. */
+const ABANDONED_UPLOAD_SEC = 24 * 60 * 60;
+const BATCH = 20;
+
+/**
+ * Runs on a schedule. Each part stands alone, so one failure does not stop the others, and everything it does is safe
+ * to do twice.
+ */
+export async function sweep(d: Deps): Promise<void> {
+  const ago = (sec: number) => new Date(d.now() - sec * 1000).toISOString();
+  const step = async (name: string, run: () => Promise<void>) => {
+    try { await run(); } catch (e) { console.error("sweep", name, e instanceof Error ? e.message : "unknown"); }
+  };
+
+  await step("jobs", async () => {
+    for (const job of await d.db.staleJobs(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
+      if (job.status === "running" && job.attempts >= MAX_ATTEMPTS) {
+        if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) continue;
+        if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
+      } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
+    }
+  });
+
+  await step("exports", async () => {
+    for (const row of await d.db.staleExports(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
+      if (row.status === "running" && row.attempts >= EXPORT_MAX_ATTEMPTS) await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) });
+      else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
+    }
+  });
+
+  // An upload that was accepted but never got its job (the call stopped half way).
+  await step("uploaded", async () => {
+    for (const a of await d.db.uploadedAssets(ago(QUEUED_STALE_SEC), BATCH)) {
+      const job = await d.db.createJobIfNone(a.id, a.owner_id);
+      if (job) await dispatch(d, { jobId: job.id });
+    }
+  });
+
+  await step("abandoned", () => d.db.deleteAbandonedUploads(ago(ABANDONED_UPLOAD_SEC)));
+  await step("usage", () => d.db.deleteUsageBefore(ago(2 * 24 * 60 * 60)));
+
+  await step("files", async () => {
+    for (const x of await d.db.dueDeletions(ago(0), BATCH)) {
+      // One bad entry stays for the next run without holding up the rest.
+      await step("file", async () => { await d.storage.deletePrefix(x.prefix); await d.db.finishDeletion(x.id); });
+    }
+  });
+}

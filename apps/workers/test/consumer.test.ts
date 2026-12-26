@@ -12,7 +12,7 @@ const okResult = (prefix: string): RunResult => ({
 });
 beforeEach(async () => {
   w = makeWorld();
-  const a = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
+  const a = w.addAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
   await w.deps.db.updateAsset(a.id, { status: "uploaded" });
   jobId = (await w.deps.db.createJobIfNone(a.id, U1))!.id;
 });

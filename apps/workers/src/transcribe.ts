@@ -1,5 +1,6 @@
 import { TranscriberError, holdSoundPauses, transcriptTokens } from "@reelwright/core";
 import { LIMITS, assetPrefix, keys, type TranscribeError, type TranscribeParams } from "@reelwright/media";
+import { claimJob } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
 
 export const TRANSCRIBE_MAX_ATTEMPTS = 3;
@@ -57,7 +58,8 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   // (re-serialised JSON: same data, not the same bytes).
   await d.storage.putBytes(keys.transcriptRaw(prefix), JSON.stringify(result.raw), "application/json").catch(() => { throw new Retryable("storage_failed"); });
 
-  const tokens = holdSoundPauses(transcriptTokens({ assetId: asset.id, words: result.words, ...(asset.duration_ms !== null ? { durationMs: asset.duration_ms } : {}) }), result.audioEvents);
+  const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));
+  const tokens = holdSoundPauses(transcriptTokens({ assetId: asset.id, words, ...(asset.duration_ms !== null ? { durationMs: asset.duration_ms } : {}) }), result.audioEvents);
   if (result.words.length === 0 || tokens.length === 0) throw new Permanent("no_speech");
 
   await d.db.createTranscript({
@@ -73,7 +75,7 @@ export async function handleTranscribe(job: JobRow, d: Deps): Promise<Transcribe
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
   const attempt = job.attempts + 1;
-  await d.db.updateJob(job.id, { status: "running", attempts: attempt, started_at: new Date(d.now()).toISOString() });
+  if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
 
   let failure: Retryable | Permanent | null = null;
   try {

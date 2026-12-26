@@ -21,10 +21,10 @@ const put = (p: Project) => call("PUT", `/api/projects/${P1}/document`, { expect
 
 beforeEach(async () => {
   w = makeWorld();
-  const clip = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
+  const clip = w.addAsset({ project_id: P1, owner_id: U1, filename: "a.mp4", content_type: "video/mp4", size_bytes: 10, ext: "mp4" });
   await w.deps.db.updateAsset(clip.id, { status: "ready", duration_ms: 2000 });
   clipId = clip.id;
-  const s = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "boom.wav", content_type: "audio/wav", size_bytes: 10, ext: "wav", kind: "audio" });
+  const s = w.addAsset({ project_id: P1, owner_id: U1, filename: "boom.wav", content_type: "audio/wav", size_bytes: 10, ext: "wav", kind: "audio" });
   await w.deps.db.updateAsset(s.id, { status: "ready", duration_ms: 900, has_audio: true });
   soundId = s.id;
 });

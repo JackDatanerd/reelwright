@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
+import { ApiError, api, explain } from "../lib/api";
 import { ThemeSwitch } from "./theme-switch";
 
 interface Project { id: string; name: string; created_at: string }
@@ -55,7 +56,19 @@ function Projects({ email }: { email: string }) {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     const { error } = await supabase().from("projects").insert({ name: name.trim() });
-    if (error) setErr("Could not create the project."); else { setName(""); await load(); }
+    if (error) setErr(error.message.includes("too_many_projects") ? "You have 100 projects, the most allowed. Delete one first." : "Could not create the project."); else { setName(""); await load(); }
+  }
+  async function remove(p: Project) {
+    if (!window.confirm(`Delete “${p.name}” with all its clips and exports? This cannot be undone.`)) return;
+    const { error } = await supabase().from("projects").delete().eq("id", p.id);
+    if (error) setErr("Could not delete the project."); else await load();
+  }
+  async function removeAccount() {
+    if (!window.confirm("Delete your account with every project, clip and export? This cannot be undone.")) return;
+    try {
+      await api("/api/account", { method: "DELETE", body: { confirm: "delete" } });
+      await supabase().auth.signOut({ scope: "local" });
+    } catch (e) { setErr(explain(e instanceof ApiError ? e.code : "network")); }
   }
   return (
     <>
@@ -67,9 +80,10 @@ function Projects({ email }: { email: string }) {
       </form>
       {err && <p className="error">{err}</p>}
       <ul className="list">
-        {projects?.map((p) => (<li key={p.id}><a href={`/project?id=${p.id}`}>{p.name}</a><span className="muted">{new Date(p.created_at).toLocaleDateString()}</span></li>))}
+        {projects?.map((p) => (<li key={p.id}><a href={`/project?id=${p.id}`}>{p.name}</a><span className="muted">{new Date(p.created_at).toLocaleDateString()}</span><button className="secondary" aria-label={`Delete ${p.name}`} onClick={() => void remove(p)}>Delete</button></li>))}
       </ul>
       {projects?.length === 0 && <p className="muted">No projects yet.</p>}
+      <p><button className="secondary" onClick={() => void removeAccount()}>Delete my account</button></p>
     </>
   );
 }

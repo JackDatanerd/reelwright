@@ -25,6 +25,9 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
   let latest: Project | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
+  // A save whose answer never came: it may be in the database. The same thing is sent again first; the server says
+  // yes to a repeat, where a newer version on the old base would look like someone else's change.
+  let unconfirmed: Project | null = null;
   let stopped = false;
   let state: SaveState = "saved";
   const set = (s: SaveState) => { state = s; onState(s); };
@@ -33,19 +36,23 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
   async function flush(): Promise<void> {
     clearTimeout(timer);
     if (busy || stopped || !latest) return;
-    const project = latest;
+    const project = unconfirmed ?? latest;
     busy = true;
     set("saving");
     try {
       await put({ expectedVersion: saved, document: serializeDocument(project) });
       saved = project.version;
+      unconfirmed = null;
       if (latest === project) { latest = null; set("saved"); } else arm(0);
     } catch (e) {
       const status = (e as { status?: number }).status ?? 0;
       if (status === 409 || (status >= 400 && status < 500 && status !== 401 && status !== 429)) {
         stopped = true;
         set(status === 409 ? "conflict" : "rejected");
-      } else { set("offline"); arm(retryMs); }
+      } else {
+        if (status === 0 || status >= 500) unconfirmed = project;
+        set("offline"); arm(retryMs);
+      }
     } finally { busy = false; }
   }
 

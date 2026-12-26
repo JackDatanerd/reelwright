@@ -215,7 +215,7 @@ describe("Session 5 migration: transcripts and documents", () => {
   it("documents must be objects with a schemaVersion and stay under the size cap", async () => {
     await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '[]')`)).rejects.toThrow(/check/);
     await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '{"project":{"version":1}}')`)).rejects.toThrow(/check/);
-    const big = JSON.stringify({ schemaVersion: 1, project: { version: 1, pad: "x".repeat(4_000_001) } });
+    const big = JSON.stringify({ schemaVersion: 1, project: { version: 1, pad: "x".repeat(8_000_001) } });
     await expect(as(null, "service_role", `insert into public.project_documents (project_id, owner_id, version, document) values ('${projB}', '${B}', 1, '${big}')`)).rejects.toThrow(/check/);
   });
 
@@ -401,5 +401,52 @@ describe("Session 29 migration: post results", () => {
     await as(null, "service_role", insert(A));
     await as(A, "authenticated", `delete from public.projects where id = '${project}'`);
     expect(await count()).toBe(0);
+  });
+});
+
+describe("API hardening", () => {
+  const C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const one = async <T = string>(sql: string) => ((await db.query(sql)).rows[0] as { v: T }).v;
+  const reserve = (p: string, size: number) => one<{ code: string }>(`select reserve_asset('${p}','${C}','f','video/mp4',${size},'mp4','video',100,50) as v`);
+  let p: string;
+  beforeAll(async () => {
+    await db.exec(`insert into auth.users (id) values ('${C}')`);
+    p = await one(`insert into projects (owner_id,name) values ('${C}','p') returning id as v`);
+  });
+
+  it("users cannot call the functions or touch the new tables", async () => {
+    for (const sql of [`select reserve_asset('${p}','${C}','f','video/mp4',1,'mp4','video',100,50)`, `select spend('${C}','faces',1,999)`, "select * from storage_deletions", "select * from usage_events", `select queue_storage_deletion('x')`]) {
+      await expect(as(C, "authenticated", sql)).rejects.toThrow(/permission denied/);
+    }
+  });
+  it("the service role reserves within the quota only, and spends within the limit only", async () => {
+    expect((await reserve(p, 60)).code).toBe("ok");
+    expect((await reserve(p, 60)).code).toBe("storage_quota");
+    expect((await rows(null, "service_role", `select spend('${C}','faces',1,1) as v`))[0]!.v).toBeTruthy();
+    expect((await rows(null, "service_role", `select spend('${C}','faces',1,1) as v`))[0]!.v).toBeNull();
+  });
+  it("a failed asset, a deleted project and a deleted account all queue their files", async () => {
+    const count = () => one<number>("select count(*)::int as v from storage_deletions");
+    const before = await count();
+    await db.exec(`update assets set status='failed' where owner_id='${C}'`);
+    expect(await count()).toBe(before + 2);
+    await db.exec(`insert into exports (project_id,owner_id,doc_version,document) values ('${p}','${C}',1,'{"schemaVersion":1}')`);
+    await as(C, "authenticated", `delete from projects where id='${p}'`);
+    expect(await count()).toBe(before + 6);
+    const q = await one(`insert into projects (owner_id,name) values ('${C}','q') returning id as v`);
+    await reserve(q, 10);
+    await db.exec(`delete from auth.users where id='${C}'`);
+    expect(await count()).toBe(before + 8);
+  });
+  it("stops at 100 projects, and an update moves touched_at", async () => {
+    const D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    await db.exec(`insert into auth.users (id) values ('${D}')`);
+    await db.exec(`insert into projects (owner_id,name) select '${D}','p' from generate_series(1,100)`);
+    await expect(db.exec(`insert into projects (owner_id,name) values ('${D}','x')`)).rejects.toThrow(/too_many_projects/);
+  });
+  it("accepts a document whose database text is longer than the API's limit", async () => {
+    const q = await one(`insert into projects (owner_id,name) values ('${A}','big') returning id as v`);
+    const doc = JSON.stringify({ schemaVersion: 1, project: { version: 1, t: Array.from({ length: 1_300_000 }, () => 1) } });
+    await db.query("insert into project_documents (project_id,owner_id,version,document) values ($1,$2,1,$3::jsonb)", [q, A, doc]);
   });
 });

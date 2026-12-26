@@ -121,7 +121,7 @@ Run the e2e script yourself any time:
 ## Checks that are yours, not mine
 
 - **FFmpeg licence (SPEC 12).** The Debian FFmpeg in the image is a GPL build (it includes libx264). We run it as a service and do not distribute the binary to users, but the image is stored in Cloudflare's registry. Decide whether that is acceptable, or switch to an LGPL build with a different H.264 encoder. I did not make a legal judgement.
-- **Kenya Data Protection Act (SPEC 12).** Uploads are personal data (faces, voices). Decide the Supabase region and R2 location, register as a data controller if required, and plan the privacy notice. Deletion of a user's files (R2 objects) is Session 11; today deleting a project removes database rows only.
+- **Kenya Data Protection Act (SPEC 12).** Uploads are personal data (faces, voices). Decide the Supabase region and R2 location, register as a data controller if required, and plan the privacy notice. Deleting a clip, project or account removes its R2 files within about 5 minutes (the API Worker's cron).
 - **Orphans.** Uploads that never complete leave an `uploading` row and possibly an object. Session 11 adds cleanup. Until then they count toward the user's quota; failed rows do not.
 
 ## Command bar (Session 25, optional)

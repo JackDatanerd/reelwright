@@ -1,5 +1,6 @@
 import { faceSampleMs } from "@reelwright/core";
 import { assetPrefix, keys, type FacesError } from "@reelwright/media";
+import { claimJob } from "./dispatch";
 import type { Deps, JobRow } from "./env";
 
 // Session 14: the queue handler for kind = "faces". Same shape as the media and transcription handlers: three tries for
@@ -12,7 +13,7 @@ export async function handleFaces(job: JobRow, d: Deps): Promise<"ack" | "retry"
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
   const attempt = job.attempts + 1;
-  await d.db.updateJob(job.id, { status: "running", attempts: attempt, started_at: new Date(d.now()).toISOString() });
+  if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
 
   let error: FacesError | null = null;
   if (asset.status !== "ready") error = "not_ready";

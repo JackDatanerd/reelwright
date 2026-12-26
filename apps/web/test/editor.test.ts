@@ -36,3 +36,21 @@ describe("editor state", () => {
     expect(saver.dirty()).toBe(true);
   });
 });
+
+describe("a save whose answer was lost", () => {
+  it("is sent again unchanged before anything newer", async () => {
+    vi.useFakeTimers();
+    const sent: number[] = [];
+    let fail = true;
+    const s = createSaver(null, async (b) => {
+      sent.push((b.document as { project: { version: number } }).project.version);
+      if (fail) { fail = false; throw new Error("network"); }
+    }, () => {}, 10, 50);
+    s.schedule({ ...emptyProject(), version: 1 });
+    await vi.advanceTimersByTimeAsync(10);
+    s.schedule({ ...emptyProject(), version: 2 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent).toEqual([1, 1, 2]);
+    vi.useRealTimers();
+  });
+});

@@ -46,6 +46,9 @@ export interface CommandLog {
   input_tokens: number | null; output_tokens: number | null; audio_ms: number | null; cost_usd: number | null;
 }
 
+export type NewAsset = { project_id: string; owner_id: string; filename: string; content_type: string; size_bytes: number; ext: string; kind?: "audio" };
+export type UsageKind = "transcribe_ms" | "faces" | "export";
+
 export interface ProjectRow { id: string; owner_id: string; name: string }
 export interface AssetRow {
   id: string; project_id: string; owner_id: string; filename: string; content_type: string;
@@ -53,6 +56,8 @@ export interface AssetRow {
   /** Session 13. Rows from before the migration have none: they are video. */
   kind?: "video" | "audio";
   duration_ms: number | null; width: number | null; height: number | null; fps: number | null; has_audio: boolean | null; error: string | null;
+  /** Storage's fingerprint of the file as it was when the upload was accepted. */
+  source_etag?: string | null;
 }
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
@@ -92,11 +97,35 @@ export interface Db {
   userProject(token: string, projectId: string): Promise<ProjectRow | null>;
   userAsset(token: string, assetId: string): Promise<AssetRow | null>;
   /** Everything below runs as the service role, after the caller has checked ownership. */
-  usage(ownerId: string): Promise<{ bytes: number }>;
+  /** Checks the quota and creates the asset in one database step, so parallel uploads cannot both pass. */
+  reserveAsset(a: NewAsset): Promise<{ code: "ok"; asset: AssetRow } | { code: "storage_quota" | "too_many_assets" }>;
+  /** uploading -> uploaded, only if it is still uploading. */
+  markUploaded(id: string, etag: string | null): Promise<boolean>;
+  deleteAsset(id: string): Promise<void>;
+  deleteUser(id: string): Promise<void>;
+  /** The new event's id, or null when it would pass the daily limit. */
+  spend(ownerId: string, kind: UsageKind, amount: number, limit: number): Promise<string | null>;
+  unspend(id: string): Promise<void>;
+
+  /** queued (or running past its lease) -> running, only if nobody else took it since it was read. */
+  claimJob(id: string, attempts: number, leaseBefore: string, startedAt: string): Promise<boolean>;
+  claimExport(id: string, attempts: number, leaseBefore: string, startedAt: string): Promise<boolean>;
+  /** Changes a stale row only if it still has the status and attempts it was read with. */
+  updateIfUnchanged(table: "jobs" | "exports", row: { id: string; status: string; attempts: number }, patch: Record<string, unknown>): Promise<boolean>;
+  /** Fails an asset that is still waiting for processing; a ready one is left alone. */
+  failUnfinishedAsset(id: string, error: string): Promise<void>;
+
+  // The sweeper (sweep.ts). Service role.
+  staleJobs(queuedBefore: string, runningBefore: string, limit: number): Promise<JobRow[]>;
+  staleExports(queuedBefore: string, runningBefore: string, limit: number): Promise<ExportRow[]>;
+  /** Uploaded clips old enough that they should have a processing job by now. */
+  uploadedAssets(before: string, limit: number): Promise<AssetRow[]>;
+  deleteAbandonedUploads(createdBefore: string): Promise<void>;
+  dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
+  finishDeletion(id: number): Promise<void>;
+  deleteUsageBefore(before: string): Promise<void>;
   /** Which of the project's assets are music files. Asked only when a document names music. */
   audioAssetIdsInProject(projectId: string): Promise<string[]>;
-  assetCountInProject(projectId: string): Promise<number>;
-  createAsset(a: { project_id: string; owner_id: string; filename: string; content_type: string; size_bytes: number; ext: string; kind?: "audio" }): Promise<AssetRow>;
   getAsset(id: string): Promise<AssetRow | null>;
   updateAsset(id: string, patch: Partial<Omit<AssetRow, "id">>): Promise<void>;
   createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams): Promise<JobRow | null>; // null when a live job of that kind already exists
@@ -146,9 +175,11 @@ export interface Db {
 }
 
 export interface ObjectStore {
-  head(key: string): Promise<{ size: number } | null>;
+  head(key: string): Promise<{ size: number; etag?: string } | null>;
+  /** Removes every object under a prefix. */
+  deletePrefix(prefix: string): Promise<void>;
   delete(key: string): Promise<void>;
-  presignPut(key: string, contentType: string, ttlSec: number): Promise<string>;
+  presignPut(key: string, contentType: string, size: number, ttlSec: number): Promise<string>;
   /** `downloadName`: the file name the browser should save it as (adds a Content-Disposition to the signed URL). */
   presignGet(key: string, ttlSec: number, downloadName?: string): Promise<string>;
   /** Whole object, or null if missing. Callers check the size with head() first. */

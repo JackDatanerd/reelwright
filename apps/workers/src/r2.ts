@@ -12,9 +12,19 @@ export function createStore(opts: { accountId: string; bucketName: string; acces
   return {
     async head(key) {
       const o = await opts.bucket.head(key);
-      return o ? { size: o.size } : null;
+      return o ? { size: o.size, etag: o.etag } : null;
     },
     async delete(key) { await opts.bucket.delete(key); },
+    async deletePrefix(prefix) {
+      // Only ever one asset's or one export's folder: an empty or short prefix would empty the bucket.
+      if (!/^u\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/(exports\/)?[0-9a-f-]{36}\/$/i.test(prefix)) throw new Error("bad_prefix");
+      let cursor: string | undefined;
+      do {
+        const page = await opts.bucket.list({ prefix, ...(cursor ? { cursor } : {}) });
+        if (page.objects.length) await opts.bucket.delete(page.objects.map((o) => o.key));
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+    },
     async getBytes(key) {
       const o = await opts.bucket.get(key);
       return o ? new Uint8Array(await o.arrayBuffer()) : null;
@@ -22,8 +32,10 @@ export function createStore(opts: { accountId: string; bucketName: string; acces
     async putBytes(key, data, contentType) {
       await opts.bucket.put(key, data, { httpMetadata: { contentType } });
     },
-    async presignPut(key, contentType, ttl) {
-      const s = await aws.sign(new Request(url(key, ttl), { method: "PUT", headers: { "content-type": contentType } }), { aws: { signQuery: true, allHeaders: true } }); // allHeaders: bind content-type into the signature
+    async presignPut(key, contentType, size, ttl) {
+      // allHeaders: bind content-type AND content-length into the signature, so only a file of the declared size fits.
+      // The browser sets content-length itself.
+      const s = await aws.sign(url(key, ttl).toString(), { method: "PUT", headers: { "content-type": contentType, "content-length": String(size) }, aws: { signQuery: true, allHeaders: true } });
       return s.url;
     },
     async presignGet(key, ttl, downloadName) {

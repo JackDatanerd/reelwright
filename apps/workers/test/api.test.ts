@@ -57,16 +57,16 @@ describe("POST /uploads", () => {
     expect(w.assets).toHaveLength(0);
   });
   it("enforces storage quota and asset count", async () => {
-    await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a", content_type: "video/mp4", size_bytes: LIMITS.maxUserStorageBytes - 100, ext: "mp4" });
+    w.addAsset({ project_id: P1, owner_id: U1, filename: "a", content_type: "video/mp4", size_bytes: LIMITS.maxUserStorageBytes - 100, ext: "mp4" });
     expect((await upload(U1, P1, { size: 1000 })).status).toBe(403);
     w.assets.length = 0;
-    for (let i = 0; i < LIMITS.maxAssetsPerProject; i++) await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a", content_type: "video/mp4", size_bytes: 1, ext: "mp4" });
+    for (let i = 0; i < LIMITS.maxAssetsPerProject; i++) w.addAsset({ project_id: P1, owner_id: U1, filename: "a", content_type: "video/mp4", size_bytes: 1, ext: "mp4" });
     const r = await upload(U1, P1, { size: 10 });
     expect(r.status).toBe(403);
     expect(await r.json()).toEqual({ error: "too_many_assets" });
   });
   it("failed assets do not count against quota", async () => {
-    const a = await w.deps.db.createAsset({ project_id: P1, owner_id: U1, filename: "a", content_type: "video/mp4", size_bytes: LIMITS.maxUserStorageBytes, ext: "mp4" });
+    const a = w.addAsset({ project_id: P1, owner_id: U1, filename: "a", content_type: "video/mp4", size_bytes: LIMITS.maxUserStorageBytes, ext: "mp4" });
     await w.deps.db.updateAsset(a.id, { status: "failed" });
     expect((await upload(U1, P1, { size: 1000 })).status).toBe(201);
   });

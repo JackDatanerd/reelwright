@@ -1,7 +1,13 @@
+import { LIMITS } from "@reelwright/media";
 import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
 
 /** The columns of `exports` the browser may select (not `document`). */
 const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at";
+
+/** The sign-in service could not be asked. */
+export class AuthUnavailable extends Error {
+  constructor() { super("auth_unavailable"); }
+}
 
 /** Minimal PostgREST client (no SDK) so the Worker stays small and every request is explicit. */
 export function createDb(url: string, anonKey: string, serviceKey: string, fetchImpl: typeof fetch = fetch): Db & { verifyUser(token: string): Promise<string | null> } {
@@ -9,6 +15,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
   const user = (token: string): HeadersInit => ({ apikey: anonKey, authorization: `Bearer ${token}` });
   const svc: HeadersInit = { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, "content-type": "application/json" };
   const enc = encodeURIComponent;
+  const quoted = (v: string) => enc(`"${v}"`);
 
   async function one<T>(res: Response): Promise<T | null> {
     if (!res.ok) throw new Error(`db_${res.status}`);
@@ -16,9 +23,24 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     return rows[0] ?? null;
   }
 
+  async function ok(res: Response): Promise<Response> {
+    if (!res.ok) throw new Error(`db_${res.status}`);
+    return res;
+  }
+  const list = async <T>(path: string): Promise<T[]> => (await (await ok(await fetchImpl(rest(path), { headers: svc }))).json()) as T[];
+  const rpc = async <T>(name: string, args: unknown): Promise<T> => (await (await ok(await fetchImpl(rest(`rpc/${name}`), { method: "POST", headers: svc, body: JSON.stringify(args) }))).json()) as T;
+  const remove = async (path: string) => { await ok(await fetchImpl(rest(path), { method: "DELETE", headers: svc })); };
+  /** A conditional PATCH: true when a row matched. */
+  const patched = async (path: string, body: unknown) => ((await (await ok(await fetchImpl(rest(path), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify(body) }))).json()) as unknown[]).length > 0;
+  const claim = (table: "jobs" | "exports", id: string, attempts: number, leaseBefore: string, startedAt: string) =>
+    patched(`${table}?id=eq.${enc(id)}&attempts=eq.${attempts}&or=(status.eq.queued,and(status.eq.running,touched_at.lt.${quoted(leaseBefore)}))`, { status: "running", attempts: attempts + 1, started_at: startedAt });
+  const stale = (queuedBefore: string, runningBefore: string) => `or=(and(status.eq.queued,touched_at.lt.${quoted(queuedBefore)}),and(status.eq.running,touched_at.lt.${quoted(runningBefore)}))&order=touched_at`;
+
   return {
     async verifyUser(token) {
       const r = await fetchImpl(`${url}/auth/v1/user`, { headers: user(token) });
+      // "Cannot say" is not "not signed in": the caller answers 503, not 401.
+      if (r.status === 429 || r.status >= 500) throw new AuthUnavailable();
       if (!r.ok) return null;
       const j = (await r.json()) as { id?: string };
       return typeof j.id === "string" ? j.id : null;
@@ -29,23 +51,31 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async userAsset(token, id) {
       return one<AssetRow>(await fetchImpl(rest(`assets?id=eq.${enc(id)}&select=*`), { headers: user(token) }));
     },
-    async usage(ownerId) {
-      const r = await fetchImpl(rest(`assets?owner_id=eq.${enc(ownerId)}&status=neq.failed&select=size_bytes&limit=10000`), { headers: svc });
-      if (!r.ok) throw new Error(`db_${r.status}`);
-      const rows = (await r.json()) as { size_bytes: number }[];
-      return { bytes: rows.reduce((a, b) => a + Number(b.size_bytes), 0) };
+    async reserveAsset(a) {
+      return rpc("reserve_asset", {
+        p_project: a.project_id, p_owner: a.owner_id, p_filename: a.filename, p_content_type: a.content_type, p_size: a.size_bytes, p_ext: a.ext,
+        p_kind: a.kind ?? "video", p_max_bytes: LIMITS.maxUserStorageBytes, p_max_assets: LIMITS.maxAssetsPerProject,
+      });
     },
-    async assetCountInProject(projectId) {
-      const r = await fetchImpl(rest(`assets?project_id=eq.${enc(projectId)}&select=id&limit=1000`), { headers: svc });
-      if (!r.ok) throw new Error(`db_${r.status}`);
-      return ((await r.json()) as unknown[]).length;
+    async markUploaded(id, etag) { return patched(`assets?id=eq.${enc(id)}&status=eq.uploading`, { status: "uploaded", source_etag: etag }); },
+    async deleteAsset(id) { await remove(`assets?id=eq.${enc(id)}`); },
+    async deleteUser(id) {
+      const r = await fetchImpl(`${url}/auth/v1/admin/users/${enc(id)}`, { method: "DELETE", headers: svc });
+      if (!r.ok && r.status !== 404) throw new Error(`auth_${r.status}`);
     },
-    async createAsset(a) {
-      const r = await fetchImpl(rest("assets"), { method: "POST", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify(a) });
-      const row = await one<AssetRow>(r);
-      if (!row) throw new Error("db_empty");
-      return row;
-    },
+    async spend(ownerId, kind, amount, limit) { return rpc<string | null>("spend", { p_owner: ownerId, p_kind: kind, p_amount: amount, p_limit: limit }); },
+    async unspend(id) { await remove(`usage_events?id=eq.${enc(id)}`); },
+    async claimJob(id, attempts, leaseBefore, startedAt) { return claim("jobs", id, attempts, leaseBefore, startedAt); },
+    async claimExport(id, attempts, leaseBefore, startedAt) { return claim("exports", id, attempts, leaseBefore, startedAt); },
+    async updateIfUnchanged(table, row, patch) { return patched(`${table}?id=eq.${enc(row.id)}&status=eq.${row.status}&attempts=eq.${row.attempts}`, patch); },
+    async failUnfinishedAsset(id, error) { await patched(`assets?id=eq.${enc(id)}&status=in.(uploaded,processing)`, { status: "failed", error }); },
+    async staleJobs(q, r, limit) { return list(`jobs?${stale(q, r)}&select=*&limit=${limit}`); },
+    async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=*&limit=${limit}`); },
+    async uploadedAssets(before, limit) { return list(`assets?status=eq.uploaded&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
+    async deleteAbandonedUploads(before) { await remove(`assets?status=eq.uploading&created_at=lt.${enc(before)}`); },
+    async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix&limit=${limit}`); },
+    async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
+    async deleteUsageBefore(before) { await remove(`usage_events?created_at=lt.${enc(before)}`); },
     async getAsset(id) {
       return one<AssetRow>(await fetchImpl(rest(`assets?id=eq.${enc(id)}&select=*`), { headers: svc }));
     },
@@ -82,7 +112,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       return ((await r.json()) as unknown[]).length > 0;
     },
     async createTranscript(t) {
-      const r = await fetchImpl(rest("transcripts"), {
+      const r = await fetchImpl(rest("transcripts?on_conflict=asset_id"), {
         method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates,return=representation" }, body: JSON.stringify(t),
       });
       if (!r.ok) throw new Error(`db_${r.status}`);

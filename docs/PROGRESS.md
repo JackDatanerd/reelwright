@@ -1,4 +1,37 @@
 # Progress
+SESSION 28 (phone layout) built. Web app only: no migration, no new routes, no new dependencies. Tested in Chromium phone emulation, NOT on a phone. NEEDS YOU: "Your checks (Session 28)".
+
+## Done (Session 28)
+- Under 700 px wide (`lib/use-phone.ts`, same figure in globals.css): one fixed screen with top bar, preview, clip strip, one scrolling section, command field and tabs Script | Media | Captions | Sound | Effects (`app/project/phone.tsx`).
+- Captions tab holds style, keywords, position and Brand. Checks opens from the top bar. Redo, Hook lab, playback speed and Theme are under "⋯".
+- Touch: tapping a word gives Cut, Start caption, Join captions, Fix spelling, Keyword, Select more. Each line has Trim (one word edge a press, Split, Remove), Swap clip, Retime. Trim handles show on the selected clip.
+- Beside the preview: safe zones, shape, Reframe, full-screen Preview; beat sync, loudness and pacing only when measured.
+- Same-framing warning with "Add punch-in" and "Dismiss", labelled a rule.
+- Fixed: under 1100 px wide the preview had no size at all, so it did not show.
+
+## Decisions (Session 28, approved)
+- No hook score, hold line or "likely drop": Checks shows how many checks pass.
+- On a phone, lines are reordered with their arrows; dragging the strip scrolls it.
+- Dismiss lasts until the page is reloaded. The desktop layout is unchanged.
+
+## Verified (Session 28)
+- Typecheck clean. Web tests 401. Other packages not rerun (not changed; you had run them).
+- Chromium: all 76 earlier e2e checks and 16 new in e2e/phone.spec.ts (390 x 844 and 360 x 640: open, play, cut, caption, trim with buttons and a touch drag, export, every section). Web build and OpenNext build.
+
+## Not verified (Session 28)
+- Any real phone, iPhone or Safari, Android Chrome itself. The on-screen keyboard, the microphone, pinch and system gestures.
+- Landscape phones get the old one-column layout.
+- Beat sync and loudness figures beside the preview were not seen in a browser with values.
+- Export, upload and share against real services (the backend is faked).
+
+## Your checks (Session 28)
+1. Deploy the web app. On your phone open a real project: is the whole preview there, and does Play work with sound, also past a cut?
+2. Tap a word: Cut, bring it back, Start caption, Fix spelling (does the keyboard open?).
+3. Trim a line with its buttons, then drag a handle on the strip. Undo.
+4. Captions, Sound and Effects tabs; Export a video and download it.
+5. Turn the phone sideways and back.
+
+---
 SESSION 27 (Brand) built. No migration, no new routes, no new dependencies. Redeploy in this order: media-worker, API Worker, then web app (old ones silently DROP the brand and the end card). NEEDS YOU: "Your checks (Session 27)".
 
 ## Done (Session 27)

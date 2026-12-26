@@ -180,8 +180,9 @@ end card only. The export adds the card after the last frame; music carries on a
 fades out under it; SRT and VTT are unchanged. Editor playback does not show the card
 (the Brand tab shows a still drawn by the same function). "My brand" is kept in the
 browser's storage, per device.
-13.14 Phone layout. Same data and operations: preview, condensed timeline, script
-lines, bottom tabs, touch trims.
+13.14 Phone layout (built in Session 28; under 700 px wide). Same data and operations:
+preview, condensed timeline, script lines, bottom tabs, touch trims. Captions holds
+Brand; Checks opens from the top bar and shows a count of checks passed, not a score.
 13.15 Scores and predictions [D]. Hook score /100, "held at 3 s", "likely drop at 0:17",
 "best predicted" in the mock are placeholders. Allowed now: a checklist count (4 of 5)
 or a score whose weights are shown, labelled "checklist score, not a prediction".

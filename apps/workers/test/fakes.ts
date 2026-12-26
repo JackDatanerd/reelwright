@@ -1,4 +1,4 @@
-import type { AssetRow, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, ProjectRow, TranscriptRow } from "../src/env";
+import type { AssetRow, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult } from "@reelwright/media";
 import type { TranscribeRequest, TranscriptResult } from "@reelwright/core";
 
@@ -33,7 +33,23 @@ export function makeWorld() {
   const uidOf = (token: string) => (token.startsWith("tok-") ? token.slice(4) : null);
 
   const commandLog: Array<CommandLog & { id: string; created_at: string }> = [];
+  const consents = new Set<string>();
+  const postResults: PostResultRow[] = [];
   const db: Db = {
+    async userResultConsent(token) { return consents.has(uidOf(token)!); },
+    async userPostResults(token) { return postResults.filter((r) => r.owner_id === uidOf(token)); },
+    async giveResultConsent(owner) { consents.add(owner); },
+    async withdrawResultConsent(owner) {
+      consents.delete(owner);
+      for (let i = postResults.length - 1; i >= 0; i--) if (postResults[i]!.owner_id === owner) postResults.splice(i, 1); // the cascade
+    },
+    async savePostResult(r) {
+      if (!consents.has(r.owner_id)) return "no_consent";
+      const old = postResults.find((x) => x.project_id === r.project_id && x.platform === r.platform && x.render_key === r.render_key);
+      if (old) Object.assign(old, r); else postResults.push({ ...r, id: id() });
+      return "saved";
+    },
+    async deletePostResult(owner, rid) { const i = postResults.findIndex((r) => r.id === rid && r.owner_id === owner); if (i >= 0) postResults.splice(i, 1); },
     async addCommandLog(a, createdAt) { const row = { ...a, id: id(), created_at: createdAt }; commandLog.push(row); return row.id; },
     async updateCommandLog(rowId, patch) { Object.assign(commandLog.find((x) => x.id === rowId)!, patch); },
     async commandCountSince(owner, since) { return commandLog.filter((x) => x.owner_id === owner && x.created_at >= since && x.outcome !== "limit").length; },
@@ -127,7 +143,7 @@ export function makeWorld() {
     planner: null,
   };
   return {
-    commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
+    consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
     exportRows, exportRuns, faceRuns,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },

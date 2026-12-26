@@ -211,6 +211,8 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .hook-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-l); padding: var(--space-3); min-width: 0; font-size: var(--text-sm); }
 .hook-card h2 { margin: 0 0 var(--space-1); font-size: 1rem; }
 .hook-card select { width: 100%; }
+.results-list { margin-top: var(--space-2); }
+.results-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .hooklab .check { display: flex; gap: var(--space-2); align-items: center; }
 .hook-options { display: grid; gap: var(--space-1); margin-bottom: var(--space-2); }
 .hook-still { position: relative; width: min(180px, 100%); margin: 0 auto var(--space-2); background: #000; border-radius: var(--radius-m); overflow: hidden; }

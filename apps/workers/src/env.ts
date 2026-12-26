@@ -79,6 +79,12 @@ export interface ExportRow extends ExportStatusRow {
   /** Snapshot of the project document taken when Export was pressed. Written by the Worker only. */
   document: unknown;
 }
+/** Session 29: one post's results, as stored. */
+export interface PostResultRow {
+  id: string; owner_id: string; project_id: string; export_id: string; platform: "tiktok" | "reels" | "shorts"; render_key: string;
+  posted_on: string; views: number; avg_watch_ms: number; features: unknown;
+}
+export type NewPostResult = Omit<PostResultRow, "id">;
 export interface DocumentRow { project_id: string; owner_id: string; version: number; document: unknown }
 
 export interface Db {
@@ -102,6 +108,16 @@ export interface Db {
   updateCommandLog(id: string, patch: Partial<CommandLog>): Promise<void>;
   /** Requests of this user since a time, not counting those refused for the limit. */
   commandCountSince(ownerId: string, since: string): Promise<number>;
+
+  // Session 29. Reads with the USER's token; writes as the service role, after the caller has checked ownership.
+  userResultConsent(token: string): Promise<boolean>;
+  userPostResults(token: string): Promise<PostResultRow[]>;
+  giveResultConsent(ownerId: string): Promise<void>;
+  /** Deletes the consent row, and with it every result (database cascade). */
+  withdrawResultConsent(ownerId: string): Promise<void>;
+  /** One row per project, app and video: entering it again replaces the numbers. "no_consent" if consent is gone. */
+  savePostResult(r: NewPostResult): Promise<"saved" | "no_consent">;
+  deletePostResult(ownerId: string, id: string): Promise<void>;
 
   // Session 5.
   /** Reads with the USER's token (row-level security decides what exists). */

@@ -5,6 +5,7 @@ import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwri
 import { formatBytes } from "../../lib/exports";
 import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
+import { ResultsPanel } from "./results-panel";
 
 export interface PostScreenProps {
   projectId: string;
@@ -246,6 +247,8 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
           </ul>
           <p className="muted">These are reminders, not rules: you can post whatever they say. To post on a set day, use {to.app}’s own scheduling if your account has it.</p>
         </section>
+
+        <ResultsPanel projectId={projectId} project={project} platform={platform} newExport={done?.exportId ?? ""} />
       </div>
     </div>
   );

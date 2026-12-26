@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -439,6 +439,65 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     return c.json({ videoUrl, srtUrl, vttUrl, expiresInSec: ttl, loudness, renderKey: key });
   });
 
+  // ---- Session 29: results of posts, typed in by the owner, kept only with consent ----
+
+  app.get("/api/results", async (c) => {
+    const d = getDeps();
+    const [consent, rows] = await Promise.all([d.db.userResultConsent(c.get("token")), d.db.userPostResults(c.get("token"))]);
+    const results = rows.filter((r) => r.owner_id === c.get("userId")).flatMap((r) => {
+      const features = parseFeatures(r.features);
+      return features ? [{ id: r.id, projectId: r.project_id, exportId: r.export_id, platform: r.platform, postedOn: r.posted_on, views: r.views, avgWatchMs: r.avg_watch_ms, features }] : [];
+    });
+    return c.json({ consent, results });
+  });
+
+  app.put("/api/results/consent", async (c) => {
+    const d = getDeps();
+    const raw = await readLimited(c.req.raw, 200);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 400);
+    let body: { consent?: unknown } | null;
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    if (typeof body?.consent !== "boolean") return c.json({ error: "bad_request" }, 400);
+    await (body.consent ? d.db.giveResultConsent(c.get("userId")) : d.db.withdrawResultConsent(c.get("userId")));
+    return c.json({ consent: body.consent });
+  });
+
+  // The numbers come from the person; what the video was like is measured HERE from the export's saved snapshot.
+  app.post("/api/results", async (c) => {
+    const d = getDeps();
+    const raw = await readLimited(c.req.raw, 1024);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 400);
+    let body: { exportId?: unknown } | null;
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    const entry = parseResultEntry(body, new Date(d.now()).toISOString().slice(0, 10));
+    const exportId = body?.exportId;
+    if (!entry || typeof exportId !== "string" || !isUuid(exportId)) return c.json({ error: "bad_request" }, 400);
+    if (!(await d.db.userResultConsent(c.get("token")))) return c.json({ error: "no_consent" }, 403);
+    const e = await d.db.userExport(c.get("token"), exportId);
+    if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (e.status !== "done" || e.ratio !== "9:16") return c.json({ error: "not_postable" }, 409);
+    const snapshot = await d.db.getExport(exportId);
+    const parsed = snapshot ? parseDocument(snapshot.document) : null;
+    const features = parsed?.ok ? videoFeatures(parsed.project) : null;
+    const key = parsed?.ok ? renderKey(parsed.project) : "";
+    if (!features || !key) return c.json({ error: "invalid_project" }, 422);
+    if (shareWatched(entry.avgWatchMs, features) > RESULT_RULES.maxShare) return c.json({ error: "watch_time_too_long" }, 422);
+    const saved = await d.db.savePostResult({
+      owner_id: e.owner_id, project_id: e.project_id, export_id: e.id, platform: entry.platform, render_key: key,
+      posted_on: entry.postedOn, views: entry.views, avg_watch_ms: entry.avgWatchMs, features,
+    });
+    if (saved === "no_consent") return c.json({ error: "no_consent" }, 403);
+    return c.json({ saved: true }, 201);
+  });
+
+  app.delete("/api/results/:id", async (c) => {
+    const d = getDeps();
+    const id = c.req.param("id");
+    if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
+    await d.db.deletePostResult(c.get("userId"), id); // only ever the caller's own row
+    return c.json({ deleted: true });
+  });
+
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   app.onError((e, c) => {
     console.error("unhandled", e instanceof Error ? e.message : "unknown");
@@ -451,7 +510,7 @@ function cors(origin: string): Record<string, string> {
   return {
     "access-control-allow-origin": origin,
     "access-control-allow-headers": "authorization, content-type",
-    "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+    "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
     "access-control-max-age": "600",
     vary: "origin",
   };

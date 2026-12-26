@@ -1,4 +1,4 @@
-import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, ProjectRow, TranscriptRow } from "./env";
+import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
 
 /** The columns of `exports` the browser may select (not `document`). */
 const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at";
@@ -145,6 +145,36 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&created_at=gte.${enc(since)}&outcome=neq.limit&select=id&limit=1000`), { headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length;
+    },
+    // ---- Session 29 ----
+    async userResultConsent(token) {
+      return (await one<{ owner_id: string }>(await fetchImpl(rest("result_consent?select=owner_id&limit=1"), { headers: user(token) }))) !== null;
+    },
+    async userPostResults(token) {
+      const r = await fetchImpl(rest("post_results?select=id,owner_id,project_id,export_id,platform,render_key,posted_on,views,avg_watch_ms,features&order=posted_on.desc,id&limit=1000"), { headers: user(token) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+      return (await r.json()) as PostResultRow[];
+    },
+    async giveResultConsent(ownerId) {
+      const r = await fetchImpl(rest("result_consent"), { method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates" }, body: JSON.stringify({ owner_id: ownerId }) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+    },
+    async withdrawResultConsent(ownerId) {
+      const r = await fetchImpl(rest(`result_consent?owner_id=eq.${enc(ownerId)}`), { method: "DELETE", headers: svc });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+    },
+    async savePostResult(row) {
+      const r = await fetchImpl(rest("post_results?on_conflict=project_id,platform,render_key"), {
+        method: "POST", headers: { ...svc, prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ ...row, updated_at: new Date().toISOString() }),
+      });
+      // 409 = the foreign key to result_consent: consent was withdrawn while this request ran.
+      if (r.status === 409) return "no_consent";
+      if (!r.ok) throw new Error(`db_${r.status}`);
+      return "saved";
+    },
+    async deletePostResult(ownerId, id) {
+      const r = await fetchImpl(rest(`post_results?id=eq.${enc(id)}&owner_id=eq.${enc(ownerId)}`), { method: "DELETE", headers: svc });
+      if (!r.ok) throw new Error(`db_${r.status}`);
     },
     async saveDocument(a) {
       const body = JSON.stringify(a.expectedVersion === null

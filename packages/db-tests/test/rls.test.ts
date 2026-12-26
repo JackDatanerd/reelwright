@@ -365,3 +365,41 @@ describe("Session 25 migration: command log", () => {
     expect((await db.query("select count(*)::int as n, count(project_id)::int as p from public.command_log")).rows[0]).toEqual({ n: 1, p: 0 });
   });
 });
+
+describe("Session 29 migration: post results", () => {
+  let project = "", exportId = "";
+  const insert = (owner: string) => `insert into public.post_results (owner_id, project_id, export_id, platform, render_key, posted_on, views, avg_watch_ms, features)
+    values ('${owner}', '${project}', '${exportId}', 'tiktok', 'k1', '2026-12-01', 500, 9000, '{"lengthSec": 20}')`;
+  const count = async () => ((await db.query("select count(*)::int as n from public.post_results")).rows[0] as { n: number }).n;
+  const consent = (u: string) => as(null, "service_role", `insert into public.result_consent (owner_id) values ('${u}')`);
+
+  beforeAll(async () => {
+    project = (await rows(A, "authenticated", "insert into public.projects (name) values ('results') returning id"))[0]!.id as string;
+    exportId = (await rows(null, "service_role", `insert into public.exports (project_id, owner_id, status, doc_version, document) values ('${project}', '${A}', 'done', 1, '{"schemaVersion":1}') returning id`))[0]!.id as string;
+  });
+
+  it("needs consent, and the project and export must be the owner's", async () => {
+    await expect(as(null, "service_role", insert(A))).rejects.toThrow(/foreign key/);
+    await consent(A);
+    await consent(B);
+    await expect(as(null, "service_role", insert(B))).rejects.toThrow(/must own the project/);
+    await as(null, "service_role", insert(A));
+  });
+
+  it("users read their own rows only and write nothing", async () => {
+    expect(await rows(A, "authenticated", "select id from public.post_results")).toHaveLength(1);
+    expect(await rows(B, "authenticated", "select id from public.post_results")).toHaveLength(0);
+    await expect(as(A, "authenticated", insert(A))).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", "delete from public.result_consent")).rejects.toThrow(/permission denied/);
+    await expect(as(null, "anon", "select * from public.post_results")).rejects.toThrow(/permission denied/);
+  });
+
+  it("withdrawing consent deletes the results, and so does deleting the project", async () => {
+    await as(null, "service_role", `delete from public.result_consent where owner_id = '${A}'`);
+    expect(await count()).toBe(0);
+    await consent(A);
+    await as(null, "service_role", insert(A));
+    await as(A, "authenticated", `delete from public.projects where id = '${project}'`);
+    expect(await count()).toBe(0);
+  });
+});

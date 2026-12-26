@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, sfxMixArgs, stretch,
+  AUDIO_RATE, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, sfxMixArgs, stretch,
   type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput, type SegmentFx,
 } from "@reelwright/media";
-import { captionFrames, drawFrame, registerFonts } from "@reelwright/renderer/node";
+import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
 import { run } from "./exec";
 import type { Storage } from "./storage";
 
@@ -252,8 +252,21 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       sounds.push({ path: sound, leadMs: batch[0]!.leadMs, tailMs: batch[batch.length - 1]!.tailMs });
     }
 
+    // Session 27: the end card is one more piece of picture. The voice track ends before it and is padded with silence;
+    // music plays on under it and fades out at the new end, because everything below works to `totalMs`.
+    const cardFrames = plan.endCard ? Math.round((plan.endCard.ms * plan.fps) / 1000) : 0;
+    if (plan.endCard) {
+      let rgba: Uint8ClampedArray;
+      try { rgba = await endCardFrame(plan.endCard, shape); } catch (e) { log(`end card: ${(e as Error).message}`); return fail("plan_invalid"); }
+      const video = join(dir, "end-card.mp4");
+      const r = await ffmpeg(endCardArgs(video, { ...shape, frames: cardFrames }), deadline, log, [{ rgba }]);
+      if (r.code !== 0) return failed(r.code);
+      videos.push(video);
+    }
+    const allFrames = schedule.frames + cardFrames;
+
     // 5) One sound track, measured for loudness, then added to the joined pictures.
-    const totalMs = (schedule.frames * 1000) / plan.fps;
+    const totalMs = (allFrames * 1000) / plan.fps;
     const mix = join(dir, "mix.wav");
     let denoiseDelay: number | null = null;
     if (plan.audio?.denoise === true) {
@@ -313,7 +326,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
         : { v: 1, silent: false, integratedLufs: l.i, truePeakDb: l.tp, lra: l.lra, targetLufs: TARGET_LUFS, targetPeakDb: TARGET_PEAK_DB };
       await storage.uploadBytes(keys.exportLoudness(req.prefix), new TextEncoder().encode(JSON.stringify(report)), "application/json");
     } catch (e) { log(`loudness report skipped: ${(e as Error).message}`); }
-    return { ok: true, info: { durationMs: Math.round((schedule.frames * 1000) / plan.fps), frames: schedule.frames, bytes }, outputs: { videoKey } };
+    return { ok: true, info: { durationMs: Math.round(totalMs), frames: allFrames, bytes }, outputs: { videoKey } };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

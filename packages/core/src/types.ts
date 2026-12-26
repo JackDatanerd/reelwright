@@ -175,6 +175,19 @@ export interface Project {
   sfx?: Sfx[];
   /** Session 26: title, post text and cover. Absent = none. */
   publish?: Publish;
+  /** Session 27: logo, colours, font and end card (brand.ts). Absent = none. */
+  brand?: Brand;
+}
+
+export interface BrandColors { text?: string; accent?: string; outline?: string; panel?: string }
+export interface BrandEndCard { lines: string[]; ms: number }
+export interface Brand {
+  colors?: BrandColors;
+  /** A bundled font id. */
+  font?: string;
+  /** A PNG data URL. */
+  logo?: string;
+  endCard?: BrandEndCard;
 }
 
 export function emptyProject(): Project {

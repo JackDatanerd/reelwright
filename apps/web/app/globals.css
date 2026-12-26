@@ -242,3 +242,10 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .post-cover[hidden] { display: none; }
 .post-cover canvas { display: block; width: 100%; height: auto; background: #000; border-radius: var(--radius-m); }
 .post-crop { position: absolute; left: 0; right: 0; box-sizing: border-box; background: var(--scrim); border-block: 1px dashed var(--accent); pointer-events: none; }
+
+/* Session 27: the Brand tab. */
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-1); }
+.brand-panel label { display: block; font-size: var(--text-sm); margin-top: var(--space-2); }
+.brand-panel .check { display: flex; gap: var(--space-2); align-items: center; }
+.brand-logo { max-width: 96px; max-height: 64px; }
+.end-card-still { display: block; width: auto; max-width: 100%; height: 240px; margin: var(--space-2) auto; border: 1px solid var(--line); }

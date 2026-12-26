@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, coverAt, coverTime, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover } from "@reelwright/core";
+import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, brandedStyle, coverAt, coverTime, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover } from "@reelwright/core";
 import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { formatBytes } from "../../lib/exports";
 import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
@@ -65,7 +65,7 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
   useEffect(() => { setReadable(true); setFrameAt(null); setCoverProblem(""); }, [url]);
   const cover: PublishCover | undefined = project.publish?.cover;
   const coverMs = cover && state === "current" ? coverTime(tm, cover) : null;
-  const family = resolveTemplate(styleForRatio(project.captionStyle, "9:16")).font;
+  const family = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16"))).font;
 
   // The cover's frame is read from a second, hidden copy of the finished video, so scrubbing the player does not move it.
   const source = useRef<HTMLVideoElement>(null);

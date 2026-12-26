@@ -1,5 +1,5 @@
 // Session 26 and 26b: what the "Export for posting" screen works out. No React, so it can be tested alone.
-import {
+import {brandedStyle, endCardMs, 
   PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, suggestCleanup,
   type Check, type ExportLoudness, type PostPlatform, type Project, type Publish,
 } from "@reelwright/core";
@@ -34,14 +34,14 @@ export const APPS: Record<PostPlatform, { tab: string; app: string; coverNote: s
 /** The checks that depend only on the project: they lay out every caption, so work them out once, not per keystroke. */
 export function postProjectChecks(project: Project, platform: PostPlatform): Check[] {
   // The video is 9:16, whatever shape the editor is showing.
-  const template = resolveTemplate(styleForRatio(project.captionStyle, "9:16"));
+  const template = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16")));
   const zone = zoneById(platform)!;
   const worst = worstBlock(makeMeasure(template), deriveCaptions(project, captionOptionsOf(template)), { width: 1080, height: 1920 }, template);
   const left = suggestCleanup(project);
   return preflight({
     fillersLeft: left.filter((x) => x.kind === "filler").length,
     pausesLeft: left.filter((x) => x.kind === "pause").length,
-    durationMs: createTimeMap(project).duration,
+    durationMs: createTimeMap(project).duration + endCardMs(project),
     platforms: [{ id: zone.id, label: zone.label, maxSeconds: zone.maxSeconds ?? null, captionsTouch: worst ? touchesZone(zone, ownBox(template), worst, template) : null }],
   });
 }

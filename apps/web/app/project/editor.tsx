@@ -8,7 +8,8 @@ import {
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
-  pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource
+  pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
+  brandedStyle, endCardMs, setBrand, type BrandChange,
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -23,6 +24,7 @@ import { exportIsStale } from "../../lib/publish";
 import { CommandBar } from "./command-bar";
 import { EffectsPanel, type FxChange } from "./effects-panel";
 import { SpeedPanel } from "./speed-panel";
+import { BrandPanel } from "./brand-panel";
 import { KeywordsPanel } from "./keywords-panel";
 import { ChecksPanel, type ScopesState } from "./checks-panel";
 import { ScriptLines } from "./script-lines";
@@ -126,7 +128,7 @@ function derive(project: Project | undefined, options: ReturnType<typeof caption
 
 export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, videos = NO_VIDEOS, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
   const [view, setView] = useState<View>(DEFAULT_VIEW);
-  const [leftTab, setLeftTab] = useState<"script" | "media">("script");
+  const [leftTab, setLeftTab] = useState<"script" | "media" | "brand">("script");
   const [zoom, setZoom] = useState(ZOOM_MIN);
   const [exportOpen, setExportOpen] = useState(false);
   const [history, setHistory] = useState<History | null>(null);
@@ -182,12 +184,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // The template decides how long captions may be (SPEC 7), so everything that splits or joins captions uses its limits too.
   // Session 17: the output shape being looked at. A view, like the safe zones: it is not saved; it decides what Export makes.
   const [ratio, setRatio] = useState<Ratio>("9:16");
-  const baseTemplate = useMemo(() => resolveTemplate(styleForRatio(project?.captionStyle, ratio)), [project?.captionStyle, ratio]);
+  const styled = useCallback((style: unknown) => (project ? brandedStyle(project, styleForRatio(style, ratio)) : styleForRatio(style, ratio)), [project?.brand, ratio]); // eslint-disable-line react-hooks/exhaustive-deps
+  const baseTemplate = useMemo(() => resolveTemplate(styled(project?.captionStyle)), [project?.captionStyle, styled]);
   // Session 16: while the caption box is being dragged, the preview draws it at the pointer; nothing is saved until the drag ends.
   const [dragBox, setDragBox] = useState<CaptionBox | null>(null);
   const [zoneId, setZoneId] = useState<ZoneId | null>(null);
   const size = RATIO_SIZE[ratio];
-  const template = useMemo(() => (dragBox ? resolveTemplate(styleForRatio(withBox(project?.captionStyle, dragBox, ratio), ratio)) : baseTemplate), [dragBox, baseTemplate, project?.captionStyle, ratio]);
+  const template = useMemo(() => (dragBox ? resolveTemplate(styled(withBox(project?.captionStyle, dragBox, ratio))) : baseTemplate), [dragBox, baseTemplate, project?.captionStyle, ratio, styled]);
   const options = useMemo(() => captionOptionsOf(baseTemplate), [baseTemplate]);
   const font = useTemplateFont(baseTemplate);
   // "Listen" plays the project as it would be with one suggestion applied. Nothing is changed or saved.
@@ -387,9 +390,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const preflightList = useMemo(() => preflight({
     fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
     pausesLeft: cleanupLeft.filter((x) => x.kind === "pause").length,
-    durationMs: segments.length ? segments[segments.length - 1]!.tlEnd : 0,
+    durationMs: segments.length ? segments[segments.length - 1]!.tlEnd + (project ? endCardMs(project) : 0) : 0,
     platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, boxNow, worstNow, baseTemplate) : null })),
-  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio]);
+  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio, project?.brand]);
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
   const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
   const headSource = useMemo(() => {
@@ -740,6 +743,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const openPost = () => { player.pause(); setPick(null); setRaw(null); setExportOpen(false); if (previewing) stopPreview(); setPostOpen(true); };
   const closePost = () => { setPostOpen(false); setTimeout(() => exportButton.current?.focus()); };
   const changePublish = useCallback((change: PublishChange) => setHistory((h) => h && commit(h, setPublish(h.present, change))), []);
+  const changeBrand = useCallback((change: BrandChange) => setHistory((h) => h && commit(h, setBrand(h.present, change))), []);
   // Worked out only when something has to be compared with it.
   const keyNow = useMemo(() => { let k: string | null = null; return () => (k ??= project ? renderKey(project) : ""); }, [project]);
 
@@ -873,6 +877,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           <div className="tabs" role="tablist" aria-label="Left panel">
             <button role="tab" aria-selected={leftTab === "script"} onClick={() => setLeftTab("script")}>Script</button>
             {media && <button role="tab" aria-selected={leftTab === "media"} onClick={() => setLeftTab("media")}>Media</button>}
+            <button role="tab" aria-selected={leftTab === "brand"} onClick={() => setLeftTab("brand")}>Brand</button>
           </div>
           <div hidden={leftTab !== "script"}>
             <h2>Script</h2>
@@ -906,6 +911,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             )}
           </div>
           {media && <div hidden={leftTab !== "media"}>{media}</div>}
+          {history && leftTab === "brand" && <BrandPanel project={history.present} disabled={!!raw || !!previewing} size={size} change={changeBrand} />}
         </aside>
 
         <section className="panel center" aria-label="Preview">

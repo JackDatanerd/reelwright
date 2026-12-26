@@ -388,6 +388,20 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
   ];
 }
 
+/**
+ * Session 27: the end card as its own piece: one still frame (raw RGBA on stdin) held for `frames` frames. Encoded with
+ * exactly the settings of the other pieces, so the joined file can copy the picture. It has no sound of its own.
+ */
+export function endCardArgs(video: string, o: ExportShape & { frames: number }): string[] {
+  return [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0",
+    "-vf", `loop=loop=-1:size=1:start=0,setpts=N/${o.fps}/TB,format=yuv420p`, "-frames:v", String(o.frames),
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
+    "-r", String(o.fps), "-g", String(o.fps * 2), "-map_metadata", "-1", video,
+  ];
+}
+
 const DENOISE = "afftdn=nr=12:nf=-50";
 const PROBE_AT = AUDIO_RATE;
 

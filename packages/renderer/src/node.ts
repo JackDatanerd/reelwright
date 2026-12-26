@@ -1,8 +1,9 @@
-import { createCanvas, GlobalFonts, type Canvas } from "@napi-rs/canvas";
+import { createCanvas, loadImage, GlobalFonts, type Canvas } from "@napi-rs/canvas";
 import { join } from "node:path";
 import { FONT_FILES, resolveTemplate, type Template } from "@reelwright/templates";
 import { OUTPUT_SIZE, type RenderCaption, type Size } from "./layout";
 import { drawCaption, paintKey, type Ctx2D } from "./draw";
+import { drawEndCard, type EndCard, type EndCardCtx } from "./end-card";
 
 // Session 8: the Node side of the shared caption renderer. Export draws every frame with `drawCaption`, the very
 // function the preview calls on a browser canvas; only the canvas underneath is different. Not exported from
@@ -91,3 +92,12 @@ export function drawFrame(captions: FrameOptions["captions"], captionStyle: unkn
   return { rgba: ctx.getImageData(0, 0, width, height).data, blank: caption === null };
 }
 
+
+/** Session 27: the end card as one frame of straight RGBA. `logo` is a PNG data URL; throws if it cannot be decoded. */
+export async function endCardFrame(card: EndCard & { logo?: string }, size: Size = OUTPUT_SIZE): Promise<Uint8ClampedArray> {
+  const canvas = createCanvas(size.width, size.height);
+  const ctx = canvas.getContext("2d");
+  const logo = card.logo ? await loadImage(Buffer.from(card.logo.slice(card.logo.indexOf(",") + 1), "base64")) : null;
+  drawEndCard(ctx as unknown as EndCardCtx, card, size, logo);
+  return ctx.getImageData(0, 0, size.width, size.height).data;
+}

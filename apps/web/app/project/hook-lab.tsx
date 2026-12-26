@@ -2,7 +2,7 @@
 // Session 24 (SPEC 13.10, design page 3): three other ways to open the video, each shown with its own checklist.
 // Everything on a card is read or measured from the derived project; there is no score and no prediction.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
+import {brandedStyle, 
   OPENING_KINDS, OPENING_NAME, RATIO_SIZE, brollAt, brollSpans, buildOpening, createTimeMap, deriveCaptions, framingKeys, openingEvents, openingLines,
   pathAt, placeSfx, segmentSource, suggestOpenings, summarize,
   type Caption, type Check, type OpeningChoice, type OpeningKind, type OpeningResult, type OpeningSuggestion, type Project, type Ratio,
@@ -205,7 +205,7 @@ function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind
 }
 
 export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, savedVersion, exports, onUse, onPreview, onClose, picks, setPicks }: HookLabProps) {
-  const template = useMemo(() => resolveTemplate(styleForRatio(project.captionStyle, ratio)), [project.captionStyle, ratio]);
+  const template = useMemo(() => resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, ratio))), [project, ratio]);
   const options = useMemo(() => captionOptionsOf(template), [template]);
   const lines = useMemo(() => openingLines(project), [project]);
   const suggested = useMemo(() => suggestOpenings(project), [project]);

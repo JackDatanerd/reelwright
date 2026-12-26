@@ -4,6 +4,7 @@ import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
 import { LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
+import { parseBrand } from "./brand";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
@@ -255,6 +256,11 @@ export function parseDocument(input: unknown): ParseResult {
     const publish = parsePublish(p.publish);
     if (typeof publish === "string") return bad(publish);
     project.publish = publish;
+  }
+  if (p.brand !== undefined) {
+    const brand = parseBrand(p.brand);
+    if (typeof brand === "string") return bad(brand);
+    if (Object.keys(brand).length) project.brand = brand;
   }
   if (p.audio !== undefined) {
     if (!isRecord(p.audio) || typeof p.audio.loudness !== "boolean" || typeof p.audio.denoise !== "boolean") return bad("audio is invalid");

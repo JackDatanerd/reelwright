@@ -313,6 +313,6 @@ describe("layout: export and media", () => {
 
   it("nothing is built for features that do not exist yet", async () => {
     await ready();
-    for (const text of [/^share$/i, /brand/i, /\/100/]) expect(screen.queryByText(text), String(text)).toBeNull();
+    for (const text of [/^share$/i, /\/100/]) expect(screen.queryByText(text), String(text)).toBeNull();
   });
 });

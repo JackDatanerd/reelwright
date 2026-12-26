@@ -59,7 +59,7 @@ export function paintKey(caption: RenderCaption | null, t: Template, timeMs: num
   const active = t.activeWord.mode === "none" ? -1 : activeWordIndex(caption.words, timeMs);
   const marks = caption.words.map((w) => (w.emphasis ? 1 : 0)).join("");
   const popping = t.emphasis?.pop ? caption.words.map((w) => (w.emphasis && timeMs > w.start && timeMs - w.start < STRESS_POP.durationMs ? Math.floor((timeMs - w.start) / 16) : "-")).join(",") : "-";
-  return [t.id, marks, t.emphasis?.fill ?? "-", popping, t.text.case, t.text.punctuation, t.position.centerXRatio ?? "-", t.position.centerYRatio, t.position.maxWidthRatio, caption.start, caption.words.map((w) => w.text).join(" "), active, animating ? Math.floor(Math.max(0, elapsed) / 16) : "-"].join("|");
+  return [t.id, t.font.family, t.fill, t.stroke, t.box.fill, t.activeWord.fill, t.activeWord.boxFill, marks, t.emphasis?.fill ?? "-", popping, t.text.case, t.text.punctuation, t.position.centerXRatio ?? "-", t.position.centerYRatio, t.position.maxWidthRatio, caption.start, caption.words.map((w) => w.text).join(" "), active, animating ? Math.floor(Math.max(0, elapsed) / 16) : "-"].join("|");
 }
 
 /**

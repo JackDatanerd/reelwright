@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   RATIOS, RATIO_SIZE, brollAt, buildExportPlan, buildTokens, createClip, emptyProject, frameSchedule, loudnessCheck, parseExportLoudness, removeTokens, setReframeKeys, createTimeMap, segmentSource, setClipSpeed, type ExportPlan, type Project,
+  setBrand,
 } from "@reelwright/core";
 import { assetPrefix, exportPrefix, handleExportGate, keys, ffprobeArgs, type BucketLike, type ExportRequest } from "@reelwright/media";
 import { captionOptionsOf, resolveTemplate, styleForRatio, TEMPLATES } from "@reelwright/templates";
-import { drawFrame } from "@reelwright/renderer/node";
+import { drawFrame, endCardFrame } from "@reelwright/renderer/node";
+import { createCanvas } from "@napi-rs/canvas";
 import { exportVideo } from "../src/export";
 import { GateStorage } from "../src/storage";
 
@@ -645,5 +647,61 @@ describe.skipIf(!hasFfmpeg)("export with clip speed (real FFmpeg)", () => {
     if (!r.ok) throw new Error(r.error);
     const { video } = await exportPlan({ ...r.plan, captions: [] }, { a: fileOf("k.mp4"), b: fileOf("b.mp4") });
     expect(Number(probe(video).streams.find((s) => s.codec_type === "video")!.nb_frames)).toBe(frameSchedule(r.plan).frames);
+  }, 240_000);
+});
+
+describe.skipIf(!hasFfmpeg)("export with a brand and an end card (Session 27, real FFmpeg)", () => {
+  it("the card follows the last frame, looks like the renderer's picture, is silent, and nothing before it moves", async () => {
+    const logo = createCanvas(200, 100);
+    const g = logo.getContext("2d");
+    g.fillStyle = "#ffffff";
+    g.fillRect(0, 0, 200, 100);
+    const p = setBrand(project({ templateId: "boxed-word" }), {
+      colors: { accent: "#ff0066", panel: "#204060" }, font: "anton",
+      logo: logo.toDataURL("image/png"), endCard: { lines: ["Saltern Studio", "@saltern"], ms: 2000 },
+    });
+    const built = buildExportPlan(p, captionOptionsOf(resolveTemplate(p.captionStyle)));
+    if (!built.ok) throw new Error(built.error);
+    const plan = built.plan;
+    const { endCard, ...without } = plan;
+    const files = { a: fileOf("a.mp4"), b: fileOf("b.mp4") };
+    const body = frameSchedule(plan).frames;
+    const bare = await exportPlan(without as ExportPlan, files);
+    const full = await exportPlan(plan, files);
+    const count = (v: string) => Number(spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", v], { encoding: "utf8" }).stdout.trim());
+    expect(count(bare.video)).toBe(body);
+    expect(count(full.video)).toBe(body + 60);
+
+    const got = frames(full.video, [body - 1, body, body + 59]);
+    const want = new Uint8Array((await endCardFrame(endCard!)).buffer);
+    expect(psnr(got.get(body)!, want, null)).toBeGreaterThan(30);
+    expect(psnr(got.get(body + 59)!, want, null)).toBeGreaterThan(30);
+    expect(psnr(got.get(body - 1)!, frames(bare.video, [body - 1]).get(body - 1)!, null)).toBeGreaterThan(30);
+
+    const tail = execFileSync("ffmpeg", ["-v", "error", "-ss", String(body / 30 + 0.2), "-i", full.video, "-vn", "-f", "f32le", "-ac", "1", "pipe:1"], { maxBuffer: 1 << 28 });
+    const samples = new Float32Array(tail.buffer.slice(tail.byteOffset, tail.byteOffset + tail.length - (tail.length % 4)));
+    expect(samples.length).toBeGreaterThan(48_000);
+    expect(samples.reduce((m, x) => Math.max(m, Math.abs(x)), 0)).toBeLessThan(0.01);
+  }, 240_000);
+});
+
+describe.skipIf(!hasFfmpeg)("end card with music (Session 27, real FFmpeg)", () => {
+  it("music carries on under the card and fades out at the end of it", async () => {
+    const M = "77777777-7777-4777-8777-777777777777";
+    const tone = fileOf("tone.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20", "-c:a", "aac", tone]);
+    const p = setBrand(project({ templateId: "subtitle" }), { endCard: { lines: ["Saltern"], ms: 3000 } });
+    const built = buildExportPlan(p, captionOptionsOf(resolveTemplate(p.captionStyle)));
+    if (!built.ok) throw new Error(built.error);
+    const plan: ExportPlan = { ...built.plan, audio: { loudness: false, denoise: false }, music: { assetId: M, gainDb: -12, duck: { on: false, amountDb: 12 }, blocks: [] } };
+    const out = await exportPlan(plan, { a: fileOf("a.mp4"), b: fileOf("b.mp4") }, [{ assetId: M, path: tone }]);
+    const start = (frameSchedule(plan).frames / 30);
+    const peak = (from: number, seconds: number) => {
+      const pcm = execFileSync("ffmpeg", ["-v", "error", "-ss", String(from), "-t", String(seconds), "-i", out.video, "-vn", "-f", "f32le", "-ac", "1", "pipe:1"], { maxBuffer: 1 << 28 });
+      return new Float32Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.length - (pcm.length % 4))).reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+    };
+    const early = peak(start + 0.2, 0.3);
+    expect(early).toBeGreaterThan(0.01);
+    expect(peak(start + 2.9, 0.1)).toBeLessThan(early / 2);
   }, 240_000);
 });

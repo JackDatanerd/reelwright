@@ -4,6 +4,7 @@ import { RATIO_SIZE, framingKeys, ratioOfSize, type Ratio } from "./ratio";
 import { REFRAME_LIMITS, copyKey, joinKeys, keysInRange, keysProblem, type ReframeKey } from "./reframe";
 import type { CaptionOptions } from "./chunker";
 import { audioSettings } from "./cleanup";
+import { brandedStyle, endCardSpec, parseEndCard, type EndCardSpec } from "./brand";
 import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
 import { TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
 import { createTimeMap, playsStraightOn } from "./timemap";
@@ -85,6 +86,8 @@ export interface ExportPlan {
   broll?: BrollSpan[];
   /** Session 23. Sound effects, mixed in after the music and before loudness (see sfx.ts). Absent = none. */
   sfx?: PlanSfx[];
+  /** Session 27. Shown after the last frame of the video; `durationMs` does not include it. Absent = none. */
+  endCard?: EndCardSpec;
 }
 export interface PlanSfx {
   /** Exactly one of the two. */
@@ -149,6 +152,8 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
     atMs, hitMs: s.hitMs, gainDb: s.gainDb, ...(cut ? { cut: true as const } : {}),
   }));
 
+  const endCard = endCardSpec(project.brand);
+
   return {
     ok: true,
     plan: {
@@ -159,11 +164,12 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       durationMs: tm.duration,
       segments,
       captions,
-      captionStyle: JSON.parse(JSON.stringify(project.captionStyle)) as Record<string, unknown>,
+      captionStyle: JSON.parse(JSON.stringify(brandedStyle(project))) as Record<string, unknown>,
       audio: { ...audioSettings(project) },
       ...(fx.length ? { fx } : {}),
       ...(broll.length ? { broll } : {}),
       ...(sfx.length ? { sfx } : {}),
+      ...(endCard ? { endCard } : {}),
       ...(project.music
         ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project) } }
         : {}),
@@ -268,6 +274,11 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     if (segments.some((s) => s.assetId === m.assetId)) return bad("music is also used as a clip");
     if (plan.broll?.some((s) => s.assetId === m.assetId)) return bad("music is also used as a picture");
     plan.music = m;
+  }
+  if (input.endCard !== undefined) {
+    const card = parseEndCard(input.endCard);
+    if (!card) return bad("endCard is invalid");
+    plan.endCard = card;
   }
   if (input.sfx !== undefined) {
     const sfx = parsePlanSfx(input.sfx, total);

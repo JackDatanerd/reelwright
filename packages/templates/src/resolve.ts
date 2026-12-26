@@ -1,5 +1,6 @@
 import { TEMPLATES, DEFAULT_TEMPLATE_ID, templateById } from "./builtin";
-import { BOUNDS, BOX_RATIOS, CASE_MODES, PUNCTUATION_MODES, type BoxRatio, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type Template } from "./schema";
+import { isFontFamilyId } from "./fonts";
+import { BOUNDS, isColor, BOX_RATIOS, CASE_MODES, PUNCTUATION_MODES, type BoxRatio, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type Template } from "./schema";
 
 // project.captionStyle is saved JSON, so it is read as UNTRUSTED: anything odd falls back to the default
 // instead of throwing, and nothing in it can reach the words or breaks of the transcript.
@@ -51,7 +52,7 @@ export function styleForRatio(raw: unknown, ratio: string): CaptionStyleSetting 
 export function resolveTemplate(raw: unknown): Template {
   const s = normalizeCaptionStyle(raw);
   const base = templateById(s.templateId) ?? TEMPLATES[0]!;
-  return {
+  const t: Template = {
     ...base,
     font: { ...base.font },
     box: { ...base.box },
@@ -63,6 +64,44 @@ export function resolveTemplate(raw: unknown): Template {
     text: { case: s.case ?? base.text.case, punctuation: s.punctuation ?? base.text.punctuation },
     emphasis: { fill: s.highlight === false ? null : highlightColor(base), pop: s.popStress === true },
   };
+  applyBrand(t, isObj(raw) ? raw.brand : undefined);
+  return t;
+}
+
+/** Black or white, whichever reads better on `hex`. The same rule as core's readableOn (a test keeps them equal). */
+function textOn(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? "#000000" : "#ffffff";
+}
+
+/**
+ * Session 27: the brand's colours and font on top of the template (see core's brandedStyle). Read as untrusted; a part
+ * that is absent or odd leaves the template's own. `t` is the fresh copy made by resolveTemplate.
+ */
+function applyBrand(t: Template, brand: unknown): void {
+  if (!isObj(brand)) return;
+  if (isFontFamilyId(brand.font)) t.font.family = brand.font;
+  const c = isObj(brand.colors) ? brand.colors : {};
+  const hex = (v: unknown): string | null => (isColor(v) && v.length === 7 ? v : null);
+  const text = hex(c.text);
+  const accent = hex(c.accent);
+  const outline = hex(c.outline);
+  const panel = hex(c.panel);
+  if (text) t.fill = text;
+  if (outline) t.stroke = outline;
+  // The box keeps the template's own transparency.
+  if (panel) t.box.fill = panel + t.box.fill.slice(7);
+  if (accent) {
+    if (t.activeWord.mode === "color") t.activeWord.fill = accent;
+    if (t.activeWord.mode === "box") {
+      t.activeWord.boxFill = accent;
+      t.activeWord.fill = textOn(accent);
+    }
+    if (t.emphasis?.fill) t.emphasis.fill = accent;
+  }
 }
 
 /** The template's own accent where it has one that differs from the text, else yellow. */

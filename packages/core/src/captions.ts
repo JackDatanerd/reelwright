@@ -65,15 +65,25 @@ export function clipWords(p: Project, tm: TimeMap, clip: Clip, override?: FlagOv
   const tokens: Token[] = [];
   let carried: "force" | "forbid" | undefined;
   let prevEnd = tm.clipStart(clip.id);
+  // A hidden word is not shown, but it is speech: only the real silence around it counts as a pause.
+  let heardTo: number | undefined; // end of the last hidden word since the last shown one
+  let quiet = 0; // the longest silence since the last shown word
 
   for (const t of clipRange(p, clip)) {
     if (t.kind !== "word") continue;
     if (cut.has(t.id) || t.captionHidden === true) {
       if (t.break !== undefined) carried = t.break;
+      if (!cut.has(t.id)) {
+        const from = tm.toTimeline(clip.id, t.start, "start");
+        if (from !== null) quiet = Math.max(quiet, from - (heardTo ?? prevEnd));
+        heardTo = tm.toTimeline(clip.id, t.end, "end") ?? heardTo;
+      }
       continue;
     }
     const own = override !== undefined && override.tokenId === t.id ? (override.flag ?? undefined) : t.break;
-    const flag = own ?? carried;
+    // A 'forbid' meant "no break between me and the word before". If that word is now gone and it started a
+    // caption, the break stays, unless the 'forbid' came from an explicit Join.
+    const flag = own === "forbid" && carried === "force" && t.joined !== true ? carried : (own ?? carried);
     carried = undefined;
 
     const start = tm.toTimeline(clip.id, t.start, "start") ?? tm.toTimeline(clip.id, t.start, "end") ?? prevEnd;
@@ -81,6 +91,9 @@ export function clipWords(p: Project, tm: TimeMap, clip: Clip, override?: FlagOv
     prevEnd = end;
     const w: ChunkWord = { text: t.text ?? "", start, end };
     if (flag !== undefined) w.flag = flag;
+    if (heardTo !== undefined) w.pauseBefore = Math.max(quiet, w.start - heardTo);
+    heardTo = undefined;
+    quiet = 0;
     words.push(w);
     tokens.push(t);
   }

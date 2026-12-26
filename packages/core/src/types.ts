@@ -18,6 +18,16 @@ export interface Token {
    * force: a caption must start here. forbid: a caption must not start here.
    */
   break?: "force" | "forbid";
+  /**
+   * A 'forbid' set by "Join with the caption before": it stays joined even when the word that used to start the
+   * caption is cut.
+   */
+  joined?: true;
+  /**
+   * The flag above was added by splitting or joining at another word (the id here), only to keep this break where
+   * it was. Reversing that split or join takes it away again.
+   */
+  pin?: string;
   captionHidden?: boolean;
   /** Session 20: marked for emphasis (highlight, pop on stress). Styling only. */
   emphasis?: boolean;
@@ -25,8 +35,6 @@ export interface Token {
   hold?: boolean;
   /** Timing was not measured from audio: a hand-added word, or a neighbour whose span was shared with one (SPEC 5). */
   estimated?: boolean;
-  /** Re-alignment of replaced speech failed; old timing was kept and the word needs a look (SPEC 5). */
-  timingFlag?: "realign_failed";
 }
 
 export interface Clip {

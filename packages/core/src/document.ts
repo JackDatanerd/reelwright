@@ -9,6 +9,7 @@ import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
+import { MAX_WORD_CHARS } from "./tokens";
 import type { Clip, MusicSettings, Project, Publish, Token, Overlay, Sfx } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
@@ -25,7 +26,7 @@ export const DOCUMENT_LIMITS = {
   maxClips: 500,
   maxRemoved: 60_000,
   maxIdChars: 100,
-  maxWordChars: 100,
+  maxWordChars: MAX_WORD_CHARS,
   maxTimeMs: 24 * 60 * 60 * 1000,
   maxVersion: 2_000_000_000,
   maxCaptionStyleBytes: 10_000,
@@ -62,19 +63,19 @@ function parseToken(raw: unknown, i: number): Token | string {
       t.conf = raw.conf;
     }
   }
+  if (raw.pin !== undefined) {
+    if (typeof raw.pin !== "string" || raw.pin === "" || raw.pin.length > 200) return `tokens[${i}].pin is invalid`;
+    t.pin = raw.pin;
+  }
   if (raw.break !== undefined) {
     if (raw.break !== "force" && raw.break !== "forbid") return `tokens[${i}].break is invalid`;
     t.break = raw.break;
   }
-  for (const flag of ["captionHidden", "hold", "estimated", "emphasis"] as const) {
+  for (const flag of ["captionHidden", "hold", "estimated", "emphasis", "joined"] as const) {
     const v = raw[flag];
     if (v === undefined) continue;
     if (typeof v !== "boolean") return `tokens[${i}].${flag} is invalid`;
     if (v) t[flag] = true;
-  }
-  if (raw.timingFlag !== undefined) {
-    if (raw.timingFlag !== "realign_failed") return `tokens[${i}].timingFlag is invalid`;
-    t.timingFlag = "realign_failed";
   }
   return t;
 }
@@ -270,6 +271,12 @@ export function parseDocument(input: unknown): ParseResult {
   if (issues.length > 0) return bad(`inconsistent project: ${issues[0]}`);
   return { ok: true, project };
 }
+
+const utf8 = new TextEncoder();
+
+/** Whether a save of this project would be accepted: the size limit is on its compact JSON. */
+export const fitsDocument = (p: Project): boolean =>
+  p.tokens.length <= DOCUMENT_LIMITS.maxTokens && p.sequence.length <= DOCUMENT_LIMITS.maxClips && utf8.encode(JSON.stringify(serializeDocument(p))).length <= DOCUMENT_LIMITS.maxBytes;
 
 /** The asset ids a project refers to. The API checks each belongs to the project's owner. */
 export function documentAssetIds(p: Project): string[] {

@@ -36,6 +36,8 @@ export interface CleanupSuggestion {
   /** How long it plays now, and how long it would play afterwards. */
   fromMs: number;
   toMs: number;
+  /** The times were guessed (pasted or hand-added words): never cut without being asked for by name. */
+  estimated?: true;
 }
 
 const rangeOfClip = (p: Project, clip: Clip): Token[] => {
@@ -54,7 +56,7 @@ function fillers(p: Project, tm: TimeMap): CleanupSuggestion[] {
     const cut = new Set(clip.removed);
     return rangeOfClip(p, clip)
       .filter((t) => t.kind === "word" && !cut.has(t.id) && isFiller(t.text ?? ""))
-      .map((t) => ({ id: `f:${clip.id}:${t.id}`, kind: "filler" as const, clipId: clip.id, tokenIds: [t.id], text: t.text ?? "", srcMs: t.start, fromMs: playedMs(tm, clip.id, t.start, t.end), toMs: 0 }));
+      .map((t) => ({ id: `f:${clip.id}:${t.id}`, kind: "filler" as const, clipId: clip.id, tokenIds: [t.id], text: t.text ?? "", srcMs: t.start, fromMs: playedMs(tm, clip.id, t.start, t.end), toMs: 0, ...(t.estimated ? { estimated: true as const } : {}) }));
   });
 }
 
@@ -69,11 +71,14 @@ function pauses(p: Project): CleanupSuggestion[] {
   const all = found.reduce((acc, f) => tightenPauses(acc, f.clipId, f.q.gapIds), p);
   const before = createTimeMap(p);
   const after = createTimeMap(all);
+  const at = new Map(p.tokens.map((t, i) => [t.id, i]));
+  // A pause is only as well known as the words around it.
+  const guessed = (gapIds: readonly string[]) => gapIds.some((id) => p.tokens[at.get(id)! - 1]?.estimated === true || p.tokens[at.get(id)! + 1]?.estimated === true);
   return found.flatMap(({ clipId, q }) => {
     const fromMs = playedMs(before, clipId, q.from, q.to);
     const toMs = playedMs(after, clipId, q.from, q.to);
     if (fromMs - toMs < MIN_SAVING_MS) return [];
-    return [{ id: `p:${clipId}:${q.gapIds[0]}`, kind: "pause" as const, clipId, tokenIds: q.gapIds, text: "", srcMs: q.from, fromMs, toMs }];
+    return [{ id: `p:${clipId}:${q.gapIds[0]}`, kind: "pause" as const, clipId, tokenIds: q.gapIds, text: "", srcMs: q.from, fromMs, toMs, ...(guessed(q.gapIds) ? { estimated: true as const } : {}) }];
   });
 }
 

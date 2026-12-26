@@ -1,5 +1,6 @@
 import type { EditResult } from "./caption-edit";
 import { createClip } from "./clips";
+import { fitsDocument } from "./document";
 import { CoreError } from "./errors";
 import { buildTokens, clampWord, type BuildTokensOptions } from "./tokens";
 import { assertValidProject } from "./validate";
@@ -13,6 +14,8 @@ import type { Project, Token } from "./types";
 
 export type TranscriptTokenOptions = BuildTokensOptions;
 export const transcriptTokens = (opts: TranscriptTokenOptions): Token[] => buildTokens(opts);
+
+export const SCRIPT_FULL = "This project's script is full. Start a new project for this clip.";
 
 export const clipIdForAsset = (assetId: string): string => `clip-${assetId}`;
 
@@ -28,5 +31,6 @@ export function addTranscript(p: Project, assetId: string, tokens: readonly Toke
   const withTokens: Project = { ...p, tokens: [...p.tokens, ...tokens.map((t) => (t.text === undefined || clampWord(t.text) === t.text ? t : { ...t, text: clampWord(t.text) }))] };
   const next = createClip(withTokens, { id: clipIdForAsset(assetId), firstTokenId: tokens[0]!.id, lastTokenId: tokens[tokens.length - 1]!.id });
   assertValidProject(next);
+  if (!fitsDocument(next)) return { project: p, changed: false, reason: SCRIPT_FULL };
   return { project: next, changed: true };
 }

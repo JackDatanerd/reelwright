@@ -334,8 +334,10 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[]): { project
       // For pauses alone, fillers are treated as staying, so the pauses are worked out as they are now.
       const found = c.op === "remove_fillers" ? all.filter((s) => s.kind === "filler")
         : suggestCleanup(p, new Set(all.filter((s) => s.kind === "filler").map((s) => s.id))).filter((s) => s.kind === "pause");
-      const chosen = found.filter((s) => ids.includes(s.clipId));
-      return chosen.length ? { project: applyCleanup(p, chosen) } : none(c.op === "remove_fillers" ? "No fillers found." : "No long pauses found.");
+      const here = found.filter((s) => ids.includes(s.clipId));
+      const chosen = here.filter((s) => !s.estimated);
+      return chosen.length ? { project: applyCleanup(p, chosen) }
+        : none(here.length ? "Those times are estimated, so nothing is cut automatically. Tick them under Clean up." : c.op === "remove_fillers" ? "No fillers found." : "No long pauses found.");
     }
     case "set_style": return {
       project: setCaptionStyle(p, { ...p.captionStyle, ...(c.template ? { templateId: c.template } : {}), ...(c.case ? { case: c.case } : {}), ...(c.punctuation ? { punctuation: c.punctuation } : {}) }),

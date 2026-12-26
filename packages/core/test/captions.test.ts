@@ -81,10 +81,12 @@ describe("cuts", () => {
     expect(texts(deriveCaptions({ ...p, sequence: p.sequence.map((c) => ({ ...c, removed: [] })) }))).toEqual(["one two", "three four five"]);
   });
 
-  it("a surviving word's own flag wins over one carried from a cut word", () => {
+  it("a break stays when the word that started the caption is cut, unless the next word was explicitly joined", () => {
     let p = flag(speech(S("one two three four five")), "a-w2", "force");
     p = flag(p, "a-w3", "forbid");
     p = removeTokens(p, "c1", ["a-w2"]);
+    expect(texts(deriveCaptions(p))).toEqual(["one two", "four five"]);
+    p = { ...p, tokens: p.tokens.map((t) => (t.id === "a-w3" ? { ...t, joined: true as const } : t)) };
     expect(texts(deriveCaptions(p))).toEqual(["one two four five"]);
   });
 

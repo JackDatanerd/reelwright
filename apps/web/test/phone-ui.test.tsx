@@ -41,7 +41,7 @@ describe("the parts", () => {
   });
   it("offers no caption or spelling change for a cut word", () => {
     const f = () => {};
-    render(<WordBar count={1} canCaption={false} canSpell={false} extending={false} disabled={false} markLabel="Keyword" cut={f} split={f} merge={f} spell={f} mark={f} extend={f} close={f} />);
+    render(<WordBar count={1} canCaption={false} canSpell={false} extending={false} disabled={false} markLabel="Keyword" cut={f} split={f} merge={f} spell={f} mark={f} add={f} hide={f} hideLabel="Hide from captions" extend={f} close={f} />);
     for (const name of ["Start caption", "Join captions", "Fix spelling"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled, name).toBe(true);
     expect((screen.getByRole("button", { name: "Cut" }) as HTMLButtonElement).disabled).toBe(false);
   });

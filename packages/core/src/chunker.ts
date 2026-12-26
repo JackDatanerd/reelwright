@@ -80,7 +80,12 @@ export interface ChunkWord {
   start: number;
   end: number;
   flag?: "force" | "forbid";
+  /** The silence before this word, when hidden words make it shorter than the space since the word before. */
+  pauseBefore?: number;
 }
+
+/** No caption ever holds more words than an export accepts, whatever the flags say. */
+export const MAX_CAPTION_WORDS = 100;
 
 export type StartReason = "clip_start" | "user_break" | "sentence_end" | "pause" | "auto";
 
@@ -105,7 +110,7 @@ function breakCost(words: readonly ChunkWord[], g: number): number {
   const b = normWord(next.text);
   let cost = BREAK_BASE;
 
-  const pause = Math.max(0, next.start - prev.end);
+  const pause = Math.max(0, next.pauseBefore ?? next.start - prev.end);
   if (pause >= 120) cost -= Math.min(16, (pause - 80) / 15);
   cost -= clauseEndStrength(prev.text);
   if (CLAUSE_STARTERS.has(b)) cost -= 10;
@@ -132,13 +137,16 @@ export function chunkWords(words: readonly ChunkWord[], opts: ResolvedCaptionOpt
   const hard: Array<StartReason | null> = new Array<StartReason | null>(n).fill(null);
   const forbidden: boolean[] = new Array<boolean>(n).fill(false);
   hard[0] = "clip_start";
+  let run = 1;
   for (let i = 1; i < n; i++) {
     const w = words[i]!;
     const prev = words[i - 1]!;
-    if (w.flag === "forbid") forbidden[i] = true;
+    const full = run >= MAX_CAPTION_WORDS;
+    run = w.flag === "forbid" && !full ? run + 1 : 1;
+    if (w.flag === "forbid" && !full) forbidden[i] = true;
     else if (w.flag === "force") hard[i] = "user_break";
     else if (isSentenceEnd(prev.text, w.text)) hard[i] = "sentence_end";
-    else if (w.start - prev.end > opts.pauseBreakMs) hard[i] = "pause";
+    else if ((w.pauseBefore ?? w.start - prev.end) > opts.pauseBreakMs) hard[i] = "pause";
   }
 
   // 2. Per-word measures for the search.

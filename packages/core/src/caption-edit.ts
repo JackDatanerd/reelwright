@@ -1,5 +1,7 @@
-import { resolveOptions, type CaptionOptions } from "./chunker";
+import { MAX_CAPTION_WORDS, resolveOptions, type CaptionOptions } from "./chunker";
 import { captionStartIds, clipWords } from "./captions";
+import { MAX_WORD_CHARS } from "./tokens";
+import { assertValidProject } from "./validate";
 import { CoreError } from "./errors";
 import { createTimeMap } from "./timemap";
 import type { Clip, Project, Token } from "./types";
@@ -37,9 +39,10 @@ function replaceTokens(p: Project, changes: Array<[number, Token]>, extra?: Part
   return { ...p, ...extra, tokens, version: p.version + 1 };
 }
 
-function withBreak(t: Token, flag: "force" | "forbid" | undefined): Token {
-  const { break: _old, ...rest } = t;
-  return flag === undefined ? rest : { ...rest, break: flag };
+function withBreak(t: Token, flag: "force" | "forbid" | undefined, mark: { joined?: boolean; pin?: string } = {}): Token {
+  const { break: _old, joined: _joined, pin: _pin, ...rest } = t;
+  if (flag === undefined) return rest;
+  return { ...rest, break: flag, ...(mark.joined && flag === "forbid" ? { joined: true as const } : {}), ...(mark.pin !== undefined ? { pin: mark.pin } : {}) };
 }
 
 interface Target {
@@ -47,6 +50,8 @@ interface Target {
   index: number;
   token: Token;
   isFirst: boolean;
+  /** Ids of the clip's visible words, in order. */
+  ids: string[];
   starts: Set<string>;
   asIfNoOwnFlag: () => Set<string>;
 }
@@ -63,13 +68,52 @@ function target(p: Project, clipId: string, tokenId: string, options?: CaptionOp
     index: idx,
     token: tokens[idx]!,
     isFirst: idx === 0,
+    ids: tokens.map((x) => x.id),
     starts: captionStartIds(p, tm, clip, opts),
     asIfNoOwnFlag: () => captionStartIds(p, tm, clip, opts, { tokenId, flag: null }),
   };
 }
 
+const startsOf = (p: Project, clipId: string, options?: CaptionOptions): Set<string> =>
+  captionStartIds(p, createTimeMap(p), findClip(p, clipId), resolveOptions(options));
+
+const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((x) => b.has(x));
+
+const setToken = (p: Project, id: string, change: (t: Token) => Token): Project => {
+  const at = tokenAt(p, id);
+  return replaceTokens(p, [[at, change(p.tokens[at]!)]]);
+};
+
+/** Take away the pins an earlier split or join at `owner` put down. */
+const unpin = (p: Project, owner: string): Project => ({ ...p, tokens: p.tokens.map((t) => (t.pin === owner ? withBreak(t, undefined) : t)) });
+
 /**
- * Split the caption so that word `tokenId` starts a new one.
+ * Make the clip's captions start exactly at `want`. Changing one break can make the chunker move others, so those
+ * are pinned where they were, one at a time; pins that turn out to do nothing are dropped again.
+ */
+function keepStarts(p: Project, clipId: string, ids: readonly string[], want: ReadonlySet<string>, changed: string, options?: CaptionOptions): Project {
+  let out = p;
+  for (let round = 0; round < ids.length; round++) {
+    const starts = startsOf(out, clipId, options);
+    const wrong = (id: string) => starts.has(id) !== want.has(id);
+    // The other words first: pinning them usually settles the changed one as well.
+    const off = ids.find((id) => id !== changed && wrong(id)) ?? (wrong(changed) ? changed : undefined);
+    if (off === undefined) break;
+    const flag = want.has(off) ? "force" : "forbid";
+    out = setToken(out, off, (t) => withBreak(t, flag, { joined: true, ...(off === changed ? {} : { pin: changed }) }));
+  }
+  const settled = startsOf(out, clipId, options);
+  for (const id of ids) {
+    if (out.tokens[tokenAt(out, id)]!.pin !== changed) continue;
+    const without = setToken(out, id, (t) => withBreak(t, undefined));
+    const starts = startsOf(without, clipId, options);
+    if (starts.size === settled.size && [...starts].every((x) => settled.has(x))) out = without;
+  }
+  return out;
+}
+
+/**
+ * Split the caption so that word `tokenId` starts a new one. Exactly one break is added: the others stay put.
  * - own 'forbid': clear it if the chunker would then break there on its own; otherwise (a stale forbid
  *   that no longer changes anything) set 'force' instead, so the split is visible.
  * - otherwise set 'force'.
@@ -79,13 +123,17 @@ export function splitCaption(p: Project, clipId: string, tokenId: string, option
   const t = target(p, clipId, tokenId, options);
   if (t.isFirst) return noop(p, "first word of the clip already starts a caption");
   if (t.starts.has(tokenId)) return noop(p, "word already starts a caption");
-  const flag = t.token.break === "forbid" && t.asIfNoOwnFlag().has(tokenId) ? undefined : "force";
-  const at = tokenAt(p, tokenId);
-  return { project: replaceTokens(p, [[at, withBreak(t.token, flag)]]), changed: true };
+  const free = unpin(p, tokenId);
+  const bare = setToken(free, tokenId, (w) => withBreak(w, undefined));
+  const flag = t.token.break === "forbid" && startsOf(bare, clipId, options).has(tokenId) ? undefined : "force";
+  const split = setToken(free, tokenId, (w) => withBreak(w, flag));
+  const out = keepStarts(split, clipId, t.ids, new Set([...t.starts, tokenId]), tokenId, options);
+  return { project: { ...out, version: p.version + 1 }, changed: true };
 }
 
 /**
- * Merge the caption that starts at word `tokenId` into the one before it.
+ * Join the caption that starts at word `tokenId` to the one before it, even past the template's limits.
+ * Exactly that one break goes; the others stay put.
  * - own 'force': clear it; if the chunker would still break there, set 'forbid'.
  * - no own flag (an automatic break): set 'forbid'.
  * Does nothing if the word does not start a caption or is the first word of its clip.
@@ -94,9 +142,22 @@ export function mergeCaption(p: Project, clipId: string, tokenId: string, option
   const t = target(p, clipId, tokenId, options);
   if (t.isFirst) return noop(p, "captions never merge across a clip boundary");
   if (!t.starts.has(tokenId)) return noop(p, "word does not start a caption");
-  const flag = t.token.break === "force" && !t.asIfNoOwnFlag().has(tokenId) ? undefined : "forbid";
-  const at = tokenAt(p, tokenId);
-  return { project: replaceTokens(p, [[at, withBreak(t.token, flag)]]), changed: true };
+
+  // The two captions together must still be something an export accepts.
+  let from = t.index - 1;
+  while (from > 0 && !t.starts.has(t.ids[from]!)) from--;
+  let to = t.index + 1;
+  while (to < t.ids.length && !t.starts.has(t.ids[to]!)) to++;
+  if (to - from > MAX_CAPTION_WORDS) return noop(p, "too many words for one caption");
+
+  const free = unpin(p, tokenId);
+  const bare = setToken(free, tokenId, (w) => withBreak(w, undefined));
+  const clear = t.token.break === "force" && !startsOf(bare, clipId, options).has(tokenId);
+  const merged = clear ? bare : setToken(free, tokenId, (w) => withBreak(w, "forbid", { joined: true }));
+  const want = new Set(t.starts);
+  want.delete(tokenId);
+  const out = keepStarts(merged, clipId, t.ids, want, tokenId, options);
+  return { project: { ...out, version: p.version + 1 }, changed: true };
 }
 
 /**
@@ -133,6 +194,8 @@ function cleanText(text: string): string {
   const t = text.trim();
   if (t === "") throw new CoreError("bad_text", "word text is empty");
   if (/\s/u.test(t)) throw new CoreError("bad_text", "a word cannot contain spaces; edit one word at a time");
+  if (/\p{Cc}/u.test(t)) throw new CoreError("bad_text", "a word cannot contain control characters");
+  if ([...t].length > MAX_WORD_CHARS) throw new CoreError("bad_text", "that word is too long");
   return t;
 }
 
@@ -146,42 +209,45 @@ export function editWordText(p: Project, tokenId: string, text: string): EditRes
   return { project: replaceTokens(p, [[at, { ...t, text: next }]]), changed: true };
 }
 
-export type Realignment = { ok: true; start: number; end: number } | { ok: false; reason?: string };
+/** Hide words from the captions (they stay in the video), or show them again. */
+export function setCaptionHidden(p: Project, tokenIds: readonly string[], hidden: boolean): EditResult {
+  const changes: Array<[number, Token]> = [];
+  for (const id of new Set(tokenIds)) {
+    const at = tokenAt(p, id);
+    const t = p.tokens[at]!;
+    if (t.kind !== "word") throw new CoreError("not_a_word", `${id} is a gap`);
+    if ((t.captionHidden === true) === hidden) continue;
+    const { captionHidden: _old, ...rest } = t;
+    changes.push([at, hidden ? { ...rest, captionHidden: true } : rest]);
+  }
+  return changes.length ? { project: replaceTokens(p, changes), changed: true } : noop(p, "nothing to change");
+}
 
 /**
- * Apply the result of re-aligning one word after its speech was replaced (SPEC 5).
- * The aligner itself is external (Session 5); this applies its answer.
- * On success the word gets the new times and loses 'estimated' and 'timingFlag'; an adjacent gap token
- * follows the word's new edge. If the aligner failed, or its times overlap a neighbouring word, the OLD
- * timing is kept and the word is flagged `timingFlag: "realign_failed"`.
+ * A clip may keep some of the silence beside it (spanStart/spanEnd). After a word is put into that silence the
+ * kept stretch must still end at or after its last word and before the next one, and start likewise.
  */
-export function applyRealignment(p: Project, tokenId: string, result: Realignment): EditResult {
-  const at = tokenAt(p, tokenId);
-  const t = p.tokens[at]!;
-  if (t.kind !== "word") throw new CoreError("not_a_word", `${tokenId} is a gap`);
-
-  const fail = (reason: string): EditResult => {
-    if (t.timingFlag === "realign_failed") return noop(p, reason);
-    return { project: replaceTokens(p, [[at, { ...t, timingFlag: "realign_failed" }]]), changed: true, reason };
-  };
-  if (!result.ok) return fail(result.reason ?? "alignment failed");
-
-  const s = Math.round(result.start);
-  const e = Math.round(result.end);
-  if (!Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e < s) return fail("aligner returned an invalid span");
-
-  const prev = p.tokens[at - 1];
-  const next = p.tokens[at + 1];
-  const sameAsset = (o: Token | undefined): o is Token => o !== undefined && o.assetId === t.assetId;
-  const lo = sameAsset(prev) ? (prev.kind === "word" ? prev.end : prev.start) : 0;
-  const hi = sameAsset(next) ? (next.kind === "word" ? next.start : next.end) : Infinity;
-  if (s < lo || e > hi) return fail("new timing overlaps a neighbouring word");
-
-  const { estimated: _e, timingFlag: _f, ...rest } = t;
-  const changes: Array<[number, Token]> = [[at, { ...rest, start: s, end: e }]];
-  if (sameAsset(prev) && prev.kind === "gap") changes.push([at - 1, { ...prev, end: s }]);
-  if (sameAsset(next) && next.kind === "gap") changes.push([at + 1, { ...next, start: e }]);
-  return { project: replaceTokens(p, changes), changed: true };
+function fitSpans(tokens: readonly Token[], sequence: readonly Clip[]): Clip[] {
+  const at = new Map(tokens.map((t, i) => [t.id, i]));
+  return sequence.map((clip) => {
+    if (clip.spanStart === undefined && clip.spanEnd === undefined) return clip;
+    const a = at.get(clip.firstTokenId)!;
+    const b = at.get(clip.lastTokenId)!;
+    const first = tokens[a]!;
+    const last = tokens[b]!;
+    const prev = tokens[a - 1]?.assetId === clip.assetId ? tokens[a - 1]!.end : 0;
+    const next = tokens[b + 1]?.assetId === clip.assetId ? tokens[b + 1]!.start : Infinity;
+    const out = { ...clip };
+    if (out.spanStart !== undefined) {
+      if (out.spanStart > first.start) delete out.spanStart;
+      else if (out.spanStart < prev) out.spanStart = prev;
+    }
+    if (out.spanEnd !== undefined) {
+      if (out.spanEnd < last.end) delete out.spanEnd;
+      else if (out.spanEnd > next) out.spanEnd = next;
+    }
+    return out;
+  });
 }
 
 export interface InsertWordInput {
@@ -264,5 +330,15 @@ export function insertWord(p: Project, clipId: string, input: InsertWordInput): 
   tokens.splice(ix + 1, 0, word);
   const sequence =
     input.afterTokenId === clip.lastTokenId ? p.sequence.map((c) => (c.id === clip.id ? { ...c, lastTokenId: input.id } : c)) : p.sequence;
-  return { project: { ...p, tokens, sequence, version: p.version + 1 }, changed: true };
+  const next = { ...p, tokens, sequence: fitSpans(tokens, sequence), version: p.version + 1 };
+  assertValidProject(next);
+  return { project: next, changed: true };
+}
+
+/** A free id for a word added by hand to this asset. */
+export function newWordId(p: Project, assetId: string): string {
+  const used = new Set(p.tokens.map((t) => t.id));
+  let n = 0;
+  while (used.has(`${assetId}-h${n}`)) n++;
+  return `${assetId}-h${n}`;
 }

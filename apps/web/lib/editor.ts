@@ -14,7 +14,9 @@ export function readDocument(r: { version: number | null; document: unknown }): 
 export function mergeTranscript(h: History, assetId: string, tokens: Token[]): History {
   if (h.present.tokens.some((t) => t.assetId === assetId)) return h;
   const add = (p: Project) => addTranscript(p, assetId, tokens).project;
-  return { ...h, past: h.past.map(add), present: add(h.present), future: h.future.map(add) };
+  const present = add(h.present);
+  if (present === h.present) return h; // nothing to add, or the project's script is full
+  return { ...h, past: h.past.map(add), present, future: h.future.map(add) };
 }
 
 export type SaveState = "saved" | "unsaved" | "saving" | "offline" | "conflict" | "rejected";

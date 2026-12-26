@@ -45,6 +45,9 @@ export interface WordBarProps {
   merge: () => void;
   spell: () => void;
   mark: () => void;
+  add: () => void;
+  hideLabel: string;
+  hide: () => void;
   extend: () => void;
   close: () => void;
 }
@@ -58,6 +61,8 @@ export function WordBar(p: WordBarProps) {
       <button className="secondary" disabled={p.disabled || !p.canCaption} onClick={p.merge}>Join captions</button>
       <button className="secondary" disabled={p.disabled || !p.canSpell} onClick={p.spell}>Fix spelling</button>
       <button className="secondary" disabled={p.disabled} onClick={p.mark}>{p.markLabel}</button>
+      <button className="secondary" disabled={p.disabled || !p.canSpell} onClick={p.add}>Add word after</button>
+      <button className="secondary" disabled={p.disabled} onClick={p.hide}>{p.hideLabel}</button>
       {p.extending && <p className="muted">Tap another word</p>}
       <button className="secondary" aria-pressed={p.extending} onClick={p.extend}>Select more</button>
       <button className="secondary" onClick={p.close}>Done</button>

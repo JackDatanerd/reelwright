@@ -2,7 +2,7 @@
 // Session 18b (SPEC 13.5): paste a transcript or SRT. With a script it fixes spelling (reviewed, one undo step);
 // for a clip with no transcription it builds the script from SRT cues.
 import { useMemo, useState } from "react";
-import { PASTE_MESSAGE, addPastedCues, applySpelling, looksLikeSrt, reviewSpelling, type Project } from "@reelwright/core";
+import { PASTE_MESSAGE, addPastedCues, applySpelling, looksLikeSrt, reviewSpelling, type Project, type SpellingChange } from "@reelwright/core";
 
 export interface PasteTarget { id: string; filename: string; durationMs: number }
 
@@ -27,7 +27,8 @@ const list = (words: string[]) => `${words.slice(0, SHOWN).join(" ")}${words.len
 export function PastePanel({ project, targets, disabled, apply }: PastePanelProps) {
   const [text, setText] = useState("");
   const [reviewing, setReviewing] = useState(false);
-  const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
+  // Changes whose box was clicked. A replacement is a guess and starts unticked; everything else starts ticked.
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set());
   const [target, setTarget] = useState("");
   const [problem, setProblem] = useState("");
   // Worked out from the current project, so an edit or an Undo made during the review cannot leave it stale.
@@ -36,8 +37,9 @@ export function PastePanel({ project, targets, disabled, apply }: PastePanelProp
   const chosen = free.find((t) => t.id === target) ?? free[0];
   const hasWords = project.tokens.some((t) => t.kind === "word");
   const srt = useMemo(() => looksLikeSrt(text), [text]);
-  const ticked = review?.changes.filter((c) => !unticked.has(c.tokenId)) ?? [];
-  const reset = () => { setReviewing(false); setUnticked(new Set()); setProblem(""); };
+  const isTicked = (c: SpellingChange) => (c.kind === "replacement") === flipped.has(c.tokenId);
+  const ticked = review?.changes.filter(isTicked) ?? [];
+  const reset = () => { setReviewing(false); setFlipped(new Set()); setProblem(""); };
 
   const build = () => {
     if (!chosen) return;
@@ -61,7 +63,7 @@ export function PastePanel({ project, targets, disabled, apply }: PastePanelProp
       {project.tokens.some((t) => t.estimated) && <p className="muted">{PASTE_TEXT.estimated}</p>}
       <textarea aria-label="Transcript or SRT" rows={6} value={text} onChange={(e) => { setText(e.currentTarget.value); reset(); }} placeholder="Paste text to fix spelling, or an SRT" />
       <div className="row">
-        {hasWords && <button className="secondary" disabled={disabled || !text.trim()} onClick={() => { setProblem(""); setUnticked(new Set()); setReviewing(true); }}>Review spelling changes</button>}
+        {hasWords && <button className="secondary" disabled={disabled || !text.trim()} onClick={() => { setProblem(""); setFlipped(new Set()); setReviewing(true); }}>Review spelling changes</button>}
         {chosen && (
           <>
             {free.length > 1 && (
@@ -85,14 +87,14 @@ export function PastePanel({ project, targets, disabled, apply }: PastePanelProp
                 {review.changes.map((c) => (
                   <li key={c.tokenId}>
                     <label>
-                      <input type="checkbox" checked={!unticked.has(c.tokenId)} onChange={() => setUnticked((u) => { const n = new Set(u); if (!n.delete(c.tokenId)) n.add(c.tokenId); return n; })} />
-                      {" "}{c.from} → {c.to}{c.kind === "style" ? <span className="muted"> (capitals or punctuation)</span> : null}
+                      <input type="checkbox" checked={isTicked(c)} onChange={() => setFlipped((u) => { const n = new Set(u); if (!n.delete(c.tokenId)) n.add(c.tokenId); return n; })} />
+                      {" "}{c.from} → {c.to}{c.kind === "style" ? <span className="muted"> (capitals or punctuation)</span> : c.kind === "replacement" ? <span className="muted"> (a different word: tick if it is what was said)</span> : null}
                     </label>
                   </li>
                 ))}
               </ul>
               {review.changes.some((c) => c.kind === "style") && (
-                <button className="secondary" onClick={() => setUnticked(new Set(review.changes.filter((c) => c.kind === "style").map((c) => c.tokenId)))}>Tick spelling changes only</button>
+                <button className="secondary" onClick={() => setFlipped(new Set(review.changes.filter((c) => c.kind === "style").map((c) => c.tokenId)))}>Tick spelling changes only</button>
               )}
               {review.extra.length > 0 && <p className="muted">Pasted but not in the recording (not added): {list(review.extra)}</p>}
               {review.missing.length > 0 && <p className="muted">In the recording but not in your paste (not cut): {list(review.missing)}</p>}

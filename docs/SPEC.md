@@ -36,13 +36,15 @@ Derived runs of surviving words, never stored. Start = first word start, end = l
 word end; optional hold up to 250 ms without overlap, with an Exact switch.
 Split: clear 'forbid' if present, else set 'force'.
 Merge: clear 'force' if present; if the chunker would still break, set 'forbid'.
+Split adds exactly one break and Merge removes exactly one: other breaks stay where they
+are, and a merge holds even past the template's limits.
 Split then merge (and reverse) restores state exactly. Cursor inside a word snaps.
 A cut word's break flag and style override apply to the next surviving word at
 display time; storage is not moved.
 Auto breaks by priority: user flags; sentence punctuation; pause over 350 ms;
 template limits; readability (no lone short word, don't split numbers or names).
-Typo fixes change text only. Replaced speech re-aligns that word; if that fails keep
-old timing and flag it. Hand-added words are marked estimated; audio unchanged.
+Typo fixes change text only; the audio is never replaced. Hand-added words are marked
+estimated; audio unchanged. A word can be hidden from captions and stays in the video.
 
 ## 6. Script cuts
 Deleting adds ids to clip.removed. Keep 40 ms around surviving words where the gap

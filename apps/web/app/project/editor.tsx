@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -148,6 +148,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [msg, setMsg] = useState("");
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState<string | null>(null); // the word a new one is being typed after
   // Words picked for cutting: click one, Shift+click another to pick everything between them.
   const [pick, setPick] = useState<{ anchor: string; to: string } | null>(null);
   const [raw, setRaw] = useState<{ assetId: string; durationMs: number } | null>(null);
@@ -179,7 +180,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         if (history.present.tokens.some((t) => t.assetId === id)) continue;
         try {
           const r = await api<{ tokens: Token[] }>(`/api/assets/${id}/transcript`);
-          setHistory((h) => h && mergeTranscript(h, id, r.tokens));
+          setHistory((h) => {
+            if (!h) return h;
+            const next = mergeTranscript(h, id, r.tokens);
+            if (next === h && r.tokens.length > 0 && !h.present.tokens.some((t) => t.assetId === id)) setMsg(SCRIPT_FULL);
+            return next;
+          });
         } catch (e) { setMsg(code(e)); }
       }
     })();
@@ -350,14 +356,16 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     jump(it);
   }, [jump]);
 
+  const optionsRef = useRef<typeof options>(undefined as never);
+  optionsRef.current = options;
   const capKey = useCallback((which: "split" | "merge", word?: ScriptItem) => {
-    if (!history || raw) return;
+    if (!history || raw || previewing) return;
     // Keys act on the word being spoken; the phone's word bar passes the word that was tapped.
     const at = word?.kind === "word" ? word : chosen;
     const r = (which === "split" ? splitAtWord : mergeAtWord)(history.present, at?.clipId ?? "", at?.tokenId ?? null, options);
     setMsg("");
     if (r.changed) { setNote(""); setHistory(commit(history, r.project)); } else setNote(r.note ? CAPTION_KEY_MESSAGE[r.note] : "");
-  }, [history, raw, chosen, options]);
+  }, [history, raw, previewing, chosen, options]);
 
   /** Template, case and punctuation are one edit each: undoable, autosaved, and they never touch words or breaks. */
   const chooseStyle = useCallback((next: CaptionStyleSetting) => {
@@ -448,7 +456,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
 
   /** Cut the picked words, or the word being spoken when none is picked. The pauses between picked words go with them. */
   const cut = useCallback(() => {
-    if (!history || raw) return;
+    if (!history || raw || previewing) return;
     const run = pick ? rangeOf(items, pick.anchor, pick.to) : chosen ? [chosen] : null;
     const next = run ? cutRange(history.present, run) : null;
     setPick(null);
@@ -457,16 +465,16 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const n = run.filter((x) => x.kind === "word" && !x.removed).length;
     setNote(`Cut ${n} ${n === 1 ? "word" : "words"}. Click a crossed-out word to bring the cut back.`);
     setHistory(commit(history, next));
-  }, [history, raw, pick, items, chosen]);
+  }, [history, raw, previewing, pick, items, chosen]);
 
   const restoreAll = useCallback(() => {
-    if (!history) return;
+    if (!history || previewing) return;
     const next = restoreAllCuts(history.present);
     setPick(null);
     if (!next) return;
     setNote("Every cut is back.");
     setHistory(commit(history, next));
-  }, [history]);
+  }, [history, previewing]);
 
   const applyPaste = useCallback((next: Project, done: string) => {
     setPreview(null); setPick(null); setRaw(null); setMsg(""); setNote(done);
@@ -530,6 +538,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // The words the "Mark as keyword" button acts on: the picked ones, else the one being spoken.
   const markTargets = (pick ? rangeOf(items, pick.anchor, pick.to) ?? [] : chosen ? [chosen] : []).filter((x) => x.kind === "word" && !x.removed).map((x) => (x.kind === "word" ? x.tokenId : ""));
   const allMarked = markTargets.length > 0 && markTargets.every((id) => emphasised.has(id));
+
+  const allHidden = markTargets.length > 0 && markTargets.every((id) => project?.tokens.some((t) => t.id === id && t.captionHidden));
+  const hideWords = (tokenIds: string[], hidden: boolean) => {
+    if (!history || raw || previewing) return;
+    const r = setCaptionHidden(history.present, tokenIds, hidden);
+    if (!r.changed) return;
+    setMsg(""); setNote(hidden ? "Hidden from captions. It is still heard. Undo takes it back." : "Shown in captions again.");
+    setHistory(commit(history, r.project));
+  };
 
   // B-roll (Session 21): each change is one undo step.
   const wordItems = (pick ? rangeOf(items, pick.anchor, pick.to) ?? [] : chosen ? [chosen] : []).flatMap((x) => (x.kind === "word" && !x.removed ? [x] : []));
@@ -653,7 +670,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     }, "Split the shot and changed how close the second part is. Undo takes it back.");
   }, [history, timelineEdit]);
 
-  const labelLines = useCallback((labels: Record<string, string>) => timelineEdit((p) => setLabels(p, labels), "Labelled. Undo takes it back."), [timelineEdit]);
+  const labelLines = useCallback((labels: Record<string, string>) => {
+    // Leaving a label box without changing it must not clear the note on screen.
+    if (histRef.current && !setLabels(histRef.current.present, labels).changed) return;
+    timelineEdit((p) => setLabels(p, labels), "Labelled. Undo takes it back.");
+  }, [timelineEdit]);
   const thumbs = useThumbs(project ?? null);
 
   // Framing (Session 14). The panel acts on the clip selected on the timeline, else the clip under the playhead.
@@ -793,16 +814,55 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   };
   const previewKind = previewing?.id.startsWith("opening:") ? (previewing.id.slice(8) as OpeningKind) : null;
 
-  const finish = useCallback((tokenId: string, text: string | null) => {
+  /** A word edit, optionally followed by a caption split or join where the text cursor was. */
+  const finish = useCallback((tokenId: string, text: string | null, cursor?: Cursor) => {
     setEditing(null);
     if (text === null) return;
     setHistory((h) => {
       if (!h) return h;
       const r = tryEditWord(h.present, tokenId, text);
       setMsg(r.error ? WORD_EDIT_MESSAGE[r.error] : "");
-      return commit(h, r.project);
+      const edited = commit(h, r.project);
+      if (!cursor || r.error) return edited;
+      try {
+        const run = cursor.which === "split" ? splitAtCursor : mergeAtCursor;
+        const moved = run(edited.present, cursor.clipId, tokenId, cursor.offset, optionsRef.current);
+        setNote("");
+        return moved.changed ? commit(edited, moved.project) : edited;
+      } catch (e) {
+        if (!(e instanceof CoreError)) throw e;
+        setNote(CAPTION_KEY_MESSAGE.not_shown);
+        return edited;
+      }
     });
   }, []);
+
+  const addWord = useCallback((it: ScriptItem, text: string | null) => {
+    setAdding(null);
+    if (text === null || !text.trim()) return;
+    setHistory((h) => {
+      if (!h) return h;
+      const assetId = h.present.sequence.find((c) => c.id === it.clipId)?.assetId;
+      if (!assetId) return h;
+      try {
+        const r = insertWord(h.present, it.clipId, { id: newWordId(h.present, assetId), afterTokenId: it.tokenId, text });
+        setMsg(""); setNote("Added the word to the captions. Its time is estimated, and the sound is unchanged.");
+        return commit(h, r.project);
+      } catch (e) {
+        if (!(e instanceof CoreError)) throw e;
+        setMsg(e.code === "bad_text" ? "Type one word, without spaces." : "A word can't be added there.");
+        return h;
+      }
+    });
+  }, []);
+
+  /** Left and Right move between words. A crossed-out word is only focused: clicking it would bring it back. */
+  const step = useCallback((key: string, dir: 1 | -1) => {
+    const next = neighbourWord(itemsRef.current, key, dir);
+    if (!next) return;
+    [...document.querySelectorAll<HTMLElement>(".script [data-key]")].find((el) => el.dataset.key === next.key)?.focus();
+    if (next.kind === "word" && !next.removed) { setPick({ anchor: next.key, to: next.key }); jump(next); }
+  }, [jump]);
 
   const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || postOpen, commandOpen, openCommand });
   keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || postOpen, commandOpen, openCommand };
@@ -959,11 +1019,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             {history && items.length > 0 && (
               <>
                 <div className="row word-row">
-                  <button className="secondary" disabled={!!raw || (!pick && !chosen)} onClick={() => cut()} title="Delete">{picked.size > 1 ? "Cut the picked words" : "Cut this word"}</button>
-                  <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("split")} title="Enter">Start a caption on this word</button>
-                  <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("merge")} title="Backspace">Join with the caption before</button>
-                  <button className="secondary restore-all" disabled={!hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
+                  <button className="secondary" disabled={!!raw || !!previewing || (!pick && !chosen)} onClick={() => cut()} title="Delete">{picked.size > 1 ? "Cut the picked words" : "Cut this word"}</button>
+                  <button className="secondary" disabled={!chosen || !!raw || !!previewing} onClick={() => capKey("split")} title="Enter">Start a caption on this word</button>
+                  <button className="secondary" disabled={!chosen || !!raw || !!previewing} onClick={() => capKey("merge")} title="Backspace">Join with the caption before</button>
+                  <button className="secondary restore-all" disabled={!!previewing || !hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
                   <button className="secondary" disabled={!!raw || !!previewing || markTargets.length === 0} onClick={() => markWords(markTargets, !allMarked)}>{allMarked ? "Remove keyword mark" : "Mark as keyword"}</button>
+                  <button className="secondary" disabled={!!raw || !!previewing || wordItems.length === 0} onClick={() => { const last = wordItems[wordItems.length - 1]; if (last) setAdding(last.key); }}>Add a word after</button>
+                  <button className="secondary" disabled={!!raw || !!previewing || markTargets.length === 0} onClick={() => hideWords(markTargets, !allHidden)}>{allHidden ? "Show in captions" : "Hide from captions"}</button>
                 </div>
                 {draftInfo && (
                   <DraftCard report={draftInfo.report} note={draftInfo.note} hook={hook} canUndoDraft={!!draftInfo.result && history.present === draftInfo.result} disabled={!!raw || !!previewing}
@@ -971,7 +1033,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip} actions={phone ? lineActions : undefined}
-                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} covered={it.kind === "word" && brolled.has(`${it.clipId}:${it.tokenId}`)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
+                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} covered={it.kind === "word" && brolled.has(`${it.clipId}:${it.tokenId}`)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} adding={adding === it.key} click={click} edit={setEditing} finish={finish} add={addWord} step={step} />} />
                 {!phone && <details className="help">
                   <summary>Keys and tips</summary>
                   <p className="muted">
@@ -1195,6 +1257,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           markLabel={allMarked ? "Unmark keyword" : "Keyword"} cut={() => { cut(); setExtending(false); }}
           split={() => capKey("split", pickedWord ?? undefined)} merge={() => capKey("merge", pickedWord ?? undefined)}
           spell={() => { if (pickedWord) { setEditing(pickedWord.key); closeWords(); } }} mark={() => markWords(markTargets, !allMarked)}
+          add={() => { if (pickedWord) { setAdding(pickedWord.key); closeWords(); } }} hideLabel={allHidden ? "Show in captions" : "Hide from captions"} hide={() => hideWords(markTargets, !allHidden)}
           extend={() => setExtending((x) => !x)} close={closeWords} />
       ) : <button className="secondary phone-command" disabled={!ready} onClick={openCommand}>Ask the editor: type or speak a change</button>)}
       {phone && <PhoneTabs tab={phoneTab} media={!!media} onChange={onPhoneTab} />}
@@ -1202,10 +1265,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   );
 }
 
-interface WordProps { covered: boolean; it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; emph: boolean; selected: boolean; editing: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null) => void }
+type Cursor = { which: "split" | "merge"; clipId: string; offset: number };
 
-const Word = memo(function Word({ covered, it, shortMs, startReason, active, emph, selected, editing, click, edit, finish }: WordProps) {
+interface WordProps { covered: boolean; it: ScriptItem; shortMs: number | null; startReason: StartReason | null; active: boolean; emph: boolean; selected: boolean; editing: boolean; adding: boolean; click: (it: ScriptItem, shift: boolean) => void; edit: (key: string) => void; finish: (tokenId: string, text: string | null, cursor?: Cursor) => void; add: (it: ScriptItem, text: string | null) => void; step: (key: string, dir: 1 | -1) => void }
+
+const Word = memo(function Word({ covered, it, shortMs, startReason, active, emph, selected, editing, adding, click, edit, finish, add, step }: WordProps) {
   const cancelled = useRef(false);
+  const cursor = useRef<Cursor | undefined>(undefined);
   if (it.kind === "gap") {
     const len = `${((it.end - it.start) / 1000).toFixed(1)}s`;
     const short = shortMs === null ? null : `${(shortMs / 1000).toFixed(2)}s`;
@@ -1223,23 +1289,47 @@ const Word = memo(function Word({ covered, it, shortMs, startReason, active, emp
     return (
       <>
         {marker}
-        <input autoFocus defaultValue={it.text} aria-label="Edit word" size={Math.max(3, it.text.length + 1)}
+        <input autoFocus defaultValue={it.text} maxLength={MAX_WORD_CHARS} aria-label="Edit word" title="Ctrl+Enter starts a caption at the cursor; Ctrl+Shift+Enter joins" size={Math.max(3, it.text.length + 1)}
           onFocus={(e) => { cancelled.current = false; e.currentTarget.select(); }}
-          onBlur={(e) => finish(it.tokenId, cancelled.current ? null : e.currentTarget.value)}
+          onBlur={(e) => {
+            const at = cursor.current;
+            cursor.current = undefined;
+            finish(it.tokenId, cancelled.current ? null : e.currentTarget.value, at);
+          }}
           onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              const offset = [...e.currentTarget.value.slice(0, e.currentTarget.selectionStart ?? 0)].length;
+              cursor.current = { which: e.shiftKey ? "merge" : "split", clipId: it.clipId, offset };
+            }
             if (e.key === "Escape") cancelled.current = true;
             if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
           }} />
       </>
     );
   }
-  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}${emph ? " emph" : ""}${covered ? " brolled" : ""}`;
+  const cls = `word${active ? " active" : ""}${it.lowConfidence ? " unsure" : ""}${selected ? " selected" : ""}${it.removed ? " cut" : ""}${emph ? " emph" : ""}${covered ? " brolled" : ""}${it.estimated ? " est" : ""}${it.hidden ? " hidden-word" : ""}`;
+  const hint = it.removed ? "Cut. Click to bring it back" : [it.hidden && "Hidden from captions", it.estimated && "Time is estimated", it.lowConfidence && "The transcriber was unsure of this word"].filter(Boolean).join(". ") || undefined;
   return (
     <>
       {marker}
-      <button className={cls} title={it.removed ? "Cut. Click to bring it back" : it.lowConfidence ? "The transcriber was unsure of this word" : undefined} data-key={it.key}
+      <button className={cls} title={hint} data-key={it.key}
         {...(it.removed ? { "aria-label": `${it.text} (cut, click to bring back)`, "data-cut": "true" } : {})}
-        onClick={(e) => click(it, e.shiftKey)} onDoubleClick={() => edit(it.key)} onKeyDown={(e) => { if (e.key === "F2") edit(it.key); }}>{it.text}</button>{" "}
+        onClick={(e) => click(it, e.shiftKey)} onDoubleClick={() => edit(it.key)}
+        onKeyDown={(e) => {
+          if (e.key === "F2") edit(it.key);
+          if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); step(it.key, e.key === "ArrowLeft" ? -1 : 1); }
+        }}>{it.text}</button>{" "}
+      {adding && (
+        <>
+          <input autoFocus maxLength={MAX_WORD_CHARS} size={8} aria-label={`New word after ${it.text}`} placeholder="New word"
+            onFocus={() => { cancelled.current = false; }}
+            onBlur={(e) => add(it, cancelled.current ? null : e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") cancelled.current = true;
+              if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
+            }} />{" "}
+        </>
+      )}
     </>
   );
 });

@@ -36,7 +36,7 @@ describe("parseDocument: round trip", () => {
   });
   it("keeps flags, conf, cuts and the version", () => {
     const tokens = buildTokens({ assetId: "a", words: [{ text: "hi", startMs: 0, endMs: 100, conf: 0.42 }, { text: "there", startMs: 150, endMs: 400 }] });
-    tokens[0] = { ...tokens[0]!, break: "force", captionHidden: true, estimated: true, timingFlag: "realign_failed" };
+    tokens[0] = { ...tokens[0]!, break: "force", captionHidden: true, estimated: true, joined: true };
     const p: Project = { ...createClip({ ...emptyProject(), tokens }, { id: "c", firstTokenId: tokens[0]!.id, lastTokenId: tokens[1]!.id }), version: 41 };
     const q = { ...p, sequence: [{ ...p.sequence[0]!, removed: [tokens[1]!.id] }] };
     expect(roundTrip(q)).toEqual({ ok: true, project: q });
@@ -90,7 +90,7 @@ describe("parseDocument: untrusted input", () => {
       (d) => { d.project.tokens[0].kind = "silence"; },
       (d) => { d.project.tokens[0].break = "maybe"; },
       (d) => { d.project.tokens[0].captionHidden = "yes"; },
-      (d) => { d.project.tokens[0].timingFlag = "other"; },
+      (d) => { d.project.tokens[0].joined = "yes"; },
       (d) => { d.project.tokens[0].text = ""; },
       (d) => { d.project.tokens[0].text = "x".repeat(101); },
       (d) => { d.project.tokens[0].text = 5; },

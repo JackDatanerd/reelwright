@@ -1,12 +1,13 @@
-import { DOCUMENT_LIMITS } from "./document";
 import type { Token } from "./types";
 
 export const DEFAULT_GAP_MIN_MS = 200;
+/** Longest word a saved document accepts (code points). */
+export const MAX_WORD_CHARS = 100;
 
 /** A provider can return one "word" longer than a saved project may hold (a web address, unspaced script). */
 export function clampWord(text: string): string {
   const chars = [...text];
-  return chars.length <= DOCUMENT_LIMITS.maxWordChars ? text : `${chars.slice(0, DOCUMENT_LIMITS.maxWordChars - 1).join("")}…`;
+  return chars.length <= MAX_WORD_CHARS ? text : `${chars.slice(0, MAX_WORD_CHARS - 1).join("")}…`;
 }
 
 export interface InputWord {
@@ -48,7 +49,8 @@ export function buildTokens(opts: BuildTokensOptions): Token[] {
   };
 
   for (const word of opts.words) {
-    const text = clampWord(word.text.trim());
+    // A transcriber's word must always be saveable: no control characters (the database refuses NUL), never too long.
+    const text = clampWord(word.text.replace(/\p{Cc}/gu, "").trim());
     if (text === "") continue;
     const start = Math.max(Math.round(word.startMs), prevEnd);
     const end = Math.max(Math.round(word.endMs), start);

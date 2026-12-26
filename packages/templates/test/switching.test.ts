@@ -168,6 +168,9 @@ describe("template switching (property)", () => {
       for (const j of pre) p = splitCaption(p, "c1", words(p)[j]!.id, optionsOf(p)).project;
       const tok = words(p)[i]!.id;
       const own = p.tokens.find((t) => t.id === tok)!.break;
+      // A word held in place by an earlier split's pin becomes the person's own choice once they act on it.
+      const pinned = p.tokens.find((t) => t.id === tok)!.pin !== undefined;
+      const stored = (q: Project) => JSON.stringify(q.tokens.map((t) => (pinned && t.id === tok ? (({ pin: _p, ...rest }) => rest)(t) : t)));
       const shown = (q: Project) => JSON.stringify(captionsOf(q).map((c) => [c.text, c.start, c.end]));
       const startsNow = starts(p).includes(tok);
       const withoutOwn = starts({ ...p, tokens: p.tokens.map((t) => (t.id === tok ? (({ break: _b, ...rest }) => rest)(t) : t)) }).includes(tok);
@@ -176,13 +179,13 @@ describe("template switching (property)", () => {
       if (s.changed) {
         const back = mergeCaption(s.project, "c1", tok, optionsOf(p)).project;
         expect(shown(back)).toBe(shown(p));
-        if (!(own === "forbid" && !withoutOwn)) expect(JSON.stringify(back.tokens)).toBe(JSON.stringify(p.tokens));
+        if (!(own === "forbid" && !withoutOwn)) expect(stored(back)).toBe(stored(p));
       }
       const m = mergeCaption(p, "c1", tok, optionsOf(p));
       if (m.changed) {
         const back = splitCaption(m.project, "c1", tok, optionsOf(p)).project;
         expect(shown(back)).toBe(shown(p));
-        if (!(own === "force" && withoutOwn)) expect(JSON.stringify(back.tokens)).toBe(JSON.stringify(p.tokens));
+        if (!(own === "force" && withoutOwn)) expect(stored(back)).toBe(stored(p));
       }
       expect(startsNow || s.changed).toBe(true); // a word either starts a caption or can be split (the first word aside)
     }), { numRuns: 400 });

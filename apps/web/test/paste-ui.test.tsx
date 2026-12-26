@@ -91,3 +91,37 @@ describe("paste a transcript", () => {
     await waitFor(() => expect(project()).toMatchObject({ tokens: [], sequence: [] }), { timeout: 8000 });
   });
 });
+
+describe("misheard words", () => {
+  it("are offered unticked, and change only when ticked", async () => {
+    await loadEditor({ transcribed: ["A"] });
+    await waitFor(() => expect(scriptText()).toContain("wanjiru"));
+    paste("so Njeri opened a shop");
+    fireEvent.click(screen.getByRole("button", { name: "Review spelling changes" }));
+    const box = screen.getByRole("checkbox", { name: /wanjiru → Njeri/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect((screen.getByRole("button", { name: "Change 0 words" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Change 1 word" }));
+    expect(scriptText()).toContain("so Njeri opened");
+  });
+});
+
+describe("clean-up on pasted times", () => {
+  it("lists a filler at a guessed time but does not tick it", async () => {
+    await loadEditor({ transcribed: [], pasteTargets: [{ id: "B", filename: "b.mp4", durationMs: 3000 }] });
+    await screen.findByLabelText("Transcript or SRT");
+    paste("1\n00:00:00,000 --> 00:00:02,000\num habari yako\n");
+    fireEvent.click(screen.getByRole("button", { name: "Use SRT as the script of b.mp4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clean up fillers and pauses" }));
+    const box = screen.getByRole("checkbox", { name: /Cut “um”/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    expect((screen.getByRole("button", { name: "Remove 1 ticked" }) as HTMLButtonElement).disabled).toBe(false);
+    // While a removal is being listened to, the script cannot be edited underneath it.
+    fireEvent.click(screen.getByRole("button", { name: /^Listen: Cut “um”/ }));
+    for (const name of ["Cut this word", "Start a caption on this word", "Join with the caption before", "Add a word after", "Hide from captions"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled, name).toBe(true);
+    }
+  });
+});

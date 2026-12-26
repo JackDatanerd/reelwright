@@ -1,6 +1,6 @@
 import { addTranscript } from "./transcript-project";
 import type { EditResult } from "./caption-edit";
-import { DOCUMENT_LIMITS } from "./document";
+import { DOCUMENT_LIMITS, fitsDocument } from "./document";
 import { buildTokens, type InputWord } from "./tokens";
 import { assertValidProject } from "./validate";
 import type { Project, Token } from "./types";
@@ -33,7 +33,17 @@ const ms = (h: string | undefined, m: string, s: string, f: string): number =>
 /** Does the pasted text carry SRT timing lines? */
 export const looksLikeSrt = (text: string): boolean => text.split(/\r\n?|\n/).some((l) => TIMING.test(l));
 
-const splitWords = (text: string): string[] => text.split(/\s+/u).filter((w) => w !== "");
+// Dialogue dashes and music notes are subtitle furniture, not words anybody said.
+const splitWords = (text: string): string[] => text.split(/\s+/u).filter((w) => w !== "" && !/^[-–—♪♫♬•]+$/u.test(w));
+
+const ENTITY: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", lrm: "", rlm: "" };
+/** VTT (ours included) escapes &, < and >; a character reference is also common in downloaded subtitles. */
+const unescapeText = (s: string): string =>
+  s.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (whole, name: string) => {
+    if (name[0] !== "#") return ENTITY[name] ?? whole;
+    const code = name[1] === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+    return code > 31 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : whole;
+  });
 
 /** Read SRT cues. Markup (<i>, {\an8}) is dropped; the lines of one cue are joined. Cues are put in time order. */
 export function parseSrt(text: string): SrtRead {
@@ -49,7 +59,7 @@ export function parseSrt(text: string): SrtRead {
     // With no blank line between cues, the last line collected is the next cue's number.
     if (j < lines.length && TIMING.test(lines[j]!) && /^\s*\d+\s*$/.test(body[body.length - 1] ?? "")) body.pop();
     i = j - 1;
-    const words = splitWords(body.join(" ").replace(/<\/?[a-zA-Z][^>]*>|\{\\[^}]*\}/g, ""));
+    const words = splitWords(unescapeText(body.join(" ").replace(/<\/?[a-zA-Z][^>]*>|\{\\[^}]*\}/g, "")));
     const start = ms(m[1], m[2]!, m[3]!, m[4]!);
     const end = ms(m[5], m[6]!, m[7]!, m[8]!);
     if (words.length === 0 || end <= start) skipped++;
@@ -90,8 +100,8 @@ export interface CueReport {
 export type CueResult = EditResult & { problem?: PasteProblem; report?: CueReport };
 
 /**
- * Build one clip's script from SRT text, for a video with no transcription. Each cue stays one caption
- * (a forced break before its first word, forbidden breaks inside). Word times are spread evenly inside
+ * Build one clip's script from SRT text, for a video with no transcription. A caption always starts where a cue
+ * starts (a forced break); inside a cue the template's limits apply, so a long cue becomes several captions. Word times are spread evenly inside
  * the cue and marked estimated. The clip starts at the video's start, so timeline times are the cue times.
  */
 export function addPastedCues(p: Project, assetId: string, srt: string, durationMs: number): CueResult {
@@ -124,7 +134,7 @@ export function addPastedCues(p: Project, assetId: string, srt: string, duration
 
   let w = 0;
   const tokens: Token[] = buildTokens({ assetId, words, durationMs: total }).map((t) =>
-    t.kind === "word" ? { ...t, estimated: true, break: firsts[w++] ? "force" : "forbid" } : t,
+    t.kind === "word" ? { ...t, estimated: true, ...(firsts[w++] ? { break: "force" as const } : {}) } : t,
   );
   if (p.tokens.length + tokens.length > DOCUMENT_LIMITS.maxTokens) return no("too_long");
 
@@ -136,6 +146,7 @@ export function addPastedCues(p: Project, assetId: string, srt: string, duration
     ? { ...added.project, sequence: added.project.sequence.map((c) => (c.assetId === assetId ? { ...c, spanStart: 0 } : c)) }
     : added.project;
   assertValidProject(project);
+  if (!added.changed || !fitsDocument(project)) return no("too_long");
   return { project, changed: true, report: { cues, words: words.length, skipped, overlapped: read.overlapped, pastEnd } };
 }
 
@@ -144,7 +155,8 @@ export interface SpellingChange {
   from: string;
   to: string;
   /** "style": only capitals or punctuation differ. "spelling": the letters differ. */
-  kind: "style" | "spelling";
+  /** "replacement": a different word sits where this one should be. A guess, so it is not ticked for you. */
+  kind: "style" | "spelling" | "replacement";
 }
 export interface SpellingReview {
   changes: SpellingChange[];
@@ -195,13 +207,17 @@ function align(a: readonly string[], b: readonly string[]): Alignment {
   for (let j = 1; j <= m; j++) step[j] = 3;
   let best = prev[m]!;
   let bestI = 0;
-  const memo = new Map<string, number>();
+  // Each distinct pair of words is scored once: a table over the two vocabularies (never larger than n x m).
+  const intern = (list: readonly string[]) => { const at = new Map<string, number>(); return { at, ids: list.map((w) => at.get(w) ?? at.set(w, at.size).size - 1) }; };
+  const A = intern(a);
+  const B = intern(b);
+  const memo = new Int8Array(A.at.size * B.at.size).fill(-128);
   for (let i = 1; i <= n; i++) {
     const row = new Int32Array(W);
     for (let j = 1; j <= m; j++) {
-      const key = `${a[i - 1]} ${b[j - 1]}`;
-      let s = memo.get(key);
-      if (s === undefined) memo.set(key, (s = score(a[i - 1]!, b[j - 1]!)));
+      const key = A.ids[i - 1]! * B.at.size + B.ids[j - 1]!;
+      let s = memo[key]!;
+      if (s === -128) s = memo[key] = score(a[i - 1]!, b[j - 1]!);
       const pair = s > 0 ? prev[j - 1]! + s : -1e9;
       const up = prev[j]! + COST;
       const left = row[j - 1]! + COST;
@@ -225,9 +241,35 @@ export function pastedWords(text: string): string[] {
   return looksLikeSrt(text) ? parseSrt(text).cues.flatMap((c) => c.words) : splitWords(text);
 }
 
+/** Longest run of unmatched words offered as one-for-one replacements. */
+const MAX_REPLACED = 3;
+
 /**
- * What a pasted transcript would change. Nothing is applied here. The paste is compared with the words in
- * recording order and, if lines were moved, in script order too; the order that fits better is used.
+ * Where the same number of words is left over on both sides between two matches (or right beside the first or last
+ * match), they are probably the same words heard wrongly.
+ */
+function replacements(pairs: ReadonlyArray<[number, number]>, words: number, pasted: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  const take = (i: number, j: number, k: number) => { for (let n = 0; n < k; n++) out.push([i + n, j + n]); };
+  if (pairs.length === 0) return out;
+  const [firstI, firstJ] = pairs[0]!;
+  if (firstJ <= MAX_REPLACED && firstJ <= firstI) take(firstI - firstJ, 0, firstJ);
+  for (let n = 1; n < pairs.length; n++) {
+    const [i0, j0] = pairs[n - 1]!;
+    const [i1, j1] = pairs[n]!;
+    const k = i1 - i0 - 1;
+    if (k === j1 - j0 - 1 && k <= MAX_REPLACED) take(i0 + 1, j0 + 1, k);
+  }
+  const [lastI, lastJ] = pairs[pairs.length - 1]!;
+  const tail = pasted - lastJ - 1;
+  if (tail <= MAX_REPLACED && tail <= words - lastI - 1) take(lastI + 1, lastJ + 1, tail);
+  return out;
+}
+
+/**
+ * What a pasted transcript would change. Nothing is applied here. The paste is compared with the words that are
+ * still in the video, in script order, so that of two takes of a line the one you kept is corrected. A paste that
+ * fits the whole recording better (it includes cut words, or predates a reorder) is compared with that instead.
  */
 export function reviewSpelling(p: Project, text: string): SpellingReview {
   const empty: SpellingReview = { changes: [], matched: 0, extra: [], missing: [] };
@@ -239,40 +281,52 @@ export function reviewSpelling(p: Project, text: string): SpellingReview {
 
   const index = new Map(p.tokens.map((t, i) => [t.id, i]));
   const seen = new Set<string>();
+  const kept = new Set<string>();
   const scripted: Token[] = [];
+  const heard: Token[] = [];
   for (const c of p.sequence) {
+    const cut = new Set(c.removed);
     for (const t of p.tokens.slice(index.get(c.firstTokenId), index.get(c.lastTokenId)! + 1)) {
-      if (t.kind === "word" && !seen.has(t.id)) { seen.add(t.id); scripted.push(t); }
+      if (t.kind !== "word") continue;
+      if (!seen.has(t.id)) { seen.add(t.id); scripted.push(t); }
+      if (!cut.has(t.id) && !kept.has(t.id)) { kept.add(t.id); heard.push(t); }
     }
   }
   scripted.push(...recorded.filter((t) => !seen.has(t.id)));
 
   const b = pasted.map(bare);
   const run = (list: Token[]) => ({ list, ...align(list.map((t) => bare(t.text!)), b) });
-  let best = run(recorded);
-  if (scripted.some((t, i) => t !== recorded[i])) {
-    const other = run(scripted);
+  let best = run(heard);
+  const same = (x: Token[], y: Token[]) => x.length === y.length && x.every((t, i) => t === y[i]);
+  for (const list of [scripted, recorded]) {
+    if (same(list, heard)) continue;
+    const other = run(list);
     if (other.score > best.score) best = other;
   }
 
-  const changes: SpellingChange[] = [];
+  const found: Array<[number, SpellingChange]> = [];
   const usedPasted = new Set<number>();
   const usedWords = new Set<number>();
-  for (const [i, j] of best.pairs) {
+  const offer = (i: number, j: number, replaced: boolean) => {
     usedWords.add(i);
     usedPasted.add(j);
     const t = best.list[i]!;
     const to = pasted[j]!;
-    if (to === t.text || [...to].length > DOCUMENT_LIMITS.maxWordChars) continue;
-    changes.push({ tokenId: t.id, from: t.text!, to, kind: bare(t.text!) === bare(to) ? "style" : "spelling" });
-  }
+    if (to === t.text || [...to].length > DOCUMENT_LIMITS.maxWordChars) return;
+    found.push([i, { tokenId: t.id, from: t.text!, to, kind: replaced ? "replacement" : bare(t.text!) === bare(to) ? "style" : "spelling" }]);
+  };
+  for (const [i, j] of best.pairs) offer(i, j, false);
   const lo = best.pairs[0]?.[0] ?? 0;
   const hi = best.pairs[best.pairs.length - 1]?.[0] ?? -1;
+  const inStretch = best.list.slice(lo, hi + 1).map((_, n) => lo + n);
+  const matched = best.pairs.length;
+  for (const [i, j] of replacements(best.pairs, best.list.length, pasted.length)) offer(i, j, true);
+  const changes = found.sort((x, y) => x[0] - y[0]).map(([, c]) => c); // in the order of the list compared
   return {
     changes,
-    matched: best.pairs.length,
+    matched,
     extra: pasted.filter((_, j) => !usedPasted.has(j)),
-    missing: best.list.slice(lo, hi + 1).filter((_, i) => !usedWords.has(lo + i)).map((t) => t.text!),
+    missing: inStretch.filter((i) => !usedWords.has(i)).map((i) => best.list[i]!.text!),
   };
 }
 

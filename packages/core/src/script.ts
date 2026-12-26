@@ -19,7 +19,8 @@ export interface ScriptItem {
   /** A held pause (Session 10). */
   held: boolean;
   estimated: boolean;
-  timingFlag: boolean;
+  /** Kept in the video but not shown in captions. */
+  hidden: boolean;
   /** Provider confidence below 0.5, worth a look. Undefined when none was given. */
   lowConfidence: boolean;
 }
@@ -50,7 +51,7 @@ export function scriptItems(p: Project): ScriptItem[] {
         removed: cut.has(t.id),
         held: t.kind === "gap" && t.hold === true,
         estimated: t.estimated === true,
-        timingFlag: t.timingFlag !== undefined,
+        hidden: t.captionHidden === true,
         lowConfidence: t.conf !== undefined && t.conf < LOW_CONFIDENCE,
       });
     }
@@ -105,7 +106,11 @@ export function wordAtSource(ix: SourceIndex, group: string, ms: number): Script
   if (!words) return null;
   const wi = lastStartingAtOrBefore(words, ms);
   if (wi < 0) return null;
-  const w = words[wi]!;
+  // Padding around a cut is still heard: keep the last surviving word lit, never a crossed-out one.
+  let back = wi;
+  while (back >= 0 && words[back]!.removed) back--;
+  if (back < 0) return null;
+  const w = words[back]!;
   const gaps = ix.gaps.get(group);
   if (gaps) {
     const gi = lastStartingAtOrBefore(gaps, ms);
@@ -125,11 +130,14 @@ export function neighbourWord(items: readonly ScriptItem[], key: string, dir: 1 
   return null;
 }
 
-export type WordEditError = "empty" | "spaces" | "unknown_word" | "not_a_word";
+export type WordEditError = "empty" | "spaces" | "too_long" | "unknown_word" | "not_a_word";
 
 export interface WordEditResult extends EditResult {
   error?: WordEditError;
 }
+
+const wordTextError = (text: string): WordEditError =>
+  text.trim() === "" ? "empty" : /\s/u.test(text.trim()) ? "spaces" : "too_long";
 
 /** Typo fix for the script panel: never throws, says why when it refuses. */
 export function tryEditWord(p: Project, tokenId: string, text: string): WordEditResult {
@@ -137,14 +145,15 @@ export function tryEditWord(p: Project, tokenId: string, text: string): WordEdit
     return editWordText(p, tokenId, text);
   } catch (e) {
     if (!(e instanceof CoreError)) throw e;
-    const error: WordEditError = e.code === "bad_text" ? (text.trim() === "" ? "empty" : "spaces") : e.code === "not_a_word" ? "not_a_word" : "unknown_word";
+    const error: WordEditError = e.code === "bad_text" ? wordTextError(text) : e.code === "not_a_word" ? "not_a_word" : "unknown_word";
     return { project: p, changed: false, reason: e.message, error };
   }
 }
 
 export const WORD_EDIT_MESSAGE: Record<WordEditError, string> = {
-  empty: "A word can't be empty. Cutting words comes later.",
+  empty: "A word can't be empty. To remove it, cut it or hide it from captions.",
   spaces: "A word can't contain spaces. Fix one word at a time.",
+  too_long: "That word is too long.",
   unknown_word: "That word no longer exists.",
   not_a_word: "Pauses can't be edited.",
 };

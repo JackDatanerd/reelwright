@@ -35,7 +35,7 @@ export interface DraftResult { project: Project; changed: boolean; report: Draft
 export function applyDraft(p: Project, assetId: string, faces: DraftFaces): DraftResult {
   const mine = new Set(p.sequence.filter((c) => c.assetId === assetId).map((c) => c.id));
   const before = createTimeMap(p).duration;
-  const chosen = suggestCleanup(p).filter((s) => mine.has(s.clipId));
+  const chosen = suggestCleanup(p).filter((s) => mine.has(s.clipId) && !s.estimated);
   let cur = chosen.length ? applyCleanup(p, chosen) : p;
 
   let framing: DraftReport["framing"] = faces.kind === "path" ? "kept" : faces.kind;

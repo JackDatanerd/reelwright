@@ -23,6 +23,21 @@ function spoken(text: string, assetId = "a", p: Project = emptyProject()): Proje
 }
 const words = (p: Project) => p.tokens.filter((t) => t.kind === "word").map((t) => t.text).join(" ");
 
+/** Each source cue is one or more exported captions: same first start, same words, never past the cue's end. */
+function withinCues(out: ReturnType<typeof cueList>, source: ReturnType<typeof cueList>) {
+  let at = 0;
+  for (const [start, end, text] of source as unknown as Array<[number, number, string]>) {
+    expect(out[at]![0]).toBe(start);
+    const words: string[] = [];
+    while (at < out.length && Number(out[at]![0]) < end) {
+      expect(out[at]![1]).toBeLessThanOrEqual(end);
+      words.push(String(out[at++]![2]));
+    }
+    expect(words.join(" ").split(/\s+/)).toEqual(text.split(/\s+/));
+  }
+  expect(at).toBe(out.length);
+}
+
 describe("reading SRT", () => {
   it("handles a byte order mark, CRLF, markup, two-line cues, dots and missing blank lines", () => {
     const messy = "\uFEFF1\r\n00:00:01.5 --> 00:00:02.000 X1:10\r\n<i>one</i>\r\ntwo {\\an8}\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nthree\r\n";
@@ -42,12 +57,11 @@ describe("reading SRT", () => {
 describe("a script from SRT cues", () => {
   const built = () => addPastedCues(emptyProject(), "a", SRT, 14_000);
 
-  it("round-trips: the export writer gives back the same cue times and words", () => {
+  it("round-trips: every cue keeps its start and words, split only where the caption rules require", () => {
     const r = built();
     expect(r.changed).toBe(true);
     expect(r.report).toEqual({ cues: 4, words: 25, skipped: 0, overlapped: 0, pastEnd: 0 });
-    expect(cueList(exported(r.project))).toEqual(cueList(SRT));
-    expect(cueList(exported(r.project))[0]).toEqual([100, 1900, "Never buy a blue kettle."]);
+    withinCues(cueList(exported(r.project)), cueList(SRT));
   });
   it("marks every word estimated, spreads them evenly, starts at the video's start and saves", () => {
     const { project } = built();
@@ -76,7 +90,7 @@ describe("a script from SRT cues", () => {
     expect(addPastedCues(emptyProject(), "a", SRT, 50).problem).toBe("outside_video");
     expect(addPastedCues(emptyProject(), "a", `00:00:01,000 --> 00:00:02,000\n${"x".repeat(101)}`, 5000).problem).toBe("word_too_long");
   });
-  it("round-trips any clean cue list", () => {
+  it("keeps the start and words of any clean cue list", () => {
     const word = fc.constantFrom("go", "now,", "stop.", "why?", "kettle", "the", "Asante!", "extraordinarily");
     const cue = fc.record({ gap: fc.integer({ min: 0, max: 2000 }), perWord: fc.integer({ min: 1, max: 900 }), extra: fc.integer({ min: 0, max: 500 }), words: fc.array(word, { minLength: 1, maxLength: 14 }) });
     fc.assert(fc.property(fc.array(cue, { minLength: 1, maxLength: 12 }), (list) => {
@@ -88,7 +102,7 @@ describe("a script from SRT cues", () => {
         return `${stamp(start)} --> ${stamp(at)}\n${c.words.join(" ")}\n`;
       }).join("\n");
       const r = addPastedCues(emptyProject(), "a", srt, at + 100);
-      expect(cueList(exported(r.project))).toEqual(cueList(srt));
+      withinCues(cueList(exported(r.project)), cueList(srt));
     }), { numRuns: 300 });
   });
 });

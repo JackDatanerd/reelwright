@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyRealignment,
   CoreError,
   duplicateClip,
   createTimeMap,
@@ -151,42 +150,6 @@ describe("text edits", () => {
     expect(code(() => editWordText(p, "a-w0", "  "))).toBe("bad_text");
     expect(code(() => editWordText(p, "a-w0", "two words"))).toBe("bad_text");
     expect(code(() => editWordText(p, "a-g0", "x"))).toBe("not_a_word");
-  });
-});
-
-describe("re-alignment of replaced speech", () => {
-  const base = () => speech([...S("one"), 400, ...S("two"), 400, ...S("three")]); // w0 g0 w1 g1 w2
-  it("applies new timing and moves the neighbouring gaps with it", () => {
-    const p = base();
-    const w = tok(p, "a-w1");
-    const r = applyRealignment(p, "a-w1", { ok: true, start: w.start + 50, end: w.end + 80 });
-    expect(r.changed).toBe(true);
-    expect(tok(r.project, "a-w1").start).toBe(w.start + 50);
-    expect(tok(r.project, "a-g0").end).toBe(w.start + 50);
-    expect(tok(r.project, "a-g1").start).toBe(w.end + 80);
-    expect(validateProject(r.project)).toEqual([]);
-  });
-  it("clears 'estimated' and an earlier failure flag on success", () => {
-    let p = base();
-    p = { ...p, tokens: p.tokens.map((t) => (t.id === "a-w1" ? { ...t, estimated: true, timingFlag: "realign_failed" as const } : t)) };
-    const w = tok(p, "a-w1");
-    const r = applyRealignment(p, "a-w1", { ok: true, start: w.start, end: w.end });
-    expect(tok(r.project, "a-w1").estimated).toBeUndefined();
-    expect(tok(r.project, "a-w1").timingFlag).toBeUndefined();
-  });
-  it("on failure keeps the old timing and flags the word", () => {
-    const p = base();
-    const r = applyRealignment(p, "a-w1", { ok: false, reason: "no match" });
-    expect(tok(r.project, "a-w1")).toEqual({ ...tok(p, "a-w1"), timingFlag: "realign_failed" });
-    expect(r.reason).toBe("no match");
-    expect(applyRealignment(r.project, "a-w1", { ok: false }).changed).toBe(false); // already flagged
-  });
-  it("treats a span that overlaps a neighbouring word as a failure", () => {
-    const p = base();
-    const w0 = tok(p, "a-w0");
-    const r = applyRealignment(p, "a-w1", { ok: true, start: w0.end - 10, end: tok(p, "a-w1").end });
-    expect(tok(r.project, "a-w1").timingFlag).toBe("realign_failed");
-    expect(tok(r.project, "a-w1").start).toBe(tok(p, "a-w1").start);
   });
 });
 

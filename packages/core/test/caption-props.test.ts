@@ -79,6 +79,7 @@ function build(s: Scenario): Project {
     const f = s.flags[k % s.flags.length]!;
     const x = { ...tok };
     if (f === "force" || f === "forbid") x.break = f;
+    if (f === "forbid") x.joined = true; // every 'forbid' the app writes comes from Join
     if (s.hidden[k % s.hidden.length]) x.captionHidden = true;
     return x;
   });
@@ -173,8 +174,8 @@ describe("property: split and merge restore state exactly", () => {
   });
 });
 
-const stripBreakKey = <T extends { break?: unknown }>(t: T): T => {
-  const { break: _b, ...rest } = t;
+const stripBreakKey = <T extends { break?: unknown; joined?: unknown; pin?: unknown }>(t: T): T => {
+  const { break: _b, joined: _j, pin: _p, ...rest } = t;
   return rest as T;
 };
 
@@ -245,7 +246,7 @@ describe("property: derived captions", () => {
           const starts = new Set(caps.filter((c) => c.clipId === clip.id).map((c) => c.firstTokenId));
           for (let i = 1; i < words.length; i++) {
             if (words[i]!.flag !== undefined) continue; // effective flag decides instead
-            const pause = words[i]!.start - words[i - 1]!.end;
+            const pause = words[i]!.pauseBefore ?? words[i]!.start - words[i - 1]!.end;
             if (isSentenceEnd(words[i - 1]!.text) || pause > o.pauseBreakMs) expect(starts.has(tokens[i]!.id)).toBe(true);
           }
         }

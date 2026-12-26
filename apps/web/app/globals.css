@@ -29,6 +29,8 @@ button.word.active { background: var(--accent); color: var(--on-accent); }
 button.word.selected { outline: 2px solid var(--accent-text); outline-offset: 0; }
 button.word.cut, button.gap.cut { text-decoration: line-through; opacity: .6; }
 button.word.unsure { text-decoration: underline dotted var(--bad); }
+button.word.est { font-style: italic; }
+button.word.hidden-word { opacity: .55; text-decoration: underline dashed; }
 .script input { padding: 0 4px; }
 .script .section { margin: var(--space-3) 0 0; }
 .line { margin-bottom: var(--space-3); }

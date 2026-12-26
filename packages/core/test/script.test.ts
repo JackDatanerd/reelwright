@@ -16,12 +16,12 @@ describe("scriptItems", () => {
   it("marks removed, estimated, realign-failed and low-confidence words", () => {
     let p = p0();
     p = removeTokens(p, "c1", ["a-w1"]);
-    p = { ...p, tokens: p.tokens.map((t) => (t.id === "a-w0" ? { ...t, conf: 0.2, estimated: true } : t.id === "a-w3" ? { ...t, timingFlag: "realign_failed" as const } : t)) };
+    p = { ...p, tokens: p.tokens.map((t) => (t.id === "a-w0" ? { ...t, conf: 0.2, estimated: true } : t.id === "a-w3" ? { ...t, captionHidden: true as const } : t)) };
     const items = scriptItems(p);
     const by = (id: string) => items.find((i) => i.tokenId === id)!;
     expect(by("a-w1").removed).toBe(true);
     expect(by("a-w0")).toMatchObject({ lowConfidence: true, estimated: true, removed: false });
-    expect(by("a-w3").timingFlag).toBe(true);
+    expect(by("a-w3").hidden).toBe(true);
     expect(by("a-w2").lowConfidence).toBe(false);
   });
   it("shows only clip ranges, and a reused line once per clip with distinct keys", () => {

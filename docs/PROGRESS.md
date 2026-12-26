@@ -1,3 +1,15 @@
+# Transcript and captions (audit of Section 10, round 1)
+
+No migration. Redeploy the API Worker and the web app; the media-worker image too, as core's caption rules changed.
+
+Fixed: cutting the first word of a caption no longer joins it to the one before; pasted SRT cues follow the template's limits; a long edited word is refused; a spelling paste corrects the take that was kept; a paste too large to save is refused; Join always joins; nothing at a guessed time is cut without being ticked; subtitle entities, dialogue dashes and music notes; a cut word is never highlighted; faster spelling review; no edits to captions or cuts while listening to a preview.
+
+Added: add a word by hand; hide or show words; estimated words are marked; misheard words offered as unticked replacements; Ctrl+Enter and Ctrl+Shift+Enter split and join at the text cursor; Left and Right move between words.
+
+Changed, TELL ME IF NOT WANTED: split and join now change exactly one break and pin the others (new token fields `joined`, `pin`); an SRT cue is no longer one caption past the template's limits (reverses Session 18b, so a long cue does not round-trip); replaced-speech re-alignment is removed from the spec and the code. Scripts pasted before this keep their old flags: paste again in a new project.
+
+Not verified: Playwright (no browser in the sandbox; the specs were only read); 23 of the 29 slow export render tests.
+
 # Paid AI calls (audit of Section 5, round 1)
 
 No migration. Redeploy the API Worker and the web app; the media-worker image too, as core's caption rules changed.

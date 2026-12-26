@@ -39,7 +39,7 @@ describe("transcription job: success", () => {
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(w.transcribeCalls).toHaveLength(1);
     expect(w.transcribeCalls[0]).toEqual({ audio: { data: AUDIO, filename: "audio.m4a", mimeType: "audio/mp4" }, mainLanguage: "en", secondaryLanguages: ["sw"] });
-    expect(w.reads).toEqual([keys.audio(prefix)]); // only the audio derived from ids was read
+    expect(w.reads).toEqual([keys.transcriptResult(prefix), keys.audio(prefix)]); // only the audio derived from ids was read
   });
   it("omits the main language when the user chose auto-detect", async () => {
     await setup({ params: { mainLanguage: null, secondaryLanguages: [] } });
@@ -49,7 +49,7 @@ describe("transcription job: success", () => {
   });
   it("stores the raw provider answer under the asset prefix, with the same data", async () => {
     await handleJob({ jobId }, w.deps);
-    expect(w.writes).toEqual([keys.transcriptRaw(prefix)]);
+    expect(w.writes).toEqual([keys.transcriptRaw(prefix), keys.transcriptResult(prefix)]);
     expect(JSON.parse(new TextDecoder().decode(w.blobs.get(keys.transcriptRaw(prefix))!))).toEqual(fixture);
   });
   it("stores a transcript row with tokens, language, cost basis and warnings", async () => {
@@ -169,7 +169,7 @@ describe("transcription job: nothing to transcribe", () => {
     await setup({ audio: LIMITS.maxTranscribeAudioBytes + 1 });
     await handleJob({ jobId }, w.deps);
     expect(job()).toMatchObject({ status: "failed", error: "audio_too_big" });
-    expect(w.reads).toHaveLength(0);
+    expect(w.reads).toEqual([keys.transcriptResult(prefix)]); // the cache is looked at, the audio is not
     expect(w.transcribeCalls).toHaveLength(0);
   });
   it("a deleted asset acknowledges the message", async () => {
@@ -215,5 +215,19 @@ describe("transcription job: sounds that are not words", () => {
     await handleJob({ jobId }, w.deps);
     const gaps = w.transcripts[0]!.tokens.filter((t) => t.kind === "gap");
     expect(gaps.map((g) => g.hold === true)).toEqual([true, false, false]);
+  });
+});
+
+describe("audit: a failure after the provider answered is not paid for twice", () => {
+  it("reuses the saved answer on the retry", async () => {
+    await setup();
+    w.setTranscriber(async () => good());
+    const create = w.deps.db.createTranscript;
+    w.deps.db.createTranscript = async () => { throw new Error("db_500"); };
+    expect(await handleJob({ jobId }, w.deps)).toBe("retry");
+    w.deps.db.createTranscript = create;
+    expect(await handleJob({ jobId }, w.deps)).toBe("ack");
+    expect(w.transcribeCalls).toHaveLength(1);
+    expect(w.transcripts).toHaveLength(1);
   });
 });

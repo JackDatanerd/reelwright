@@ -154,6 +154,19 @@ try {
     const rows = (await patch.json()) as unknown[];
     if (patch.ok && rows.length !== 0) throw new Error("B modified A's project");
   });
+  await check("B: reads nothing from the other tables, and nobody reads the internal ones", async () => {
+    for (const t of ["transcripts", "project_documents", "post_results", "result_consent"]) {
+      const r = await rest(`${t}?select=owner_id&owner_id=eq.${A.id}`, B.token);
+      if (((await r.json()) as unknown[]).length !== 0) throw new Error(`B read A's ${t}`);
+    }
+    for (const t of ["command_log", "usage_log", "usage_events", "storage_deletions"]) expectStatus(await rest(`${t}?select=*`, A.token), 401, 403);
+  });
+  await check("the upload link refuses a file of another size", async () => {
+    const r = await api(`/api/projects/${projectId}/uploads`, A.token, { method: "POST", body: JSON.stringify({ filename: "s.mp4", contentType: "video/mp4", size: 10 }) });
+    const u = (await r.json()) as { uploadUrl: string };
+    const put = await fetch(u.uploadUrl, { method: "PUT", headers: { "content-type": "video/mp4" }, body: new Uint8Array(20) });
+    if (put.ok) throw new Error("R2 accepted a file larger than declared");
+  });
   await check("A can still see own project and asset after B's attempts", async () => {
     const r = await rest(`assets?id=eq.${assetId}&select=status`, A.token);
     const rows = (await r.json()) as { status: string }[];

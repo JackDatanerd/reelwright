@@ -1,3 +1,13 @@
+# Audit of Section 1 (database and access rules), round 1
+
+NEEDS YOU. ONE MIGRATION. Run `supabase/migrations/20261229000100_audit_database_rules.sql` after `20261228000100`, then deploy the API Worker, then the web app.
+
+Fixed: a job must have its asset's owner; the browser can write only a project's name; a transcript save that fails no longer pays the provider again; the setup guide lists every migration; the database tests now copy Supabase's default grants and a non-superuser migration owner.
+
+Added: cost records that survive deletion (`usage_log`); project rename; non-negative media facts; indexes and cheaper row-level policies; faster file cleanup.
+
+Not verified against real Supabase, R2 or Cloudflare. Decisions open: sign-up is open to anyone, so a new account gets a new daily allowance; exports are kept until their project is deleted.
+
 # API hardening (audit of Section 2, round 1)
 
 NEEDS YOU. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261228000100_api_hardening.sql`, then the API Worker (it now has a 5-minute cron), then the web app. Redeploy the media-worker image too (FFmpeg time limit is now 13 minutes).

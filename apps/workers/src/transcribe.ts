@@ -1,4 +1,4 @@
-import { TranscriberError, holdSoundPauses, transcriptTokens } from "@reelwright/core";
+import { TranscriberError, holdSoundPauses, transcriptTokens, type TranscriptResult } from "@reelwright/core";
 import { LIMITS, assetPrefix, keys, type TranscribeError, type TranscribeParams } from "@reelwright/media";
 import { claimJob } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
@@ -33,6 +33,15 @@ function paramsOf(job: JobRow): TranscribeParams {
   return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [] };
 }
 
+async function cachedResult(d: Deps, key: string, asked: string): Promise<TranscriptResult | null> {
+  const bytes = await d.storage.getBytes(key).catch(() => { throw new Retryable("storage_failed"); });
+  if (!bytes) return null;
+  try {
+    const saved = JSON.parse(new TextDecoder().decode(bytes)) as { asked?: string; result?: TranscriptResult };
+    return saved.asked === asked && Array.isArray(saved.result?.words) ? saved.result : null;
+  } catch { return null; }
+}
+
 /** Does the real work. Throws Retryable / Permanent; returns when the transcript is stored. */
 async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   if (asset.status !== "ready") throw new Permanent("not_ready");
@@ -40,23 +49,31 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   if (await d.db.hasTranscript(asset.id)) return; // duplicate delivery after a crash: nothing left to do
 
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
-  const audioKey = keys.audio(prefix);
-  const head = await d.storage.head(audioKey).catch(() => { throw new Retryable("storage_failed"); });
-  if (!head) throw new Permanent("audio_missing");
-  if (head.size > LIMITS.maxTranscribeAudioBytes) throw new Permanent("audio_too_big");
-  const data = await d.storage.getBytes(audioKey).catch(() => { throw new Retryable("storage_failed"); });
-  if (!data) throw new Permanent("audio_missing");
-
   const params = paramsOf(job);
-  const result = await d.transcriber.transcribe({
-    audio: { data, filename: "audio.m4a", mimeType: "audio/mp4" },
-    ...(params.mainLanguage ? { mainLanguage: params.mainLanguage } : {}),
-    secondaryLanguages: params.secondaryLanguages,
-  });
+  // A paid answer for the same file and languages is used again, so a failure after it is never paid for twice.
+  const cacheKey = keys.transcriptResult(prefix);
+  const asked = JSON.stringify(params);
+  let result = await cachedResult(d, cacheKey, asked);
 
-  // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
-  // (re-serialised JSON: same data, not the same bytes).
-  await d.storage.putBytes(keys.transcriptRaw(prefix), JSON.stringify(result.raw), "application/json").catch(() => { throw new Retryable("storage_failed"); });
+  if (!result) {
+    const audioKey = keys.audio(prefix);
+    const head = await d.storage.head(audioKey).catch(() => { throw new Retryable("storage_failed"); });
+    if (!head) throw new Permanent("audio_missing");
+    if (head.size > LIMITS.maxTranscribeAudioBytes) throw new Permanent("audio_too_big");
+    const data = await d.storage.getBytes(audioKey).catch(() => { throw new Retryable("storage_failed"); });
+    if (!data) throw new Permanent("audio_missing");
+
+    result = await d.transcriber.transcribe({
+      audio: { data, filename: "audio.m4a", mimeType: "audio/mp4" },
+      ...(params.mainLanguage ? { mainLanguage: params.mainLanguage } : {}),
+      secondaryLanguages: params.secondaryLanguages,
+    });
+
+    // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
+    // (re-serialised JSON: same data, not the same bytes).
+    await d.storage.putBytes(keys.transcriptRaw(prefix), JSON.stringify(result.raw), "application/json").catch(() => { throw new Retryable("storage_failed"); });
+    if (result.words.length) await d.storage.putBytes(cacheKey, JSON.stringify({ asked, result: { ...result, raw: null } }), "application/json").catch(() => { throw new Retryable("storage_failed"); });
+  }
 
   const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));
   const tokens = holdSoundPauses(transcriptTokens({ assetId: asset.id, words, ...(asset.duration_ms !== null ? { durationMs: asset.duration_ms } : {}) }), result.audioEvents);

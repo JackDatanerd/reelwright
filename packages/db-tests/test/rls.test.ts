@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 /**
  * Runs the REAL migration files in an in-process Postgres (PGlite) with a minimal stand-in for
- * Supabase's `auth` schema and roles. Not a substitute for running supabase/tests/rls.sql on your
+ * Supabase's `auth` schema and roles. Not a substitute for the staging end-to-end script on your
  * own project, but it proves the policies behave as written.
  */
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -32,14 +32,24 @@ beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
     create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+    -- Like the Supabase postgres role: not a superuser, but it bypasses row-level security (sign-up depends on that).
+    create role migrator nologin bypassrls;
     create schema auth;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable as $$
       select nullif((current_setting('request.jwt.claims', true))::jsonb ->> 'sub', '')::uuid $$;
     grant usage on schema auth to anon, authenticated, service_role;
     grant usage on schema public to anon, authenticated, service_role;
+    grant usage on schema auth to migrator;
+    grant references, trigger on auth.users to migrator;
+    grant execute on all functions in schema auth to migrator;
+    grant usage, create on schema public to migrator;
+    -- Supabase hands every new table to the API roles. Without this a forgotten revoke would go unnoticed.
+    alter default privileges for role migrator in schema public grant all on tables to anon, authenticated, service_role;
   `);
+  await db.exec("set role migrator");
   for (const f of readdirSync(root).filter((x) => x.endsWith(".sql")).sort()) await db.exec(readFileSync(join(root, f), "utf8"));
+  await db.exec("reset role");
   await db.exec(`insert into auth.users (id) values ('${A}'), ('${B}')`);
 });
 
@@ -64,7 +74,7 @@ describe("migration + RLS", () => {
     await expect(as(B, "authenticated", `insert into public.projects (owner_id, name) values ('${A}', 'forged')`)).rejects.toThrow(/row-level security/);
     // cannot hand own project to someone else either
     const own = await rows(B, "authenticated", "insert into public.projects (name) values ('b1') returning id");
-    await expect(as(B, "authenticated", `update public.projects set owner_id = '${A}' where id = '${own[0]!.id}'`)).rejects.toThrow(/row-level security/);
+    await expect(as(B, "authenticated", `update public.projects set owner_id = '${A}' where id = '${own[0]!.id}'`)).rejects.toThrow(/permission denied/);
     expect(await rows(A, "authenticated", `select name from public.projects where id = '${projA}'`)).toEqual([{ name: "mine" }]);
   });
 
@@ -448,5 +458,49 @@ describe("API hardening", () => {
     const q = await one(`insert into projects (owner_id,name) values ('${A}','big') returning id as v`);
     const doc = JSON.stringify({ schemaVersion: 1, project: { version: 1, t: Array.from({ length: 1_300_000 }, () => 1) } });
     await db.query("insert into project_documents (project_id,owner_id,version,document) values ($1,$2,1,$3::jsonb)", [q, A, doc]);
+  });
+});
+
+describe("audit of the database rules", () => {
+  const sa = (sql: string) => rows(null, "service_role", sql);
+  const E = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const addProject = async () => (await rows(E, "authenticated", "insert into public.projects (name) values ('x') returning id"))[0]!.id as string;
+  const addAsset = async (p: string) => (await sa(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${p}', '${E}', 'c.mp4', 'video/mp4', 1, 'mp4') returning id`))[0]!.id as string;
+  beforeAll(async () => { await db.exec(`insert into auth.users (id) values ('${E}')`); });
+
+  it("the API roles hold exactly these table privileges", async () => {
+    const r = await db.query<{ grantee: string; t: string; p: string }>(`select grantee, table_name as t, string_agg(privilege_type, ',' order by privilege_type) as p from information_schema.role_table_grants where table_schema = 'public' and grantee in ('anon', 'authenticated') group by 1, 2 order by 1, 2`);
+    expect(r.rows.map((x) => `${x.grantee} ${x.t} ${x.p}`)).toEqual([
+      "authenticated assets SELECT", "authenticated jobs SELECT", "authenticated post_results SELECT", "authenticated profiles SELECT",
+      "authenticated project_documents SELECT", "authenticated projects DELETE,SELECT", "authenticated result_consent SELECT", "authenticated transcripts SELECT",
+    ]);
+  });
+  it("the browser cannot choose or change a project's id or dates, but can rename", async () => {
+    const id = await addProject();
+    for (const sql of ["insert into public.projects (id, name) values (gen_random_uuid(), 'n')", "insert into public.projects (name, created_at) values ('n', now())", `update public.projects set id = gen_random_uuid() where id = '${id}'`]) {
+      await expect(as(E, "authenticated", sql)).rejects.toThrow(/permission denied/);
+    }
+    await as(E, "authenticated", `update public.projects set name = 'renamed' where id = '${id}'`);
+  });
+  it("a job's owner must be the asset's owner", async () => {
+    const a = await addAsset(await addProject());
+    await expect(as(null, "service_role", `insert into public.jobs (asset_id, owner_id, kind) values ('${a}', '${B}', 'faces')`)).rejects.toThrow(/job owner/);
+  });
+  it("cost records outlive the project, and go with the account", async () => {
+    const p = await addProject();
+    const a = await addAsset(p);
+    await sa(`insert into public.transcripts (asset_id, project_id, owner_id, provider, model, audio_ms, word_count, tokens) values ('${a}', '${p}', '${E}', 'x', 'y', 700, 0, '[]')`);
+    const e = (await sa(`insert into public.exports (project_id, owner_id, doc_version, document) values ('${p}', '${E}', 1, '{"schemaVersion":1}') returning id`))[0]!.id;
+    await sa(`update public.exports set status = 'done', duration_ms = 500 where id = '${e}'`);
+    await as(E, "authenticated", `delete from public.projects where id = '${p}'`);
+    const log = () => sa(`select kind, duration_ms::int as ms, project_id from public.usage_log where owner_id = '${E}' order by kind`);
+    expect(await log()).toEqual([{ kind: "export", ms: 500, project_id: null }, { kind: "transcribe", ms: 700, project_id: null }]);
+    await expect(as(E, "authenticated", "select * from public.usage_log")).rejects.toThrow(/permission denied/);
+    await db.exec(`delete from auth.users where id = '${E}'`);
+    expect(await log()).toEqual([]);
+  });
+  it("the setup guide lists every migration", () => {
+    const guide = readFileSync(join(root, "../../docs/STAGING-SETUP.md"), "utf8");
+    for (const f of readdirSync(root)) expect(guide).toContain(f);
   });
 });

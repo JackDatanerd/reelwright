@@ -9,6 +9,8 @@ const QUEUED_STALE_SEC = 10 * 60;
 /** An upload link lives 15 minutes; a slow 2 GB upload that began in time can run far longer. */
 const ABANDONED_UPLOAD_SEC = 24 * 60 * 60;
 const BATCH = 20;
+/** Deleting a large account lists thousands of folders, and each takes one quick call. */
+const FILE_BATCH = 100;
 
 /**
  * Runs on a schedule. Each part stands alone, so one failure does not stop the others, and everything it does is safe
@@ -48,7 +50,7 @@ export async function sweep(d: Deps): Promise<void> {
   await step("usage", () => d.db.deleteUsageBefore(ago(2 * 24 * 60 * 60)));
 
   await step("files", async () => {
-    for (const x of await d.db.dueDeletions(ago(0), BATCH)) {
+    for (const x of await d.db.dueDeletions(ago(0), FILE_BATCH)) {
       // One bad entry stays for the next run without holding up the rest.
       await step("file", async () => { await d.storage.deletePrefix(x.prefix); await d.db.finishDeletion(x.id); });
     }

@@ -22,6 +22,8 @@ export const keys = {
   faces: (p: string) => `${p}faces.json`,
   /** The transcription provider's response, kept as received (SPEC 9). Written by the Worker, never by the container. */
   transcriptRaw: (p: string) => `${p}transcript.raw.json`,
+  /** The parsed answer and the languages asked for, so that a retry does not pay again. */
+  transcriptResult: (p: string) => `${p}transcript.result.json`,
   /** Session 8, under an export prefix. The plan, SRT and VTT are written by the Worker; only the video by the container. */
   exportPlan: (p: string) => `${p}plan.json`,
   exportVideo: (p: string) => `${p}export.mp4`,

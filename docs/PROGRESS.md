@@ -1,4 +1,30 @@
 # Progress
+SESSION 29 (results and the prediction test) built; NOT DONE by its "Done when": there are no real post results, so the test has never run on real data. ONE MIGRATION. Deploy in this order: run `supabase/migrations/20261227000100_post_results.sql`, then the API Worker, then the web app. The media-worker needs no redeploy. NEEDS YOU: "Your checks (Session 29)".
+
+## Done (Session 29)
+- Core `results.ts`: entry checks, measures of a video, baseline, ridge model, the gate, an estimate with a range.
+- Tables `result_consent` and `post_results` (row-level security; withdrawing consent or deleting the project deletes results).
+- Worker: `GET/POST /api/results`, `PUT /api/results/consent`, `DELETE /api/results/:id`. Measures come from the export's saved snapshot. CORS now allows DELETE.
+- Web: card "5. Results, after you post" on Export for posting. No estimate unless the test passes. No score anywhere.
+
+## Decisions (Session 29)
+- Approved: share watched per app; baseline by similar length; 50 posts, newest 20 held out, 10% better; typed in by hand.
+- Changed while building, TELL ME IF NOT WANTED: the test runs every 20 posts, not after every post, and uses a 99% interval, not 95%. With invented pure noise, the approved version passed at some point between 50 and 150 posts in 63% of runs; every 20 posts 22%; with 99% as well, 10%. Also: posts under 100 views are saved but not counted.
+- The price: it is slow to believe a real effect. Invented data, 10 points of noise, cuts worth 4 points per cut per 10 s: passes at 50 posts 9%, at some point by 150 posts 59%. At 6 points: 28% and 95%. With 95% instead (RESULT_RULES.tail 0.025): 18% and 87% for the 4-point case.
+
+## Verified (Session 29)
+- Typecheck clean. Tests: core, web, workers, db-tests (migration in PGlite). Chromium: e2e results (2 new), post and phone specs. Web build.
+
+## Not verified (Session 29)
+- Real results, real apps (what each calls "average watch time"), the migration and the new PostgREST calls on hosted Supabase, a real phone, OpenNext build, the other e2e specs.
+
+## Your checks (Session 29)
+1. Run the migration, deploy the API Worker, then the web app.
+2. Export a project, open Export for posting, switch on "Save my post results", enter one post's numbers, reload: still there?
+3. Delete it; switch the setting off and on.
+4. Check that TikTok, Instagram and YouTube each show an average watch time for your posts. If one does not, tell me what it shows.
+
+---
 SESSION 28 (phone layout) built. Web app only: no migration, no new routes, no new dependencies. Tested in Chromium phone emulation, NOT on a phone. NEEDS YOU: "Your checks (Session 28)".
 
 ## Done (Session 28)

@@ -189,6 +189,12 @@ or a score whose weights are shown, labelled "checklist score, not a prediction"
 A prediction only after creators' own post analytics are collected with consent and
 a test on held-out videos beats a plain baseline; it then shows its basis and sample
 size.
+Built in Session 29 (the numbers are in RESULT_RULES, packages/core/src/results.ts). Results (views, average watch
+time, date posted) are typed in on the posting screen, only with consent; withdrawing it or deleting the project
+deletes them. Predicted: share watched (average watch time / length), per app. Baseline: the median of the 10 earlier
+videos of the closest length. Model: ridge regression on length, cuts, speaking rate, voice start, B-roll, effects,
+music and sound effects. Test: 50 posts of one app with 100 views or more; the newest 20 held out; mean error at most
+90% of the baseline's, and the low end of a 99% interval of the gain above zero; run again every 20 posts.
 13.16 Decided. Paste a transcript or SRT (13.5; the mock's "Add a beat" is dropped).
 Scopes, Loop beat, preview speed buttons: yes. TikTok first. Dark and light themes.
 Name: Reelwright. Still open [O]: the command-bar provider (13.11, decided by the test);

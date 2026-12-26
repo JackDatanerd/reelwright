@@ -1,6 +1,13 @@
+import { DOCUMENT_LIMITS } from "./document";
 import type { Token } from "./types";
 
 export const DEFAULT_GAP_MIN_MS = 200;
+
+/** A provider can return one "word" longer than a saved project may hold (a web address, unspaced script). */
+export function clampWord(text: string): string {
+  const chars = [...text];
+  return chars.length <= DOCUMENT_LIMITS.maxWordChars ? text : `${chars.slice(0, DOCUMENT_LIMITS.maxWordChars - 1).join("")}…`;
+}
 
 export interface InputWord {
   text: string;
@@ -41,7 +48,7 @@ export function buildTokens(opts: BuildTokensOptions): Token[] {
   };
 
   for (const word of opts.words) {
-    const text = word.text.trim();
+    const text = clampWord(word.text.trim());
     if (text === "") continue;
     const start = Math.max(Math.round(word.startMs), prevEnd);
     const end = Math.max(Math.round(word.endMs), start);

@@ -1,3 +1,13 @@
+# Paid AI calls (audit of Section 5, round 1)
+
+No migration. Redeploy the API Worker and the web app; the media-worker image too, as core's caption rules changed.
+
+Fixed: provider error bodies are no longer logged by the command and voice routes; a word over 100 characters no longer makes a project unsaveable; "U.S." and "p.m." no longer force a caption break; a lone dash no longer breaks a quoted command; a second "start with" finds a split line; a microphone allowed after the bar closed records nothing; no false unexpected-language warning; a silent clip, or a storage blip after the answer, is not paid for twice; a reply cut off mid-read counts as a network error; a model reply with no text still logs its tokens.
+
+Added: the other spoken languages are sent to the provider; transcript warnings are shown; a clip is refused before payment when its words would not fit the project; a saved answer uses none of the daily allowance; words without timing are kept with a warning; voice gives up after 45 seconds; Haiku 5.5 runs at low effort.
+
+Not verified against the live providers, above all `secondary_language_codes` (if refused, the clip is sent again without it). Open: a request that times out is retried, and the provider may bill each try; a failed transcription still counts against the day; the room check is an estimate (35 KB per minute).
+
 # Media intake (audit of Section 6, round 1)
 
 NEEDS YOU. ONE MIGRATION. Run `supabase/migrations/20261230000100_media_intake.sql` after `20261229000100`, then redeploy the media-worker image, then the API Worker, then the web app.

@@ -33,13 +33,22 @@ function paramsOf(job: JobRow): TranscribeParams {
   return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [] };
 }
 
-async function cachedResult(d: Deps, key: string, asked: string): Promise<TranscriptResult | null> {
-  const bytes = await d.storage.getBytes(key).catch(() => { throw new Retryable("storage_failed"); });
+/** The paid answer already in storage for this file and these languages, or null. */
+export async function storedAnswer(d: Deps, prefix: string, params: TranscribeParams): Promise<TranscriptResult | null> {
+  const asked = JSON.stringify(params);
+  const bytes = await d.storage.getBytes(keys.transcriptResult(prefix)).catch(() => { throw new Retryable("storage_failed"); });
   if (!bytes) return null;
   try {
     const saved = JSON.parse(new TextDecoder().decode(bytes)) as { asked?: string; result?: TranscriptResult };
     return saved.asked === asked && Array.isArray(saved.result?.words) ? saved.result : null;
   } catch { return null; }
+}
+
+async function keep(d: Deps, key: string, body: string): Promise<void> {
+  for (let i = 1; ; i++) {
+    try { return await d.storage.putBytes(key, body, "application/json"); }
+    catch { if (i >= 3) throw new Retryable("storage_failed"); }
+  }
 }
 
 /** Does the real work. Throws Retryable / Permanent; returns when the transcript is stored. */
@@ -51,9 +60,7 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
   const params = paramsOf(job);
   // A paid answer for the same file and languages is used again, so a failure after it is never paid for twice.
-  const cacheKey = keys.transcriptResult(prefix);
-  const asked = JSON.stringify(params);
-  let result = await cachedResult(d, cacheKey, asked);
+  let result = await storedAnswer(d, prefix, params);
 
   if (!result) {
     const audioKey = keys.audio(prefix);
@@ -71,8 +78,9 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
 
     // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
     // (re-serialised JSON: same data, not the same bytes).
-    await d.storage.putBytes(keys.transcriptRaw(prefix), JSON.stringify(result.raw), "application/json").catch(() => { throw new Retryable("storage_failed"); });
-    if (result.words.length) await d.storage.putBytes(cacheKey, JSON.stringify({ asked, result: { ...result, raw: null } }), "application/json").catch(() => { throw new Retryable("storage_failed"); });
+    // A storage blip is tried again here rather than by paying for a second call.
+    await keep(d, keys.transcriptRaw(prefix), JSON.stringify(result.raw));
+    await keep(d, keys.transcriptResult(prefix), JSON.stringify({ asked: JSON.stringify(params), result: { ...result, raw: null } }));
   }
 
   const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));

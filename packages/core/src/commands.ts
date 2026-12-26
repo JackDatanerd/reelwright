@@ -176,13 +176,16 @@ export type PlanResult = { ok: true; operations: Command[] } | { ok: false; reas
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Where the quoted words occur among the line's words: start indexes. */
-function findPhrase(words: readonly Token[], text: string): { starts: number[]; length: number } {
+/** Where the quoted words occur among the line's words. A lone dash or other punctuation "word" does not break a match. */
+function findPhrase(words: readonly Token[], text: string): Array<{ from: number; to: number }> {
   const want = text.split(/\s+/u).map(normWord).filter(Boolean);
-  const have = words.map((w) => normWord(w.text ?? ""));
-  const starts: number[] = [];
-  if (want.length) for (let i = 0; i + want.length <= have.length; i++) if (want.every((w, k) => have[i + k] === w)) { starts.push(i); i += want.length - 1; }
-  return { starts, length: want.length };
+  const have = words.map((w, at) => ({ at, word: normWord(w.text ?? "") })).filter((x) => x.word);
+  const spans: Array<{ from: number; to: number }> = [];
+  if (want.length) for (let i = 0; i + want.length <= have.length; i++) if (want.every((w, k) => have[i + k]!.word === w)) {
+    spans.push({ from: have[i]!.at, to: have[i + want.length - 1]!.at });
+    i += want.length - 1;
+  }
+  return spans;
 }
 
 /** Parsed JSON to operations, checked against the list AND against this project. All or nothing. */
@@ -218,7 +221,7 @@ export function checkOperations(raw: unknown, p: Project, templates: readonly Co
     if (spec.some && !Object.keys(spec.optional).some((k) => k in clean)) return bad(`${at}: nothing to change`);
     const c = clean as unknown as Command;
     if (c.op === "cut_words" || c.op === "mark_keywords" || c.op === "start_with") {
-      if (!findPhrase(lines[c.line - 1]!.words, c.text).starts.length) return bad(`${at}: those words are not in line ${c.line}`);
+      if (!findPhrase(lines[c.line - 1]!.words, c.text).length) return bad(`${at}: those words are not in line ${c.line}`);
     }
     if (c.op === "add_sound" && (c.at === "after_line") !== (c.line !== undefined)) return bad(`${at}: line goes with after_line only`);
     out.push(c);
@@ -303,10 +306,7 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[]): { project
   if (target && !has(target.clip.id)) return none(GONE);
   const ids = (target ? [target.clip.id] : lines.map((l) => l.clip.id)).filter(has);
   const each = (f: (project: Project, clipId: string) => Project) => ({ project: ids.reduce(f, p) });
-  const matched = (text: string): Token[] => {
-    const { starts, length } = findPhrase(target!.words, text);
-    return starts.flatMap((s) => target!.words.slice(s, s + length));
-  };
+  const matched = (text: string): Token[] => findPhrase(target!.words, text).flatMap((s) => target!.words.slice(s.from, s.to + 1));
 
   switch (c.op) {
     case "cut_words": return { project: removeTokens(p, target!.clip.id, matched(c.text).map((t) => t.id)) };
@@ -314,7 +314,9 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[]): { project
     case "move_line": return { project: reorderClip(p, target!.clip.id, Math.min(c.to - 1, p.sequence.length - 1)).project };
     case "start_with": {
       const want = new Set(matched(c.text).map((t) => t.id));
-      const s = sentencesOf(p).find((x) => x.clip.id === target!.clip.id && x.words.some((w) => want.has(w.id)));
+      // An earlier change may have split the line, so its pieces are searched too.
+      const piece = (id: string) => id === target!.clip.id || id.startsWith(`${target!.clip.id}-hook`);
+      const s = sentencesOf(p).find((x) => piece(x.clip.id) && x.words.some((w) => want.has(w.id)));
       if (!s) return none("Those words were cut by an earlier change.");
       const r = acceptHook(p, { clipId: s.clip.id, firstTokenId: s.words[0]!.id, lastTokenId: s.words[s.words.length - 1]!.id });
       if (r.changed) return { project: r.project };

@@ -63,13 +63,15 @@ export function isPunctuationOnly(text: string): boolean {
 const stripClosers = (text: string): string => text.replace(/["'\u201d\u2019)\]]+$/u, "");
 
 /** Ends a sentence: . ! ? (not "...", not common abbreviations, not an initial such as "J."). */
-export function isSentenceEnd(text: string): boolean {
+export function isSentenceEnd(text: string, next?: string): boolean {
   const t = stripClosers(text);
   if (/(\.\.\.|\u2026)$/u.test(t)) return false;
   if (/[!?]$/u.test(t)) return true;
   if (!t.endsWith(".")) return false;
   const base = t.slice(0, -1);
   if (/^\p{Lu}$/u.test(base)) return false;
+  // "U.S." and "p.m." may or may not end the sentence: they do when the next word starts with a capital.
+  if (next !== undefined && /^(\p{L}\.)+\p{L}$/u.test(base) && !/^[^\p{L}\p{N}]*[\p{Lu}\p{N}]/u.test(next)) return false;
   return !ABBREVIATIONS.has(normWord(t)) && !ABBREVIATIONS.has(normWord(base));
 }
 

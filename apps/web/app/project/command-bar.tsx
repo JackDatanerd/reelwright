@@ -18,6 +18,8 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
   const [problem, setProblem] = useState("");
   const input = useRef<HTMLInputElement | null>(null);
   const recording = useRef<Recording | null>(null);
+  /** Changes when the bar closes, so a microphone that is only granted afterwards is let go at once. */
+  const listening = useRef(0);
   const latest = useRef(project);
   latest.current = project;
 
@@ -29,8 +31,8 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
   const count = result ? result.outcomes.filter((o) => o.changed).length : 0;
 
   useEffect(() => { if (open) input.current?.focus(); }, [open]);
-  useEffect(() => { if (!open) { recording.current?.cancel(); recording.current = null; setBusy((b) => (b === "listening" ? "" : b)); } }, [open]);
-  useEffect(() => () => recording.current?.cancel(), []);
+  useEffect(() => { if (!open) { listening.current++; recording.current?.cancel(); recording.current = null; setBusy((b) => (b === "listening" ? "" : b)); } }, [open]);
+  useEffect(() => () => { listening.current++; recording.current?.cancel(); }, []);
 
   const send = async () => {
     const command = text.trim();
@@ -53,7 +55,8 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
     setProblem("");
     try {
       setBusy("listening");
-      recording.current = await record((audio) => {
+      const mine = ++listening.current;
+      const started = await record((audio) => {
         recording.current = null;
         setBusy("writing");
         sendVoice(projectId, audio)
@@ -61,6 +64,8 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
           .catch((e) => setProblem(commandError(e)))
           .finally(() => { setBusy(""); input.current?.focus(); });
       });
+      if (mine !== listening.current) { started.cancel(); return; }
+      recording.current = started;
     } catch { setBusy(""); setProblem("The microphone is not available. Allow it in the browser, or type."); }
   };
 

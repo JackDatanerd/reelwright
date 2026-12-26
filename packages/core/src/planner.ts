@@ -15,7 +15,7 @@ export interface Planner {
 }
 
 export class PlannerError extends Error {
-  constructor(readonly code: "http" | "network" | "bad_response", message: string, readonly status?: number) {
+  constructor(readonly code: "http" | "network" | "bad_response", message: string, readonly status?: number, /** Tokens the provider counted (and bills) even though there was no usable reply. */ readonly usage?: { inputTokens: number; outputTokens: number }) {
     super(message);
     this.name = "PlannerError";
   }
@@ -38,7 +38,8 @@ const WIRES: Record<PlannerProvider, Wire> = {
   anthropic: {
     url: () => "https://api.anthropic.com/v1/messages",
     headers: (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
-    body: (model, r) => ({ model, max_tokens: MAX_OUTPUT_TOKENS, system: r.system, messages: [{ role: "user", content: r.user }] }),
+    // Haiku 5.5 thinks at "medium" effort by default; turning one sentence into operations needs less.
+    body: (model, r) => ({ model, max_tokens: MAX_OUTPUT_TOKENS, ...(model === "claude-haiku-5-5" ? { output_config: { effort: "low" } } : {}), system: r.system, messages: [{ role: "user", content: r.user }] }),
     read: (j) => ({
       text: Array.isArray(j.content) ? j.content.filter((b: Json) => b?.type === "text").map((b: Json) => b.text).join("") : undefined,
       input: j.usage?.input_tokens, output: j.usage?.output_tokens,
@@ -61,7 +62,7 @@ const WIRES: Record<PlannerProvider, Wire> = {
         text: Array.isArray(parts) ? parts.filter((p: Json) => !p?.thought).map((p: Json) => p?.text ?? "").join("") : undefined,
         input: u?.promptTokenCount,
         // Thinking tokens are billed as output.
-        output: typeof u?.candidatesTokenCount === "number" ? u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0) : undefined,
+        output: u && (typeof u.candidatesTokenCount === "number" || typeof u.thoughtsTokenCount === "number") ? (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) : undefined,
       };
     },
   },
@@ -91,7 +92,10 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
       if (!res.ok) throw new PlannerError("http", `${provider} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
       let out: ReturnType<Wire["read"]>;
       try { out = wire.read(JSON.parse(text) as Json); } catch { throw new PlannerError("bad_response", `${provider} reply was not JSON`); }
-      if (typeof out.text !== "string" || typeof out.input !== "number" || typeof out.output !== "number") throw new PlannerError("bad_response", `${provider} reply had no text or token counts`);
+      if (typeof out.text !== "string" || typeof out.input !== "number" || typeof out.output !== "number") {
+        const usage = typeof out.input === "number" ? { inputTokens: out.input, outputTokens: typeof out.output === "number" ? out.output : 0 } : undefined;
+        throw new PlannerError("bad_response", `${provider} reply had no text or token counts`, undefined, usage);
+      }
       return { text: out.text, inputTokens: out.input, outputTokens: out.output };
     },
   };

@@ -65,6 +65,7 @@ export const ERROR_TEXT: Record<string, string> = {
   not_ready: "This clip is still being prepared. Try again in a moment.",
   network: "Network error. Check your connection and try again.",
   daily_limit: "You have reached today's limit for this. Try again tomorrow.",
+  project_full: "This project has no room for another transcript. Start a new project for this clip.",
   asset_in_use: "This file is used in the project. Remove it from the timeline, music or sounds first.",
   auth_unavailable: "Sign-in cannot be checked right now. Try again in a moment.",
   conflict: "The project changed in another tab. Reload and try again.",

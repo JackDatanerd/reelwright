@@ -124,6 +124,15 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as { id: string }[]).map((x) => x.id);
     },
+    async transcribedInProject(projectId) {
+      const [done, live] = await Promise.all([
+        list<{ asset_id: string; audio_ms: number }>(`transcripts?project_id=eq.${enc(projectId)}&select=asset_id,audio_ms`),
+        list<{ asset_id: string; assets: { duration_ms: number | null } }>(`jobs?kind=eq.transcribe&status=in.(queued,running)&select=asset_id,assets!inner(duration_ms)&assets.project_id=eq.${enc(projectId)}`),
+      ]);
+      const byAsset = new Map(live.map((j) => [j.asset_id, j.assets.duration_ms ?? 0]));
+      for (const t of done) byAsset.set(t.asset_id, t.audio_ms);
+      return [...byAsset].map(([assetId, audioMs]) => ({ assetId, audioMs }));
+    },
     async audioAssetIdsInProject(projectId) {
       const r = await fetchImpl(rest(`assets?project_id=eq.${enc(projectId)}&kind=eq.audio&select=id&limit=1000`), { headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);

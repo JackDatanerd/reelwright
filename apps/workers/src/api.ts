@@ -1,10 +1,11 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { CommandLog, Deps } from "./env";
 import { dispatch } from "./dispatch";
+import { storedAnswer } from "./transcribe";
 import { AuthUnavailable } from "./supabase";
 
 type Ctx = { Variables: { userId: string; token: string } };
@@ -193,7 +194,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!asset.has_audio) return c.json({ error: "no_audio" }, 409);
     if (await d.db.hasTranscript(asset.id)) return c.json({ error: "already_transcribed" }, 409);
 
-    const spent = await d.db.spend(asset.owner_id, "transcribe_ms", asset.duration_ms ?? 0, LIMITS.maxTranscribeMsPerDay);
+    // Say now, before anything is paid for, when the transcript could not be saved.
+    const durationMs = asset.duration_ms ?? 0;
+    if (!(await hasRoomFor(d, c.get("token"), asset.project_id, asset.id, durationMs))) return c.json({ error: "project_full" }, 409);
+    // An answer already paid for is used again, so it takes nothing from the day's allowance.
+    const stored = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), check.params).catch(() => null);
+    const spent = await d.db.spend(asset.owner_id, "transcribe_ms", stored ? 0 : durationMs, LIMITS.maxTranscribeMsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
     const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params);
     if (!job) {
@@ -314,6 +320,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
 
   // ---- Session 25: command bar ----
 
+  const costOf = (m: { provider: string; model: string }, input: number, output: number) => {
+    const price = findPlannerModel(m.provider, m.model);
+    return { input_tokens: input, output_tokens: output, cost_usd: price ? planCostUsd(price, input, output) : null };
+  };
   /** Writes the log row first, then counts, so that requests sent together cannot slip past the daily limit. */
   async function startCommand(d: Deps, entry: Omit<CommandLog, "outcome" | "input_tokens" | "output_tokens" | "audio_ms" | "cost_usd">): Promise<string | null> {
     const now = d.now();
@@ -355,12 +365,13 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!id) return c.json({ error: "command_limit" }, 429);
     let reply;
     try { reply = await planner.plan(commandPrompt(command, context.context)); } catch (e) {
-      console.error("planner", e instanceof Error ? e.message : "unknown");
-      await finishCommand(d, id, { outcome: "provider_error" });
+      // Only the code and status: a provider's error body can repeat the script.
+      console.error("planner", e instanceof PlannerError ? `${e.code} ${e.status ?? ""}` : "unknown");
+      const billed = e instanceof PlannerError ? e.usage : undefined;
+      await finishCommand(d, id, { outcome: "provider_error", ...(billed ? costOf(planner, billed.inputTokens, billed.outputTokens) : {}) });
       return c.json({ error: "planner_unavailable" }, 502);
     }
-    const price = findPlannerModel(planner.provider, planner.model);
-    const usage = { input_tokens: reply.inputTokens, output_tokens: reply.outputTokens, cost_usd: price ? planCostUsd(price, reply.inputTokens, reply.outputTokens) : null };
+    const usage = costOf(planner, reply.inputTokens, reply.outputTokens);
     const plan = parsePlan(reply.text, parsed.project, TEMPLATES);
     await finishCommand(d, id, { ...usage, outcome: !plan.ok ? "bad_output" : plan.operations.length ? "ok" : "refused" });
     if (!plan.ok) return c.json({ error: "bad_plan" }, 422);
@@ -384,8 +395,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "voice", provider: "elevenlabs", model: "scribe_v3" });
     if (!id) return c.json({ error: "command_limit" }, 429);
     let result;
-    try { result = await d.transcriber.transcribe({ audio: { data, filename: `command.${mime[1]}`, mimeType: `audio/${mime[1]}` } }); } catch (e) {
-      console.error("voice", e instanceof Error ? e.message : "unknown");
+    try { result = await d.transcriber.transcribe({ audio: { data, filename: `command.${mime[1]}`, mimeType: `audio/${mime[1]}` }, timeoutMs: VOICE_TIMEOUT_MS }); } catch (e) {
+      console.error("voice", e instanceof TranscriberError ? `${e.code} ${e.status ?? ""}` : "unknown");
       await finishCommand(d, id, { outcome: "provider_error" });
       return c.json({ error: "voice_unavailable" }, 502);
     }
@@ -600,6 +611,26 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     return c.json({ error: "internal" }, 500);
   });
   return app;
+}
+
+/** A spoken command has a person waiting on it. */
+const VOICE_TIMEOUT_MS = 45_000;
+/** What a minute of speech adds to a saved project, a little above what was measured (about 33 KB). */
+const TRANSCRIPT_BYTES_PER_MINUTE = 35_000;
+
+/**
+ * Whether the project can still be saved with this clip's words in it. Transcripts that are on the way, or not yet in
+ * the saved project, take their room too.
+ */
+async function hasRoomFor(d: Deps, token: string, projectId: string, assetId: string, durationMs: number): Promise<boolean> {
+  const saved = await d.db.userDocument(token, projectId);
+  const parsed = saved ? parseDocument(saved.document) : null;
+  const inDocument = new Set(parsed?.ok ? parsed.project.tokens.map((t) => t.assetId) : []);
+  const pending = (await d.db.transcribedInProject(projectId)).filter((t) => t.assetId !== assetId && !inDocument.has(t.assetId));
+  const minutesOf = (ms: number) => Math.ceil(Math.min(ms, LIMITS.maxDurationSec * 1000) / 60_000); // no clip is longer
+  const minutes = pending.reduce((n, t) => n + minutesOf(t.audioMs), minutesOf(durationMs));
+  const used = saved ? new TextEncoder().encode(JSON.stringify(saved.document)).byteLength : 0;
+  return used + minutes * TRANSCRIPT_BYTES_PER_MINUTE <= DOCUMENT_LIMITS.maxBytes;
 }
 
 /** Trimmed to 255 characters without cutting one in half; control characters, slashes and lone surrogates replaced. */

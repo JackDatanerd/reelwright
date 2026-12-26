@@ -137,7 +137,7 @@ export function chunkWords(words: readonly ChunkWord[], opts: ResolvedCaptionOpt
     const prev = words[i - 1]!;
     if (w.flag === "forbid") forbidden[i] = true;
     else if (w.flag === "force") hard[i] = "user_break";
-    else if (isSentenceEnd(prev.text)) hard[i] = "sentence_end";
+    else if (isSentenceEnd(prev.text, w.text)) hard[i] = "sentence_end";
     else if (w.start - prev.end > opts.pauseBreakMs) hard[i] = "pause";
   }
 

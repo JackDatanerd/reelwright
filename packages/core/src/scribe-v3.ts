@@ -56,30 +56,43 @@ export function parseScribeResponse(
   const words: InputWord[] = [];
   const audioEvents: AudioEvent[] = [];
 
+  // The provider may leave a word's times empty. The answer is paid for, so the word is kept and put beside its neighbour.
+  const time = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  let lastEnd = 0;
+  let untimed = 0;
+
   raw.words.forEach((w: unknown, i: number) => {
     if (!isRecord(w)) throw bad(`words[${i}] is not an object`);
     const type = w.type ?? "word";
     if (type === "spacing") return; // gaps are derived from word times, not from spacing tokens
     if (type !== "word" && type !== "audio_event") return; // unknown future types are ignored, kept in raw
     if (typeof w.text !== "string") throw bad(`words[${i}].text is not a string`);
-    if (typeof w.start !== "number" || typeof w.end !== "number") throw bad(`words[${i}] has no numeric start/end`);
-    const startMs = round(w.start);
-    const endMs = round(w.end);
+    const start = time(w.start);
+    const end = time(w.end);
     if (type === "audio_event") {
-      audioEvents.push({ text: w.text, startMs, endMs });
+      if (start !== null && end !== null) audioEvents.push({ text: w.text, startMs: round(start), endMs: round(end) });
       return;
     }
+    if (start === null || end === null) untimed++;
+    const startMs = round(start ?? end ?? lastEnd);
+    const endMs = round(end ?? start ?? lastEnd);
+    lastEnd = endMs / 1000;
     const word: InputWord = { text: w.text, startMs, endMs };
     if (typeof w.logprob === "number") word.conf = Math.round(Math.min(1, Math.max(0, Math.exp(w.logprob))) * 1000) / 1000;
     words.push(word);
   });
 
+  // Nothing to place them by: that is not an answer we can use.
+  if (untimed > 0 && untimed === words.length) throw bad("no word has a start or end time");
+
   const language = typeof raw.language_code === "string" ? raw.language_code : null;
   const warnings: string[] = [];
-  const expected = [req.mainLanguage, ...(req.secondaryLanguages ?? [])].filter((x): x is string => !!x).map(normLang);
+  // With the main language left to detection, any language may be the main one, so nothing is unexpected.
+  const expected = req.mainLanguage ? [req.mainLanguage, ...(req.secondaryLanguages ?? [])].map(normLang) : [];
   if (language !== null && expected.length > 0 && !expected.includes(normLang(language))) {
     warnings.push(`detected language "${language}" is not one of the expected languages (${expected.join(", ")})`);
   }
+  if (untimed > 0) warnings.push(`${untimed} word${untimed === 1 ? "" : "s"} came without timing, so check where the captions fall`);
   if (words.length === 0) warnings.push("transcript contains no words");
 
   return { provider: SCRIBE_PROVIDER, model: modelId, language, words, audioEvents, warnings, raw };
@@ -104,6 +117,18 @@ export class ScribeV3Transcriber implements Transcriber {
   }
 
   async transcribe(req: TranscribeRequest): Promise<TranscriptResult> {
+    const secondary = (req.secondaryLanguages ?? []).filter((l) => l !== req.mainLanguage);
+    try {
+      return await this.send(req, secondary);
+    } catch (e) {
+      // The second-language field has not been tried against the live service. If it is what gets refused, the clip is
+      // still transcribed without it. A refused request is not billed.
+      if (secondary.length && e instanceof TranscriberError && (e.status === 400 || e.status === 422)) return this.send(req, []);
+      throw e;
+    }
+  }
+
+  private async send(req: TranscribeRequest, secondary: readonly string[]): Promise<TranscriptResult> {
     const form = new FormData();
     form.set("model_id", this.modelId);
     form.set("file", new Blob([req.audio.data as Uint8Array<ArrayBuffer>], { type: req.audio.mimeType }), req.audio.filename);
@@ -112,20 +137,22 @@ export class ScribeV3Transcriber implements Transcriber {
     form.set("diarize", "false");
     // Fillers are kept: we do not send no_verbatim (SPEC 9: no-verbatim OFF).
     if (req.mainLanguage) form.set("language_code", req.mainLanguage);
+    for (const code of secondary) form.append("secondary_language_codes", code);
 
     let res: Response;
+    let body: string;
     try {
       res = await this.fetchImpl(`${this.baseUrl}/v1/speech-to-text`, {
         method: "POST",
         headers: { "xi-api-key": this.apiKey },
         body: form,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(req.timeoutMs ?? this.timeoutMs),
       });
+      body = await res.text();
     } catch (e) {
       throw new TranscriberError("network", `Could not reach ElevenLabs: ${e instanceof Error ? e.message : String(e)}`);
     }
 
-    const body = await res.text();
     if (!res.ok) {
       throw new TranscriberError("http", `ElevenLabs returned ${res.status}: ${body.slice(0, 300)}`, res.status);
     }

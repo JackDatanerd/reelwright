@@ -38,6 +38,7 @@ function Inner() {
   const musicInput = useRef<HTMLInputElement>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [transcribed, setTranscribed] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<Record<string, string[]>>({});
   const [main, setMain] = useState("en");
   const [other, setOther] = useState("sw");
   // The one-click draft (Session 15): which clip, and what it is waiting for.
@@ -57,10 +58,12 @@ function Inner() {
     const ids = ((a.data ?? []) as Asset[]).map((x) => x.id);
     const [j, t] = await Promise.all([
       sb.from("jobs").select("asset_id,status,error").eq("kind", "transcribe").in("asset_id", ids).order("created_at", { ascending: false }),
-      sb.from("transcripts").select("asset_id").eq("project_id", id).order("created_at"),
+      sb.from("transcripts").select("asset_id,warnings").eq("project_id", id).order("created_at"),
     ]);
     setJobs((j.data ?? []) as Job[]);
-    setTranscribed(((t.data ?? []) as { asset_id: string }[]).map((x) => x.asset_id));
+    const done = (t.data ?? []) as { asset_id: string; warnings: string[] | null }[];
+    setTranscribed(done.map((x) => x.asset_id));
+    setWarnings(Object.fromEntries(done.map((x) => [x.asset_id, x.warnings ?? []])));
     setAssets((a.data ?? []) as Asset[]);
   }, [id]);
   useEffect(() => { void load(); }, [load]);
@@ -137,7 +140,9 @@ function Inner() {
   }
 
   function transcriptControl(a: Asset) {
-    if (transcribed.includes(a.id)) return <span className="muted">Transcribed</span>;
+    if (transcribed.includes(a.id)) {
+      return <span className="muted">Transcribed{(warnings[a.id] ?? []).map((w) => <span key={w} className="warn"> · Check: {w}</span>)}</span>;
+    }
     if (a.has_audio === false) return <span className="muted">No sound</span>;
     if (inScript.includes(a.id)) return <span className="muted">Script from SRT</span>;
     const job = jobs.find((j) => j.asset_id === a.id); // newest first

@@ -12,6 +12,8 @@ export interface TranscribeRequest {
   mainLanguage?: string;
   /** Other languages the speaker may use. Used to flag unexpected detection. */
   secondaryLanguages?: string[];
+  /** Give up sooner than the provider adapter's default. */
+  timeoutMs?: number;
 }
 
 export interface AudioEvent {

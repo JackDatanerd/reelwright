@@ -116,6 +116,12 @@ export function makeWorld() {
       if (transcripts.some((x) => x.asset_id === t.asset_id)) return "exists";
       transcripts.push({ ...t, id: id() }); return "created";
     },
+    async transcribedInProject(pid) {
+      const byAsset = new Map(jobs.filter((j) => j.kind === "transcribe" && (j.status === "queued" || j.status === "running"))
+        .flatMap((j) => { const a = assets.find((x) => x.id === j.asset_id && x.project_id === pid); return a ? [[a.id, a.duration_ms ?? 0] as const] : []; }));
+      for (const t of transcripts) if (t.project_id === pid) byAsset.set(t.asset_id, t.audio_ms);
+      return [...byAsset].map(([assetId, audioMs]) => ({ assetId, audioMs }));
+    },
     async audioAssetIdsInProject(pid) { return assets.filter((a) => a.project_id === pid && a.kind === "audio").map((a) => a.id); },
     async assetIdsInProject(pid) { return assets.filter((a) => a.project_id === pid).map((a) => a.id); },
     // Session 8. The unique index "one live export per project" is mirrored here.

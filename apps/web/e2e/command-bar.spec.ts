@@ -59,3 +59,24 @@ test("speak, review, apply and undo", async ({ page }) => {
   await page.getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => puts.at(-1)?.document.project.sequence[0]!.removed.length).toBe(0);
 });
+
+test("a microphone granted after the bar was closed records nothing", async ({ page }) => {
+  let voice = 0;
+  await page.addInitScript(() => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const w = window as unknown as { grant: () => void; tracks: MediaStreamTrack[] };
+    w.tracks = [];
+    navigator.mediaDevices.getUserMedia = (c) => new Promise((resolve) => { w.grant = () => void real(c).then((s) => { w.tracks.push(...s.getTracks()); resolve(s); }); });
+  });
+  await fakeBackend(page, video, { waveform: true, tokens: words });
+  await page.route(`${FAKE.api}/api/projects/p1/command/voice`, (route) => { voice++; return route.fulfill({ status: 200, headers, body: JSON.stringify({ text: "x" }) }); });
+  await page.goto("/project?id=p1");
+  await expect(page.getByRole("button", { name: "welcome", exact: true })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await page.getByRole("dialog", { name: "Command bar" }).getByRole("button", { name: "Speak" }).click();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => (window as unknown as { grant: () => void }).grant());
+  await expect.poll(() => page.evaluate(() => (window as unknown as { tracks: MediaStreamTrack[] }).tracks.map((t) => t.readyState))).toEqual(["ended"]);
+  await page.waitForTimeout(16_000); // past the longest recording
+  expect(voice).toBe(0);
+});

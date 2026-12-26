@@ -127,6 +127,8 @@ export interface Db {
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
   finishDeletion(id: number): Promise<void>;
   deleteUsageBefore(before: string): Promise<void>;
+  /** Clips of a project that have a transcript, or a transcription on the way, with their length. */
+  transcribedInProject(projectId: string): Promise<{ assetId: string; audioMs: number }[]>;
   /** Which of the project's assets are music files. Asked only when a document names music. */
   audioAssetIdsInProject(projectId: string): Promise<string[]>;
   getAsset(id: string): Promise<AssetRow | null>;

@@ -145,7 +145,12 @@ describe("transcription job: nothing to transcribe", () => {
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(job()).toMatchObject({ status: "failed", error: "no_speech" });
     expect(w.transcripts).toHaveLength(0);
-    expect(w.writes).toEqual([keys.transcriptRaw(prefix)]);
+    expect(w.writes).toEqual([keys.transcriptRaw(prefix), keys.transcriptResult(prefix)]);
+    // Asking again is answered from storage: silence is not paid for twice.
+    jobId = (await w.deps.db.createJobIfNone(assetId, U1, "transcribe", { mainLanguage: "en", secondaryLanguages: ["sw"] }))!.id;
+    await handleJob({ jobId }, w.deps);
+    expect(w.transcribeCalls).toHaveLength(1);
+    expect(job()).toMatchObject({ status: "failed", error: "no_speech" });
   });
   it("an asset that is not ready fails at once without calling the provider", async () => {
     await setup({ status: "processing" });
@@ -229,5 +234,18 @@ describe("audit: a failure after the provider answered is not paid for twice", (
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(w.transcribeCalls).toHaveLength(1);
     expect(w.transcripts).toHaveLength(1);
+  });
+});
+
+describe("audit: a storage blip after the provider answered", () => {
+  it("is tried again at once, without a second paid call", async () => {
+    await setup();
+    w.setTranscriber(async () => good());
+    const put = w.deps.storage.putBytes;
+    let fails = 2;
+    w.deps.storage.putBytes = async (...a) => { if (fails-- > 0) throw new Error("r2 blip"); return put(...a); };
+    expect(await handleJob({ jobId }, w.deps)).toBe("ack");
+    expect(job().status).toBe("done");
+    expect(w.transcribeCalls).toHaveLength(1);
   });
 });

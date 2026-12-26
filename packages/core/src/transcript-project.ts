@@ -1,7 +1,7 @@
 import type { EditResult } from "./caption-edit";
 import { createClip } from "./clips";
 import { CoreError } from "./errors";
-import { buildTokens, type BuildTokensOptions } from "./tokens";
+import { buildTokens, clampWord, type BuildTokensOptions } from "./tokens";
 import { assertValidProject } from "./validate";
 import type { Project, Token } from "./types";
 
@@ -25,7 +25,7 @@ export function addTranscript(p: Project, assetId: string, tokens: readonly Toke
   if (tokens.length === 0) throw new CoreError("bad_range", "a transcript needs at least one token");
   if (tokens.some((t) => t.assetId !== assetId)) throw new CoreError("bad_range", "transcript tokens belong to another asset");
   if (p.tokens.some((t) => t.assetId === assetId)) return { project: p, changed: false, reason: "asset already in project" };
-  const withTokens: Project = { ...p, tokens: [...p.tokens, ...tokens] };
+  const withTokens: Project = { ...p, tokens: [...p.tokens, ...tokens.map((t) => (t.text === undefined || clampWord(t.text) === t.text ? t : { ...t, text: clampWord(t.text) }))] };
   const next = createClip(withTokens, { id: clipIdForAsset(assetId), firstTokenId: tokens[0]!.id, lastTokenId: tokens[tokens.length - 1]!.id });
   assertValidProject(next);
   return { project: next, changed: true };

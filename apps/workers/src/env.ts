@@ -1,4 +1,4 @@
-import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams } from "@reelwright/media";
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams, Pending } from "@reelwright/media";
 import type { Planner, Token, Transcriber } from "@reelwright/core";
 
 export interface Env {
@@ -27,12 +27,12 @@ export interface Deps {
   verifyUser(token: string): Promise<string | null>;
   db: Db;
   storage: ObjectStore;
-  enqueue(msg: QueueMessage): Promise<void>;
-  runMedia(req: RunRequest): Promise<RunResult>;
+  enqueue(msg: QueueMessage, delaySec?: number): Promise<void>;
+  runMedia(req: RunRequest): Promise<RunResult | Pending>;
   /** Render an export in the sandboxed container (Session 8). */
-  runExport(req: ExportRequest): Promise<ExportRunResult>;
+  runExport(req: ExportRequest): Promise<ExportRunResult | Pending>;
   /** Find faces in a clip's proxy in the sandboxed container (Session 14, for Auto-reframe). */
-  runFaces(req: FacesRequest): Promise<FacesRunResult>;
+  runFaces(req: FacesRequest): Promise<FacesRunResult | Pending>;
   /** The speech-to-text provider (ElevenLabs scribe_v3 in production, a mock in tests). */
   transcriber: Transcriber;
   /** Session 25: the command bar's model; null until the owner has chosen one. */
@@ -47,7 +47,7 @@ export interface CommandLog {
 }
 
 export type NewAsset = { project_id: string; owner_id: string; filename: string; content_type: string; size_bytes: number; ext: string; kind?: "audio" };
-export type UsageKind = "transcribe_ms" | "faces" | "export";
+export type UsageKind = "transcribe_ms" | "faces" | "export" | "retry";
 
 export interface ProjectRow { id: string; owner_id: string; name: string }
 export interface AssetRow {
@@ -63,6 +63,7 @@ export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
   /** Only transcription jobs carry params (language choice). */
   params: Partial<TranscribeParams> | Record<string, never>;
+  started_at?: string | null;
 }
 export interface TranscriptRow {
   id: string; asset_id: string; project_id: string; owner_id: string; provider: string; model: string; language: string | null;
@@ -101,6 +102,8 @@ export interface Db {
   reserveAsset(a: NewAsset): Promise<{ code: "ok"; asset: AssetRow } | { code: "storage_quota" | "too_many_assets" }>;
   /** uploading -> uploaded, only if it is still uploading. */
   markUploaded(id: string, etag: string | null): Promise<boolean>;
+  /** failed -> uploaded, only if it is still failed. */
+  retryAsset(id: string): Promise<boolean>;
   deleteAsset(id: string): Promise<void>;
   deleteUser(id: string): Promise<void>;
   /** The new event's id, or null when it would pass the daily limit. */

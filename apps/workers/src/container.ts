@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, RunRequest, RunResult } from "@reelwright/media";
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, Pending, RunRequest, RunResult } from "@reelwright/media";
 import { LIMITS } from "@reelwright/media";
 import type { GateProps } from "./gate";
 import type { Env } from "./env";
@@ -12,28 +12,31 @@ import type { Env } from "./env";
  * so only this file changes to move to Fly.io / Cloud Run.
  */
 const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB, 16 GB disk: room for a 2 GB original plus outputs
+/** How long a working container outlives a quiet Durable Object, between one delivery and the next. */
+const IDLE_MS = 5 * 60 * 1000;
 
 export class MediaContainer extends DurableObject<Env> {
-  async run(req: RunRequest): Promise<RunResult> {
+  async run(req: RunRequest): Promise<RunResult | Pending> {
     const out = await this.call<RunResult>("/run", req, { kind: "media", prefix: req.prefix, originalKey: req.originalKey });
     return out ?? { ok: false, error: "ffmpeg_failed" };
   }
 
   /** Session 8. The same image serves POST /export; only the gate's allow-lists differ. */
-  async runExport(req: ExportRequest): Promise<ExportRunResult> {
+  async runExport(req: ExportRequest): Promise<ExportRunResult | Pending> {
     const out = await this.call<ExportRunResult>("/export", req, { kind: "export", prefix: req.prefix, planKey: req.planKey, inputKeys: req.inputs.map((i) => i.key) });
     return out ?? { ok: false, error: "ffmpeg_failed" };
   }
 
   /** Session 14. Finds faces in the proxy; the gate lets it read that one file and write one faces file. */
-  async runFaces(req: FacesRequest): Promise<FacesRunResult> {
+  async runFaces(req: FacesRequest): Promise<FacesRunResult | Pending> {
     const out = await this.call<FacesRunResult>("/faces", req, { kind: "faces", prefix: req.prefix, proxyKey: req.proxyKey });
     return out ?? { ok: false, error: "ffmpeg_failed" };
   }
 
-  private async call<T>(path: string, body: unknown, gateProps: GateProps): Promise<T | null> {
+  private async call<T>(path: string, body: unknown, gateProps: GateProps): Promise<T | Pending | null> {
     const c = this.ctx.container;
     if (!c) return null;
+    let stillWorking = false;
     try {
       // Image and instance size are chosen here under the durable_object scheduling policy.
       // The installed type definitions lag the docs, hence the cast.
@@ -45,11 +48,17 @@ export class MediaContainer extends DurableObject<Env> {
       await c.interceptOutboundHttp("storage.internal", gate);
       const port = c.getTcpPort(8080);
       await waitHealthy(port);
-      const res = await port.fetch(`http://container${path}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+      // Without this the runtime stops the container as soon as this object goes quiet between two deliveries.
+      await c.setInactivityTimeout(IDLE_MS);
+      const res = await port.fetch(`http://container${path}?wait=${LIMITS.jobWaitSec * 1000}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+      if (res.status === 202) {
+        stillWorking = true; // asked again later: the same id joins the running job
+        return { pending: true };
+      }
       if (!res.ok) return null;
       return (await res.json()) as T;
     } finally {
-      try { await c.destroy(); } catch { /* already gone */ }
+      if (!stillWorking) try { await c.destroy(); } catch { /* already gone */ }
     }
   }
 }

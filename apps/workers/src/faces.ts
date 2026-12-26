@@ -1,6 +1,6 @@
 import { faceSampleMs } from "@reelwright/core";
-import { assetPrefix, keys, type FacesError } from "@reelwright/media";
-import { claimJob } from "./dispatch";
+import { assetPrefix, isPending, keys, type FacesError } from "@reelwright/media";
+import { carryOn, take } from "./dispatch";
 import type { Deps, JobRow } from "./env";
 
 // Session 14: the queue handler for kind = "faces". Same shape as the media and transcription handlers: three tries for
@@ -9,11 +9,12 @@ import type { Deps, JobRow } from "./env";
 export const FACES_MAX_ATTEMPTS = 3;
 const PERMANENT = new Set<FacesError>(["not_ready", "not_video", "proxy_missing", "bad_request", "timeout", "detector_failed"]);
 
-export async function handleFaces(job: JobRow, d: Deps): Promise<"ack" | "retry"> {
+export async function handleFaces(job: JobRow, d: Deps, cont = false): Promise<"ack" | "retry"> {
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
-  const attempt = job.attempts + 1;
-  if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  const held = await take("jobs", job, cont, d);
+  if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  const { attempt } = held;
 
   let error: FacesError | null = null;
   if (asset.status !== "ready") error = "not_ready";
@@ -23,7 +24,10 @@ export async function handleFaces(job: JobRow, d: Deps): Promise<"ack" | "retry"
     const durationMs = asset.duration_ms ?? 0;
     try {
       const r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs });
-      if (!r.ok) error = r.error;
+      if (isPending(r)) {
+        if (await carryOn({ jobId: job.id }, held.startedMs, d)) return "ack";
+        error = "timeout";
+      } else if (!r.ok) error = r.error;
     } catch (e) {
       error = "ffmpeg_failed";
       console.error("runFaces threw", e instanceof Error ? e.message : "unknown");

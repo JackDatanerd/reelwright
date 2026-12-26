@@ -1,3 +1,17 @@
+# Media intake (audit of Section 6, round 1)
+
+NEEDS YOU. ONE MIGRATION. Run `supabase/migrations/20261230000100_media_intake.sql` after `20261229000100`, then redeploy the media-worker image, then the API Worker, then the web app.
+
+Fixed: sound or picture that starts late no longer shifts in the waveform, transcript audio and export; browser recordings (no length in the header) are accepted; the length is measured, not believed; odd, anamorphic and HDR sources; only the expected container formats are opened; a failed download is not reported as a broken file; a `null` request body no longer crashes the container and two requests cannot start two jobs; half-finished multipart uploads are dropped.
+
+Changed: a job or export may now run longer than one queue delivery (10 minute waits, continued by a new message, 45 minutes per attempt; one FFmpeg run 30 minutes). A media job that times out is not run again.
+
+New: "Try again" on a clip that failed for a passing reason; its file is kept and counts against the quota.
+
+Not verified: real Cloudflare (above all that the container survives between deliveries: `setInactivityTimeout`), R2, the production FFmpeg 5.1 image (tested with 6.1), real phone and HDR footage.
+
+Your checks: (1) upload a portrait iPhone HDR clip: colours as on the phone? (2) a WebM recorded in the browser; (3) a job or export that takes over 10 minutes: it finishes, and the log shows one attempt.
+
 # Audit of Section 1 (database and access rules), round 1
 
 NEEDS YOU. ONE MIGRATION. Run `supabase/migrations/20261229000100_audit_database_rules.sql` after `20261228000100`, then deploy the API Worker, then the web app.

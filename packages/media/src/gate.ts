@@ -11,6 +11,7 @@ export interface MultipartLike {
   uploadId: string;
   uploadPart(n: number, value: ArrayBuffer | Uint8Array): Promise<{ partNumber: number; etag: string }>;
   complete(parts: { partNumber: number; etag: string }[]): Promise<unknown>;
+  abort(): Promise<unknown>;
 }
 
 export const GATE_MAX_BODY = 64 * 1024 * 1024; // below Cloudflare's 100 MiB outbound-handler cap
@@ -73,9 +74,16 @@ export async function handleGate(req: Request, bucket: BucketLike, rules: GateRu
     return new Response(o.body, { headers: { "content-length": String(o.size) } });
   }
 
-  if (req.method !== "PUT" && req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+  if (req.method !== "PUT" && req.method !== "POST" && req.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
   if (!writable.includes(key)) return json({ error: "forbidden" }, 403);
   const mpu = url.searchParams.get("mpu");
+  if (req.method === "DELETE") {
+    // Only an unfinished multipart upload can be dropped; the container cannot delete objects.
+    const upload = url.searchParams.get("id");
+    if (mpu !== "abort" || !upload) return json({ error: "method_not_allowed" }, 405);
+    await bucket.resumeMultipartUpload(key, upload).abort();
+    return json({ ok: true });
+  }
   const len = Number(req.headers.get("content-length") ?? NaN);
   const sized = async (): Promise<ArrayBuffer | null> => {
     const b = await req.arrayBuffer();

@@ -4,10 +4,13 @@ export type JobStatus = "queued" | "running" | "done" | "failed";
 /** Queue message for a media or transcription job. Carries ids only; the consumer re-reads everything from the database. */
 export interface JobMessage {
   jobId: string;
+  /** Asking again after a container that was still working: not a new attempt. */
+  cont?: true;
 }
 /** Queue message for an export (Session 8). */
 export interface ExportMessage {
   exportId: string;
+  cont?: true;
 }
 export type QueueMessage = JobMessage | ExportMessage;
 export const isExportMessage = (m: QueueMessage): m is ExportMessage => "exportId" in m;
@@ -21,6 +24,13 @@ export interface RunRequest {
   kind?: "video" | "audio";
 }
 
+/** Failures of the machinery rather than of the file: the file is kept and the person may try again. */
+export const TRANSIENT_JOB_ERRORS: readonly JobError[] = ["ffmpeg_failed", "storage_failed", "output_failed", "timeout"];
+
+/** The container is still working: ask again. No job may hold one queue invocation open for longer than Cloudflare allows. */
+export interface Pending { pending: true }
+export const isPending = (r: unknown): r is Pending => typeof r === "object" && r !== null && (r as { pending?: unknown }).pending === true;
+
 export interface MediaInfo {
   durationMs: number;
   width: number; // after rotation is applied
@@ -30,6 +40,7 @@ export interface MediaInfo {
   rotation: number;
   videoCodec: string;
   audioCodec: string | null;
+  hdr?: "arib-std-b67" | "smpte2084" | null;
 }
 
 export type RunResult =
@@ -46,7 +57,9 @@ export type JobError =
   | "too_big_dimensions"
   | "ffmpeg_failed"
   | "timeout"
-  | "output_failed";
+  | "output_failed"
+  | "storage_failed" // the original could not be fetched: may pass
+  | "upload_missing"; // the original is not in storage
 
 /** Languages the transcription picker offers. The provider takes more; we add them when they are tested on real clips. */
 export const TRANSCRIBE_LANGUAGES = ["en", "sw"] as const;

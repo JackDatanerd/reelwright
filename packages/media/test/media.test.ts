@@ -68,7 +68,8 @@ describe("parseProbe", () => {
     expect(parseProbe(probe({}, String(LIMITS.maxDurationSec + 1)))).toEqual({ ok: false, error: "too_long" });
     expect(parseProbe(probe({ width: 9000 }))).toEqual({ ok: false, error: "too_big_dimensions" });
     expect(parseProbe({ ...probe(), format: { duration: "5", format_name: "hls" } })).toEqual({ ok: false, error: "not_video" });
-    expect(parseProbe(probe({}, "N/A"))).toEqual({ ok: false, error: "probe_failed" });
+    // No length in the header (a browser recording) is not an error: the worker measures the decoded file.
+    expect(parseProbe(probe({}, "N/A"))).toMatchObject({ ok: true, info: { durationMs: 0 } });
     expect(parseProbe(null)).toEqual({ ok: false, error: "probe_failed" });
     expect(parseProbe({})).toEqual({ ok: false, error: "probe_failed" });
   });

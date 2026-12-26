@@ -1,11 +1,13 @@
-import type { JobMessage } from "@reelwright/media";
-import { assetPrefix, keys } from "@reelwright/media";
+import type { JobMessage, RunResult } from "@reelwright/media";
+import { assetPrefix, isPending, keys } from "@reelwright/media";
 import type { Deps } from "./env";
 import { handleFaces } from "./faces";
 import { handleTranscribe } from "./transcribe";
-import { claimJob } from "./dispatch";
+import { carryOn, take } from "./dispatch";
 
-const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "too_long", "too_big_dimensions"]);
+const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "too_long", "too_big_dimensions", "upload_missing",
+  "timeout", // a second run of the same file would take just as long
+]);
 export const MAX_ATTEMPTS = 3;
 
 export type Outcome = "ack" | "retry";
@@ -16,20 +18,26 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   if (!job) return "ack"; // deleted meanwhile (e.g. project removed)
   if (job.status === "done" || job.status === "failed") return "ack"; // duplicate delivery
   if (job.kind === "transcribe") return handleTranscribe(job, d);
-  if (job.kind === "faces") return handleFaces(job, d);
+  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true);
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
 
-  const attempt = job.attempts + 1;
-  if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  const held = await take("jobs", job, msg.cont === true, d);
+  if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  const { attempt } = held;
   await d.db.updateAsset(asset.id, { status: "processing" });
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
 
-  let result;
+  let result: RunResult;
   try {
     if (asset.source_etag && (await d.storage.head(keys.original(prefix, asset.ext)))?.etag !== asset.source_etag) {
       result = { ok: false as const, error: "probe_failed" as const }; // swapped or gone since the upload was accepted
-    } else result = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
+    } else {
+      const out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
+      if (!isPending(out)) result = out;
+      else if (await carryOn({ jobId: job.id }, held.startedMs, d)) return "ack";
+      else result = { ok: false, error: "timeout" };
+    }
   } catch (e) {
     result = { ok: false as const, error: "ffmpeg_failed" as const };
     console.error("runMedia threw", e instanceof Error ? e.message : "unknown");

@@ -3,6 +3,8 @@
  * and file paths are fixed names inside the job directory. User-supplied text
  * (filenames, metadata) never reaches a command line.
  */
+import { LIMITS } from "./limits";
+
 export const PROXY_FPS = 30;
 export const PROXY_HEIGHT = 720;
 export const WAVEFORM_PEAKS_PER_SEC = 50;
@@ -11,29 +13,58 @@ export const WAVEFORM_RATE = 8000;
 const COMMON = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"];
 // -protocol_whitelist file blocks network and concat tricks even if a container is misconfigured.
 const INPUT = (path: string) => ["-protocol_whitelist", "file", "-i", path];
+/** The demuxers an upload may be read with. FFmpeg refuses every other one before it parses a byte of the file. */
+export const SOURCE_FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav,ogg";
+/** A file the user uploaded (as opposed to one we wrote ourselves). */
+const SOURCE = (path: string) => ["-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-i", path];
 
 export function ffprobeArgs(path: string): string[] {
-  return ["-v", "error", "-protocol_whitelist", "file", "-print_format", "json", "-show_streams", "-show_format", path];
+  return ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-print_format", "json", "-show_streams", "-show_format", path];
 }
+
+/**
+ * Audio and video in one file need not start together, and a recording can have holes in its sound. Raw samples and a
+ * single-stream file cannot carry either, so the silence is written out: sample 0 is always the start of the file.
+ */
+const audioFromZero = (rate: number): string => `aresample=${rate}:async=1:first_pts=0`;
+
+/** Nothing is decoded past this, whatever the file's header claims. Just over the limit, so "too long" can be told apart. */
+export const MAX_DECODE_SEC = LIMITS.maxDurationSec + 1;
+const CAP = ["-t", String(MAX_DECODE_SEC)];
+
+/** The transfer curve of an HDR source (HLG or PQ). */
+export type HdrTransfer = "arib-std-b67" | "smpte2084";
+
+/** HDR picture to ordinary BT.709, so phone HDR footage is not washed out. Needs zscale (libzimg) and even dimensions. */
+export const tonemapFilter = (trc: HdrTransfer): string =>
+  `zscale=tin=${trc}:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`;
+
+/** Make pixels square (anamorphic sources). A no-op when they already are. */
+const SQUARE = "scale=w='max(2,round(iw*sar))':h=ih,setsar=1";
 
 /**
  * Proxy: H.264 + AAC, constant 30 fps, short side <= 720, rotation baked in (ffmpeg autorotates),
  * square pixels, even dimensions, keyframe every 1 s and faststart so browsers can seek.
  * Constant frame rate keeps preview time = media time (SPEC 7 "normalise frame rate").
  */
-export function proxyArgs(input: string, output: string): string[] {
+export function proxyArgs(input: string, output: string, o: { hdr?: HdrTransfer | null } = {}): string[] {
+  // One scale from the stored pixels to the display shape (sample aspect applied), short side <= 720, both sides even.
+  const k = `min(1,${PROXY_HEIGHT}/min(iw*sar,ih))`;
   const vf = [
-    `scale='if(gt(iw,ih),-2,min(${PROXY_HEIGHT},iw))':'if(gt(iw,ih),min(${PROXY_HEIGHT},ih),-2)'`,
+    `scale=w='max(2,2*trunc(iw*sar*${k}/2+0.5))':h='max(2,2*trunc(ih*${k}/2+0.5))'`,
     "setsar=1",
-    `fps=${PROXY_FPS}`,
+    ...(o.hdr ? [tonemapFilter(o.hdr)] : []),
+    `fps=fps=${PROXY_FPS}:start_time=0`,
     "format=yuv420p",
   ].join(",");
   return [
     ...COMMON,
-    ...INPUT(input),
+    ...SOURCE(input),
     "-map", "0:v:0",
     "-map", "0:a:0?",
     "-vf", vf,
+    "-af", audioFromZero(48000),
+    ...CAP,
     "-c:v", "libx264",
     "-preset", "veryfast",
     "-crf", "26",
@@ -51,17 +82,17 @@ export function proxyArgs(input: string, output: string): string[] {
 
 /** Audio for transcription and later processing: 48 kHz mono AAC. No loudness change yet (Session 10). */
 export function audioArgs(input: string, output: string): string[] {
-  return [...COMMON, ...INPUT(input), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "48000", "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", output];
+  return [...COMMON, ...SOURCE(input), "-map", "0:a:0", "-vn", "-af", audioFromZero(48000), "-ac", "1", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", output];
 }
 
 /** Session 13: a playable copy of a music file for the preview: 48 kHz stereo AAC (the picture of a cover, if any, is dropped). */
 export function musicPreviewArgs(input: string, output: string): string[] {
-  return [...COMMON, ...INPUT(input), "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
+  return [...COMMON, ...SOURCE(input), "-map", "0:a:0", "-vn", "-af", audioFromZero(48000), "-ac", "2", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
 }
 
 /** Raw mono s16le at WAVEFORM_RATE, read from stdout and reduced to peaks in code. */
 export function waveformPcmArgs(input: string): string[] {
-  return [...COMMON, ...INPUT(input), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", String(WAVEFORM_RATE), "-f", "s16le", "pipe:1"];
+  return [...COMMON, ...SOURCE(input), "-map", "0:a:0", "-vn", "-af", audioFromZero(WAVEFORM_RATE), "-ac", "1", "-ar", String(WAVEFORM_RATE), ...CAP, "-f", "s16le", "pipe:1"];
 }
 
 /** Reduce 16-bit little-endian mono PCM to min/max-free absolute peaks in 0..255, one per 1/50 s. */
@@ -120,6 +151,8 @@ export interface ExportSegmentInput {
   fx?: readonly SegmentFx[];
   /** Session 21. B-roll laid over this segment's picture (never its sound). Each is one more input. */
   broll?: readonly SegmentBroll[];
+  /** The original is HDR: its picture is tone-mapped to SDR. */
+  hdr?: HdrTransfer;
 }
 export interface SegmentBroll {
   /** Local file of the B-roll video. */
@@ -131,6 +164,7 @@ export interface SegmentBroll {
   srcStartMs: number;
   /** The whole picture with black bars; absent = fill the frame (centre crop). */
   fit?: boolean;
+  hdr?: HdrTransfer;
 }
 
 const num = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""));
@@ -171,7 +205,7 @@ function coverCropFilter(s: ExportSegmentInput, W: number, H: number): string {
   const y = s.crop!.some((k) => k.y !== undefined)
     ? `max(0,min(ih-${H},(${cropCentreExpr(s.crop!.map((k) => ({ t: k.t, x: k.y ?? 5000 })), s.srcStartMs)})*ih/10000-${H / 2}))`
     : `max(0,(ih-${H})/2)`;
-  return `scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1`;
+  return `${SQUARE},scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1${s.hdr ? `,${tonemapFilter(s.hdr)}` : ""}`;
 }
 /** One stretch of a speed curve: core's `speedPieces` gives these (this package does not depend on core). */
 export interface SpeedCurvePiece { from: number; to: number; out: number; v0: number; slope: number }
@@ -280,6 +314,13 @@ export interface ExportShape { width: number; height: number; fps: number }
 
 const sec = (ms: number): string => (ms / 1000).toFixed(3);
 
+/**
+ * Restart timestamps at zero for a cut that began at `fromSec`. Normally the first frame IS the start. When the source
+ * has no picture there (a video stream that starts after the sound), the gap is kept, so picture and sound stay
+ * together; `fps=...:start_time=0` then holds the first frame over it.
+ */
+const restart = (fromSec: string): string => `setpts='if(gt(STARTPTS*TB-${fromSec},0.05),PTS-${fromSec}/TB,PTS-STARTPTS)'`;
+
 /** Segments rendered by one FFmpeg run. Each is its own decoder, so this bounds memory however many cuts there are. */
 export const EXPORT_BATCH_SEGMENTS = 40;
 export const AUDIO_RATE = 48000;
@@ -314,11 +355,13 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     // The input is opened `leadMs` early so the crossfade has sound to blend; the picture starts at the real span.
     // Fit (no crop path): scale to fit with black bars, then constant fps. Fill: constant fps FIRST (so the crop is worked out for
     // each output frame, and fewer frames are scaled), then cover scale and crop.
-    const fit = `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`;
+    const tone = s.hdr ? `,${tonemapFilter(s.hdr)}` : "";
+    const fit = `${SQUARE},scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic${tone},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`;
+    const rate = `fps=fps=${fps}:start_time=0`;
     // Session 22: a sped piece is cropped on its SOURCE frames (the path is in source time), then retimed, then sampled.
     const picture = s.speed
-      ? `setpts=PTS-STARTPTS,${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',fps=${fps},`
-      : `trim=start=${sec(s.leadMs)},setpts=PTS-STARTPTS,` + (s.crop ? `fps=${fps},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},fps=${fps},`);
+      ? `${restart("0")},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
+      : `trim=start=${sec(s.leadMs)},${restart(sec(s.leadMs))},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`);
     const voice =
       `[${i}:v:0]` + picture +
       `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p`;
@@ -331,10 +374,11 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
       parts.push(`${voice},settb=1/${fps},setpts=N[p${i}]`);
       let under = `p${i}`;
       s.broll.forEach((b, k) => {
-        const shape = b.fit
-          ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
-          : `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H}`;
-        parts.push(`[${brollInput++}:v:0]setpts=PTS-STARTPTS,fps=${fps},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p,settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
+        const tonemap = b.hdr ? `,${tonemapFilter(b.hdr)}` : "";
+        const shape = SQUARE + "," + (b.fit
+          ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic${tonemap},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
+          : `scale=${W}:${H}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=bicubic,crop=${W}:${H}${tonemap}`);
+        parts.push(`[${brollInput++}:v:0]${restart("0")},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p,settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
         const out = `u${i}_${k}`;
         parts.push(`[${under}][b${i}_${k}]overlay=0:0:eof_action=pass:format=yuv420[${out}]`);
         under = out;
@@ -343,7 +387,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     }
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
     const source = s.speed?.sound !== undefined ? `[${soundInput++}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,`
-      : s.hasAudio && !s.speed ? `[${i}:a:0]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
+      : s.hasAudio && !s.speed ? `[${i}:a:0]${audioFromZero(AUDIO_RATE)},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
     parts.push(`${source}atrim=end_sample=${len},asetpts=PTS-STARTPTS[a${i}]`);
     videoIn.push(`[v${i}]`);
   });
@@ -369,11 +413,11 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
   for (const s of segs) {
     // A little extra so the cut to whole frames is made by the graph, not by running out of input.
     // A sped piece needs only its picture from the video, and as much source as it covers.
-    if (s.speed) inputs.push("-ss", sec(s.srcStartMs), "-t", sec(s.speed.srcEndMs - s.srcStartMs + 1000), ...INPUT(s.path));
-    else inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...INPUT(s.path));
+    if (s.speed) inputs.push("-ss", sec(s.srcStartMs), "-t", sec(s.speed.srcEndMs - s.srcStartMs + 1000), ...SOURCE(s.path));
+    else inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...SOURCE(s.path));
   }
   for (const s of segs) {
-    for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs), "-t", sec(((b.to - b.from) * 1000) / o.fps + 500), ...INPUT(b.path));
+    for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs), "-t", sec(((b.to - b.from) * 1000) / o.fps + 500), ...SOURCE(b.path));
   }
   for (const s of segs) if (s.speed?.sound !== undefined) inputs.push("-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", s.speed.sound);
   inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");
@@ -510,7 +554,7 @@ export function musicMixArgs(voice: string, music: string, curve: string, output
   return [
     ...COMMON,
     ...INPUT(voice),
-    ...INPUT(music),
+    ...SOURCE(music),
     "-protocol_whitelist", "file", "-f", "f32le", "-ar", String(o.curveHz), "-ac", "1", "-i", curve,
     "-filter_complex", parts.join(";"),
     "-map", "[a]", "-c:a", "pcm_s24le", output,
@@ -535,5 +579,5 @@ export function sfxMixArgs(base: string, effects: string, output: string, o: { t
 
 /** Session 22: the source sound of one sped piece, as raw stereo f32le at AUDIO_RATE, ready to be stretched. */
 export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number }): string[] {
-  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...INPUT(input), "-map", "0:a:0", "-af", `aresample=${AUDIO_RATE},aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
+  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...SOURCE(input), "-map", "0:a:0", "-af", `${audioFromZero(AUDIO_RATE)},aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
 }

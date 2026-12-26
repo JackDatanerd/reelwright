@@ -1,6 +1,6 @@
 import type { AssetRow, NewAsset, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
-import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult } from "@reelwright/media";
-import { LIMITS } from "@reelwright/media";
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, Pending } from "@reelwright/media";
+import { LIMITS, TRANSIENT_JOB_ERRORS } from "@reelwright/media";
 import type { TranscribeRequest, TranscriptResult } from "@reelwright/core";
 
 export const U1 = "11111111-1111-4111-8111-111111111111";
@@ -68,12 +68,13 @@ export function makeWorld() {
     async userAsset(token, aid) { const u = uidOf(token); return assets.find((a) => a.id === aid && a.owner_id === u) ?? null; },
     // Stand-in for the reserve_asset function: check and insert with nothing in between.
     async reserveAsset(a) {
-      const used = assets.filter((x) => x.owner_id === a.owner_id && x.status !== "failed").reduce((n, x) => n + x.size_bytes, 0);
+      const used = assets.filter((x) => x.owner_id === a.owner_id && (x.status !== "failed" || (TRANSIENT_JOB_ERRORS as readonly string[]).includes(x.error ?? ""))).reduce((n, x) => n + x.size_bytes, 0);
       if (used + a.size_bytes > LIMITS.maxUserStorageBytes) return { code: "storage_quota" };
       if (assets.filter((x) => x.project_id === a.project_id).length >= LIMITS.maxAssetsPerProject) return { code: "too_many_assets" };
       return { code: "ok", asset: addAsset(a) };
     },
     async markUploaded(aid, etag) { const a = assets.find((x) => x.id === aid); if (a?.status !== "uploading") return false; a.status = "uploaded"; a.source_etag = etag; return true; },
+    async retryAsset(aid) { const a = assets.find((x) => x.id === aid); if (a?.status !== "failed") return false; a.status = "uploaded"; a.error = null; return true; },
     async deleteAsset(aid) { const i = assets.findIndex((x) => x.id === aid); if (i >= 0) assets.splice(i, 1); },
     async deleteUser(uid) { deletedUsers.push(uid); },
     async spend(owner, kind, amount, limit) {
@@ -81,8 +82,8 @@ export function makeWorld() {
       const row = { id: id(), owner, kind, amount }; spends.push(row); return row.id;
     },
     async unspend(sid) { const i = spends.findIndex((x) => x.id === sid); if (i >= 0) spends.splice(i, 1); },
-    async claimJob(jid, attempts) { const j = jobs.find((x) => x.id === jid); if (!j || j.attempts !== attempts || (j.status !== "queued" && !stale.has(jid))) return false; stale.delete(jid); j.status = "running"; j.attempts = attempts + 1; return true; },
-    async claimExport(eid, attempts) { const e = exportRows.find((x) => x.id === eid); if (!e || e.attempts !== attempts || (e.status !== "queued" && !stale.has(eid))) return false; stale.delete(eid); e.status = "running"; e.attempts = attempts + 1; return true; },
+    async claimJob(jid, attempts, _lease, startedAt) { const j = jobs.find((x) => x.id === jid); if (!j || j.attempts !== attempts || (j.status !== "queued" && !stale.has(jid))) return false; stale.delete(jid); j.status = "running"; j.attempts = attempts + 1; j.started_at = startedAt; return true; },
+    async claimExport(eid, attempts, _lease, startedAt) { const e = exportRows.find((x) => x.id === eid); if (!e || e.attempts !== attempts || (e.status !== "queued" && !stale.has(eid))) return false; stale.delete(eid); e.status = "running"; e.attempts = attempts + 1; e.started_at = startedAt; return true; },
     async updateIfUnchanged(table, row, patch) {
       const t = (table === "jobs" ? jobs : exportRows).find((x) => x.id === row.id);
       if (!t || t.status !== row.status || t.attempts !== row.attempts) return false;
@@ -163,11 +164,11 @@ export function makeWorld() {
     async presignGet(key, ttl, name) { signed.push({ op: "get", key, ttl }); return `https://r2.test/${key}?sig=get${name ? `&name=${name}` : ""}`; },
   };
   const runs: RunRequest[] = [];
-  let runner: (r: RunRequest) => Promise<RunResult> = async () => { throw new Error("no runner"); };
+  let runner: (r: RunRequest) => Promise<RunResult | Pending> = async () => { throw new Error("no runner"); };
   const exportRuns: ExportRequest[] = [];
-  let exportRunner: (r: ExportRequest) => Promise<ExportRunResult> = async () => { throw new Error("no export runner"); };
+  let exportRunner: (r: ExportRequest) => Promise<ExportRunResult | Pending> = async () => { throw new Error("no export runner"); };
   const faceRuns: FacesRequest[] = [];
-  let faceRunner: (r: FacesRequest) => Promise<FacesRunResult> = async () => { throw new Error("no faces runner"); };
+  let faceRunner: (r: FacesRequest) => Promise<FacesRunResult | Pending> = async () => { throw new Error("no faces runner"); };
   const deps: Deps = {
     now: () => 1_700_000_000_000,
     verifyUser: async (t) => uidOf(t),

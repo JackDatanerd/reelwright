@@ -44,15 +44,21 @@ export class GateStorage implements Storage {
     if (!c.ok) throw new Error(`upload_failed_${c.status}`);
     const { uploadId } = (await c.json()) as { uploadId: string };
     const parts: { partNumber: number; etag: string }[] = [];
-    let n = 0;
-    for await (const chunk of chunks(src, PART_BYTES)) {
-      n++;
-      const p = await this.fetchImpl(this.url(key, `?mpu=part&id=${encodeURIComponent(uploadId)}&n=${n}`), { method: "PUT", body: chunk });
-      if (!p.ok) throw new Error(`upload_failed_${p.status}`);
-      parts.push((await p.json()) as { partNumber: number; etag: string });
+    try {
+      let n = 0;
+      for await (const chunk of chunks(src, PART_BYTES)) {
+        n++;
+        const p = await this.fetchImpl(this.url(key, `?mpu=part&id=${encodeURIComponent(uploadId)}&n=${n}`), { method: "PUT", body: chunk });
+        if (!p.ok) throw new Error(`upload_failed_${p.status}`);
+        parts.push((await p.json()) as { partNumber: number; etag: string });
+      }
+      const d = await this.fetchImpl(this.url(key, `?mpu=complete&id=${encodeURIComponent(uploadId)}`), { method: "POST", body: JSON.stringify({ parts }) });
+      if (!d.ok) throw new Error(`upload_failed_${d.status}`);
+    } catch (e) {
+      // Leave no half-uploaded parts behind. The first error is the one worth reporting.
+      try { await this.fetchImpl(this.url(key, `?mpu=abort&id=${encodeURIComponent(uploadId)}`), { method: "DELETE" }); } catch { /* R2 expires it */ }
+      throw e;
     }
-    const d = await this.fetchImpl(this.url(key, `?mpu=complete&id=${encodeURIComponent(uploadId)}`), { method: "POST", body: JSON.stringify({ parts }) });
-    if (!d.ok) throw new Error(`upload_failed_${d.status}`);
   }
 }
 
@@ -82,7 +88,9 @@ export class LocalStorage implements Storage {
     if (!p.startsWith(resolve(this.root))) throw new Error("key_not_allowed");
     return p;
   }
-  async download(key: string, dest: string) { await copyFile(this.path(key), dest); }
+  async download(key: string, dest: string) {
+    await copyFile(this.path(key), dest);
+  }
   async upload(key: string, src: string) { const p = this.path(key); await mkdir(dirname(p), { recursive: true }); await copyFile(src, p); }
   async uploadBytes(key: string, bytes: Uint8Array) { const p = this.path(key); await mkdir(dirname(p), { recursive: true }); await writeFile(p, bytes); }
 }

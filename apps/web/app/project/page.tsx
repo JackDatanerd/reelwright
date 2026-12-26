@@ -14,6 +14,19 @@ export default function ProjectPage() {
   return <Suspense fallback={<main className="page"><p className="muted">Loading…</p></main>}><Inner /></Suspense>;
 }
 
+/** Failures that were not the file's fault (TRANSIENT_JOB_ERRORS on the server). */
+const RETRYABLE = new Set(["ffmpeg_failed", "storage_failed", "output_failed", "timeout"]);
+
+/** Repeats a call that did not get through (no connection, or the server failed). */
+async function retrying<T>(call: () => Promise<T>, tries = 3): Promise<T> {
+  for (let n = 1; ; n++) {
+    try { return await call(); } catch (e) {
+      if (n >= tries || (e instanceof ApiError && e.status < 500)) throw e;
+      await new Promise((r) => setTimeout(r, 1000 * n));
+    }
+  }
+}
+
 function Inner() {
   const id = useSearchParams().get("id") ?? "";
   const [name, setName] = useState<string | null>(null);
@@ -68,7 +81,8 @@ function Inner() {
       pending = u.assetId;
       await putFile(u.uploadUrl, f, u.headers, setProgress);
       pending = null;
-      await api(`/api/assets/${u.assetId}/complete`, { method: "POST" });
+      // The file is up. A lost answer here must not strand it, and the call is safe to repeat.
+      await retrying(() => api(`/api/assets/${u.assetId}/complete`, { method: "POST" }));
       await load();
     } catch (e) {
       // A file that did not arrive must not keep its space. (If this fails too, it is cleared after a day.)
@@ -99,6 +113,12 @@ function Inner() {
       window.location.reload();
     } catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
   }
+  async function retry(a: Asset) {
+    setMsg("");
+    try { await api(`/api/assets/${a.id}/retry`, { method: "POST" }); await load(); }
+    catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
+  }
+  const retryButton = (a: Asset) => RETRYABLE.has(a.error ?? "") && <> <button className="secondary" aria-label={`Try ${a.filename} again`} onClick={() => void retry(a)}>Try again</button></>;
   const deleteButton = (a: Asset) => <button className="secondary" aria-label={`Delete ${a.filename}`} onClick={() => void remove(a)}>Delete</button>;
 
   async function makeDraft(a: Asset) {
@@ -163,7 +183,7 @@ function Inner() {
           <li key={a.id}>
             <span>{a.filename}</span>
             <span>{a.status === "ready" ? <span className="muted">Ready. Choose it under Music in the inspector.</span>
-              : a.status === "failed" ? <span className="error">{explainMusic(a.error ?? "", explain)}</span>
+              : a.status === "failed" ? <><span className="error">{explainMusic(a.error ?? "", explain)}</span>{retryButton(a)}</>
               : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>} {deleteButton(a)}</span>
           </li>
         ))}
@@ -183,7 +203,7 @@ function Inner() {
                 {drafting?.assetId === a.id ? <span className="muted" role="status">{drafting.stage === "transcribing" ? "Draft: transcribing…" : "Draft: looking for faces…"}</span>
                   : <button disabled={!!drafting || a.has_audio === false || pasted(a.id)} title={pasted(a.id) ? "This clip's script came from an SRT. A draft needs a transcription." : a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
                 <button onClick={() => play(a.id)}>Play</button></span>
-                : a.status === "failed" ? <span className="error">{explain(a.error ?? "")}</span>
+                : a.status === "failed" ? <><span className="error">{explain(a.error ?? "")}</span>{retryButton(a)}</>
                 : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>}
               {" "}{deleteButton(a)}
             </span>

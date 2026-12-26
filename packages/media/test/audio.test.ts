@@ -45,9 +45,11 @@ describe("parseAudioProbe", () => {
     expect(parseAudioProbe(probe({ streams: [cover] }))).toEqual({ ok: false, error: "no_audio_stream" });
     expect(parseAudioProbe(probe({ format: "hls" }))).toEqual({ ok: false, error: "not_audio" });
     expect(parseAudioProbe(probe({ format: "matroska,webm" }))).toEqual({ ok: false, error: "not_audio" });
-    expect(parseAudioProbe(probe({ duration: String(AUDIO_LIMITS.maxDurationSec + 1) }))).toEqual({ ok: false, error: "too_long" });
-    expect(parseAudioProbe(probe({ duration: "N/A" }))).toEqual({ ok: false, error: "probe_failed" });
-    expect(parseAudioProbe(probe({ duration: "0" }))).toEqual({ ok: false, error: "probe_failed" });
+    expect(parseAudioProbe(probe({ format: "wav", duration: String(AUDIO_LIMITS.maxDurationSec + 1) }))).toEqual({ ok: false, error: "too_long" });
+    // An mp3's claimed length can be a guess, and none may be claimed: the worker measures the sound.
+    expect(parseAudioProbe(probe({ duration: String(AUDIO_LIMITS.maxDurationSec + 1) }))).toMatchObject({ ok: true });
+    expect(parseAudioProbe(probe({ duration: "N/A" }))).toMatchObject({ ok: true, info: { durationMs: 0 } });
+    expect(parseAudioProbe(probe({ duration: "0" }))).toMatchObject({ ok: true, info: { durationMs: 0 } });
     expect(parseAudioProbe(null)).toEqual({ ok: false, error: "probe_failed" });
     expect(parseAudioProbe({})).toEqual({ ok: false, error: "probe_failed" });
   });

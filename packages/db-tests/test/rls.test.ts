@@ -448,6 +448,27 @@ describe("API hardening", () => {
     await db.exec(`delete from auth.users where id='${C}'`);
     expect(await count()).toBe(before + 8);
   });
+  it("keeps and counts the file of a clip that failed for a passing reason; removes it otherwise", async () => {
+    const E2 = "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0";
+    await db.exec(`insert into auth.users (id) values ('${E2}')`);
+    const pid = await one(`insert into projects (owner_id,name) values ('${E2}','r') returning id as v`);
+    const add = () => one<{ code: string; asset: { id: string } }>(`select reserve_asset('${pid}','${E2}','f','video/mp4',60,'mp4','video',100,50) as v`);
+    const queued = () => one<number>(`select count(*)::int as v from storage_deletions where prefix like 'u/${E2}/%'`);
+    for (const code of ["ffmpeg_failed", "storage_failed", "output_failed", "timeout"]) {
+      const a = await add();
+      expect(a.code).toBe("ok");
+      await db.exec(`update assets set status='failed', error='${code}' where id='${a.asset.id}'`);
+      expect(await queued()).toBe(0);
+      expect((await add()).code).toBe("storage_quota"); // still stored, still counted
+      await db.exec(`delete from assets where id='${a.asset.id}'`);
+      await db.exec(`delete from storage_deletions where prefix like 'u/${E2}/%'`);
+    }
+    const bad = await add();
+    await db.exec(`update assets set status='failed', error='not_video' where id='${bad.asset.id}'`);
+    expect(await queued()).toBe(2);
+    expect((await add()).code).toBe("ok");
+    await as(null, "service_role", `select spend('${E2}','retry',1,5)`);
+  });
   it("stops at 100 projects, and an update moves touched_at", async () => {
     const D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     await db.exec(`insert into auth.users (id) values ('${D}')`);

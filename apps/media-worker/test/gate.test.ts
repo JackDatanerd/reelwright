@@ -27,6 +27,7 @@ function fakeBucket() {
     return {
       uploadId: id,
       async uploadPart(n: number, v: ArrayBuffer | Uint8Array) { mpu.get(id)!.set(n, new Uint8Array(v)); return { partNumber: n, etag: `e${n}` }; },
+      async abort() { mpu.delete(id); },
       async complete(parts: { partNumber: number }[]) {
         const m = mpu.get(id)!; const all = parts.map((p) => m.get(p.partNumber)!);
         const out = new Uint8Array(all.reduce((a, b) => a + b.length, 0)); let o = 0; for (const a of all) { out.set(a, o); o += a.length; }
@@ -70,6 +71,25 @@ describe("storage gate + GateStorage client", () => {
       const got = store.get(keys.proxy(prefix))!;
       expect(got.length).toBe(big.length);
       expect(Buffer.compare(Buffer.from(got), big)).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it("a multipart upload that fails part way is dropped", async () => {
+    const { bucket, store } = fakeBucket();
+    const calls: string[] = [];
+    const inner = gateFetch(bucket);
+    const f: typeof fetch = async (input, init) => {
+      const u = new URL(input as string);
+      calls.push(`${init?.method} ${u.searchParams.get("mpu") ?? ""}`);
+      if (u.searchParams.get("mpu") === "part") return new Response("no", { status: 500 });
+      return inner(input, init);
+    };
+    const dir = mkdtempSync(join(tmpdir(), "gate-"));
+    try {
+      writeFileSync(join(dir, "big.mp4"), Buffer.alloc(50 * 1024 * 1024 + 1));
+      await expect(new GateStorage("http://storage.internal", f).upload(keys.proxy(prefix), join(dir, "big.mp4"), "video/mp4")).rejects.toThrow("upload_failed_500");
+      expect(calls).toEqual(["POST create", "PUT part", "DELETE abort"]);
+      expect(store.has(keys.proxy(prefix))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 
@@ -136,9 +156,11 @@ describe("export gate (Session 8): the container reads exactly the plan and the 
     for (const k of [planKey, ...inputs, foreign, keys.exportSrt(ex), keys.exportVtt(ex), otherExport, sameProjectUnlisted]) {
       expect(await call(bucket, "PUT", k, "", "x"), k).toBe(403);
       expect(await call(bucket, "POST", k, "?mpu=create"), k).toBe(403);
-      expect(await call(bucket, "DELETE", k), k).toBe(405);
+      expect(await call(bucket, "DELETE", k), k).toBe(403);
+      expect(await call(bucket, "DELETE", k, "?mpu=abort&id=x"), k).toBe(403);
     }
     expect(store.size).toBe(0);
+    expect(await call(bucket, "DELETE", keys.exportVideo(ex))).toBe(405); // objects cannot be deleted, only an upload dropped
     expect(await call(bucket, "PUT", keys.exportVideo(ex), "", "x")).toBe(200);
     expect(await call(bucket, "POST", keys.exportVideo(ex), "?mpu=create")).toBe(200);
   });

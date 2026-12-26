@@ -19,7 +19,7 @@ function depsFor(env: Env): Deps {
     verifyUser: db.verifyUser,
     db,
     storage: createStore({ accountId: env.R2_ACCOUNT_ID, bucketName: env.R2_BUCKET_NAME, accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY, bucket: env.BUCKET }),
-    enqueue: async (m) => { await env.MEDIA_QUEUE.send(m); },
+    enqueue: async (m, delaySec) => { await env.MEDIA_QUEUE.send(m, delaySec ? { delaySeconds: delaySec } : undefined); },
     runMedia: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).run(req),
     runExport: (req) => env.MEDIA_CONTAINER.getByName(req.exportId).runExport(req),
     runFaces: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).runFaces(req),

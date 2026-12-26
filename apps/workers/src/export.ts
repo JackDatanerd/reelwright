@@ -1,8 +1,8 @@
 import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, SFX_MAX_MS, toSrt, toVtt, type Project, type Ratio, type TextOf } from "@reelwright/core";
-import { assetPrefix, exportPrefix, keys, type ExportError, type ExportMessage } from "@reelwright/media";
+import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps } from "./env";
-import { claimExport } from "./dispatch";
+import { carryOn, take } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
@@ -34,8 +34,9 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   const row = await d.db.getExport(msg.exportId);
   if (!row) return "ack"; // project deleted meanwhile
   if (row.status === "done" || row.status === "failed") return "ack"; // duplicate delivery
-  const attempt = row.attempts + 1;
-  if (!(await claimExport(row, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  const held = await take("exports", row, msg.cont === true, d);
+  if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  const { attempt } = held;
 
   let video: { bytes: number; durationMs: number } | null = null;
   let code: ExportError | null = null;
@@ -80,6 +81,10 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
     } catch (e) {
       console.error("runExport threw", e instanceof Error ? e.message : "unknown");
       throw new Stop("ffmpeg_failed");
+    }
+    if (isPending(result)) {
+      if (await carryOn({ exportId: row.id }, held.startedMs, d)) return "ack";
+      throw new Stop("timeout");
     }
     if (!result.ok) throw new Stop(result.error);
     // Believe the file, not the message: it must be in storage.

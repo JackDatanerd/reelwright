@@ -9,14 +9,19 @@ export const LIMITS = {
   playbackTtlSec: 60 * 60, // playback URL lifetime
   maxWidth: 4096,
   maxHeight: 4096,
-  /** Below the queue consumer's 15-minute wall limit, so a slow run is recorded as a timeout instead of being killed. */
-  ffmpegTimeoutSec: 13 * 60,
+  /** One FFmpeg run (one whole export) in the container. It may outlast a queue delivery: see jobWaitSec. */
+  ffmpegTimeoutSec: 30 * 60,
+  /** How long one queue delivery waits for the container before handing over to the next (its wall limit is 15 min). */
+  jobWaitSec: 10 * 60,
+  /** One attempt of a job or export, across all its deliveries. */
+  maxJobSec: 45 * 60,
   /** A "running" row older than this has no consumer left (15-minute limit plus a margin). */
   runningLeaseSec: 16 * 60,
   /** Daily limits per user (rolling 24 hours) for work that costs money. */
   maxTranscribeMsPerDay: 120 * 60 * 1000,
   maxFaceRunsPerDay: 40,
   maxExportsPerDay: 40,
+  maxMediaRetriesPerDay: 20,
   /** The Worker reads the whole audio file into memory to send it to the transcriber. */
   maxTranscribeAudioBytes: 40 * 1024 * 1024,
   /** Bodies of PUT /document are refused above this before parsing (matches DOCUMENT_LIMITS.maxBytes plus the envelope). */

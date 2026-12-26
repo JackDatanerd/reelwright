@@ -58,6 +58,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       });
     },
     async markUploaded(id, etag) { return patched(`assets?id=eq.${enc(id)}&status=eq.uploading`, { status: "uploaded", source_etag: etag }); },
+    async retryAsset(id) { return patched(`assets?id=eq.${enc(id)}&status=eq.failed`, { status: "uploaded", error: null }); },
     async deleteAsset(id) { await remove(`assets?id=eq.${enc(id)}`); },
     async deleteUser(id) {
       const r = await fetchImpl(`${url}/auth/v1/admin/users/${enc(id)}`, { method: "DELETE", headers: svc });

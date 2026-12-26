@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, sfxMixArgs, stretch,
-  type ExportRequest, type ExportRunResult, type ExportSegmentInput, type MixInput, type SegmentFx,
+  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, sfxMixArgs, stretch,
+  type ExportRequest, type ExportRunResult, type HdrTransfer, type ExportSegmentInput, type MixInput, type SegmentFx,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
 import { run } from "./exec";
@@ -131,6 +131,22 @@ function writeSfxTrack(output: string, voices: readonly SfxVoice[], total: numbe
 }
 
 /**
+ * How far the picture of a file goes, from its packets (ms from the start of the file). A header's duration cannot be
+ * used: a browser recording has none, and it can be wrong.
+ */
+async function pictureEndMs(path: string): Promise<number | null> {
+  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", "v:0", "-show_entries", "packet=pts_time:format=start_time", "-of", "json", path], { timeoutMs: 60_000, maxStdout: 16 * 1024 * 1024 });
+  if (r.timedOut || r.code !== 0) return null;
+  try {
+    const j = JSON.parse(r.stdout.toString("utf8")) as { packets?: Array<{ pts_time?: string }>; format?: { start_time?: string } };
+    let last = -Infinity;
+    for (const p of j.packets ?? []) { const t = Number(p.pts_time); if (t > last) last = t; }
+    const from = Number(j.format?.start_time ?? 0) || 0;
+    return Number.isFinite(last) ? Math.round((last - from) * 1000) + 1 : null;
+  } catch { return null; }
+}
+
+/**
  * Render one export: read the plan and the originals through the gate, draw the caption layer with the shared
  * renderer, let FFmpeg cut, concatenate, overlay and encode, then upload the one video.
  */
@@ -152,7 +168,9 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean; durationMs: number }>();
+    const local = new Map<string, { path: string; hasAudio: boolean; hdr: HdrTransfer | null }>();
+    const brollIds = new Set((plan.broll ?? []).map((b) => b.assetId));
+    const brollEnds = new Map<string, number>(); // how far each B-roll picture really goes (ms)
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
@@ -181,7 +199,12 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       }
       const info = parseProbe(json);
       if (!info.ok) return fail("input_failed");
-      local.set(id, { path, hasAudio: info.info.hasAudio, durationMs: info.info.durationMs });
+      local.set(id, { path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null });
+      if (brollIds.has(id)) {
+        const end = await pictureEndMs(path);
+        if (end === null) return fail("input_failed");
+        brollEnds.set(id, end);
+      }
     }
 
     // 3) Fonts, then the graph.
@@ -200,9 +223,9 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       }
       // Session 21: B-roll on this segment's frames. Past the end of its video there is nothing to lay over.
       const broll = brollRuns(plan.broll ?? [], frames, (k) => schedule.planTimeMs(schedule.segmentFirstFrame[i]! + k))
-        .filter((r) => r.srcStart < local.get(r.assetId)!.durationMs)
-        .map((r) => ({ path: local.get(r.assetId)!.path, from: r.from, to: r.to, srcStartMs: r.srcStart, ...(r.fit ? { fit: true } : {}) }));
-      return { path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
+        .filter((r) => r.srcStart < brollEnds.get(r.assetId)!)
+        .map((r) => { const b = local.get(r.assetId)!; return { path: b.path, from: r.from, to: r.to, srcStartMs: r.srcStart, ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}) }; });
+      return { ...(l.hdr ? { hdr: l.hdr } : {}), path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -351,6 +374,6 @@ export async function exportSelfTest(fontDir: string): Promise<{ ok: true } | { 
   if (!/libx264/.test(text) || !/\baac\b/.test(text)) return { ok: false, reason: "ffmpeg lacks libx264 or aac" };
   const flt = await run("ffmpeg", ["-hide_banner", "-filters"], { timeoutMs: 20_000, maxStdout: 1 << 20 });
   const ft = flt.stdout.toString("utf8");
-  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "amix", "amultiply", "pan", "perspective", "gblur", "eq", "setpts"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
+  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "amix", "amultiply", "pan", "perspective", "gblur", "eq", "setpts", "zscale", "tonemap"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
   return { ok: true };
 }

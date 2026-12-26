@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
-import { LIMITS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
+import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { CommandLog, Deps } from "./env";
 import { dispatch } from "./dispatch";
 import { AuthUnavailable } from "./supabase";
@@ -93,6 +93,28 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!job) return c.json({ status: "uploaded", jobId: null }, 200);
     await dispatch(d, { jobId: job.id });
     return c.json({ status: "uploaded", jobId: job.id }, 202);
+  });
+
+  // Try a clip again after a failure that was not the file's fault (its file is still there).
+  app.post("/api/assets/:assetId/retry", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "failed") return c.json({ error: "not_failed" }, 409);
+    if (!(TRANSIENT_JOB_ERRORS as readonly string[]).includes(asset.error ?? "")) return c.json({ error: "not_retryable" }, 409);
+    const head = await d.storage.head(keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext));
+    if (!head || (asset.source_etag && head.etag !== asset.source_etag)) return c.json({ error: "upload_missing" }, 409);
+    const spent = await d.db.spend(asset.owner_id, "retry", 1, LIMITS.maxMediaRetriesPerDay);
+    if (!spent) return c.json({ error: "daily_limit" }, 429);
+    if (!(await d.db.retryAsset(asset.id))) {
+      await d.db.unspend(spent);
+      return c.json({ error: "not_failed" }, 409);
+    }
+    const job = await d.db.createJobIfNone(asset.id, asset.owner_id);
+    if (job) await dispatch(d, { jobId: job.id }); // none: a job is already live, or the sweeper will make one
+    return c.json({ status: "uploaded", jobId: job?.id ?? null }, 202);
   });
 
   // Delete one clip or sound. Its files go through the sweeper (a database trigger lists them).

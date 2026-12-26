@@ -49,7 +49,7 @@ describe("queue consumer", () => {
   });
   it("retry then success ends ready", async () => {
     let n = 0;
-    w.setRunner(async (r) => (++n === 1 ? { ok: false, error: "timeout" } : okResult(r.prefix)));
+    w.setRunner(async (r) => (++n === 1 ? { ok: false, error: "storage_failed" } : okResult(r.prefix)));
     expect(await handleJob({ jobId }, w.deps)).toBe("retry");
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(w.assets[0]!.status).toBe("ready");

@@ -1,5 +1,6 @@
 import { AUDIO_LIMITS, LIMITS } from "./limits";
 import type { JobError, MediaInfo } from "./jobs";
+import type { HdrTransfer } from "./ffmpeg";
 
 interface Stream {
   codec_type?: string;
@@ -9,6 +10,8 @@ interface Stream {
   avg_frame_rate?: string;
   r_frame_rate?: string;
   duration?: string;
+  sample_aspect_ratio?: string;
+  color_transfer?: string;
   disposition?: { attached_pic?: number };
   tags?: { rotate?: string };
   side_data_list?: { rotation?: number }[];
@@ -23,6 +26,8 @@ function parseRate(r: string | undefined): number {
   return n / d;
 }
 
+const saneFps = (n: number): number => (n > 480 ? 30 : n);
+
 function rotationOf(s: Stream): number {
   const side = s.side_data_list?.find((x) => typeof x.rotation === "number")?.rotation;
   const raw = side ?? (s.tags?.rotate !== undefined ? Number(s.tags.rotate) : 0);
@@ -30,10 +35,28 @@ function rotationOf(s: Stream): number {
   return ((Math.round(raw / 90) * 90) % 360 + 360) % 360;
 }
 
+/** Width of one stored pixel relative to its height ("4:3"); 1 when unknown. */
+function pixelAspect(s: Stream): number {
+  const [n, d] = (s.sample_aspect_ratio ?? "").split(":").map(Number);
+  return n && d && n > 0 && d > 0 ? n / d : 1;
+}
+
+const hdrOf = (s: Stream): HdrTransfer | null => (s.color_transfer === "arib-std-b67" || s.color_transfer === "smpte2084" ? s.color_transfer : null);
+
+/** The length the header claims, in seconds; 0 when it claims none (browser recordings) or nonsense. */
+function headerSeconds(...claims: Array<string | undefined>): number {
+  const n = Number(claims.find((c) => c !== undefined) ?? NaN);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 /**
  * Parse `ffprobe -print_format json -show_streams -show_format` output.
  * Display rotation: ffprobe reports the matrix rotation as negative for clockwise
  * phone clips; only multiples of 90 matter here, and 90/270 swap width and height.
+ * Width and height are the DISPLAY size (pixel aspect applied).
+ *
+ * `durationMs` is only what the header claims (0 = it says nothing). The header is not trusted: the media worker
+ * measures the decoded file and that number is the one stored. The early `too_long` here just saves the work.
  */
 export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok: false; error: JobError } {
   if (typeof json !== "object" || json === null) return { ok: false, error: "probe_failed" };
@@ -47,10 +70,10 @@ export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok:
   const a = j.streams.find((s) => s.codec_type === "audio");
   const rotation = rotationOf(v);
   const swap = rotation === 90 || rotation === 270;
-  const durSec = Number(j.format?.duration ?? v.duration ?? NaN);
-  if (!Number.isFinite(durSec) || durSec <= 0) return { ok: false, error: "probe_failed" };
-  const width = swap ? v.height : v.width;
-  const height = swap ? v.width : v.height;
+  const durSec = headerSeconds(j.format?.duration, v.duration);
+  const shown = Math.max(1, Math.round(v.width * pixelAspect(v)));
+  const width = swap ? v.height : shown;
+  const height = swap ? shown : v.height;
   if (width > LIMITS.maxWidth || height > LIMITS.maxHeight) return { ok: false, error: "too_big_dimensions" };
   if (durSec > LIMITS.maxDurationSec) return { ok: false, error: "too_long" };
   return {
@@ -59,11 +82,13 @@ export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok:
       durationMs: Math.round(durSec * 1000),
       width,
       height,
-      fps: Math.round((parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate)) * 1000) / 1000,
+      // A browser recording can report its clock rate (1000) as the frame rate.
+      fps: Math.round(saneFps(parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate)) * 1000) / 1000,
       hasAudio: !!a,
       rotation,
       videoCodec: v.codec_name ?? "unknown",
       audioCodec: a?.codec_name ?? null,
+      hdr: hdrOf(v),
     },
   };
 }
@@ -83,8 +108,8 @@ export function parseAudioProbe(json: unknown): { ok: true; info: MediaInfo } | 
   if (j.streams.some((s) => s.codec_type === "video" && !s.disposition?.attached_pic)) return { ok: false, error: "not_audio" };
   const a = j.streams.find((s) => s.codec_type === "audio");
   if (!a) return { ok: false, error: "no_audio_stream" };
-  const durSec = Number(j.format?.duration ?? a.duration ?? NaN);
-  if (!Number.isFinite(durSec) || durSec <= 0) return { ok: false, error: "probe_failed" };
-  if (durSec > AUDIO_LIMITS.maxDurationSec) return { ok: false, error: "too_long" };
+  const durSec = headerSeconds(j.format?.duration, a.duration);
+  // An mp3 without a header for it gets a guess from the first frame's bit rate, which can be far off either way.
+  if (!names.includes("mp3") && durSec > AUDIO_LIMITS.maxDurationSec) return { ok: false, error: "too_long" };
   return { ok: true, info: { durationMs: Math.round(durSec * 1000), width: 0, height: 0, fps: 0, hasAudio: true, rotation: 0, videoCodec: "none", audioCodec: a.codec_name ?? null } };
 }

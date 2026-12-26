@@ -238,7 +238,10 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
     return () => { cancelAnimationFrame(raf); brollEls().forEach((e) => e.pause()); both.forEach((e) => e.removeEventListener("error", onMediaError)); c.pause(); ctl.current = null; };
   }, []);
 
-  const seek = useCallback(async (ms: number) => { setProblem(null); const f = await ctl.current?.seek(ms); if (f) setTimelineMs(f.timelineMs); return f ?? null; }, []);
+  /** True once anything has moved the playhead, set at the moment of asking, before the video has loaded. */
+  const moved = useRef(false);
+  const hasMoved = useCallback(() => moved.current, []);
+  const seek = useCallback(async (ms: number) => { moved.current = true; setProblem(null); const f = await ctl.current?.seek(ms); if (f) setTimelineMs(f.timelineMs); return f ?? null; }, []);
   const play = useCallback(async () => { setProblem(null); await ctl.current?.play(); }, []);
   const pause = useCallback(() => { ctl.current?.setRate(1); setRateState(1); ctl.current?.pause(); }, []);
   const toggle = useCallback(() => (ctl.current?.playing ? pause() : void play()), [pause, play]);
@@ -248,5 +251,5 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   /** The controller's own answer, for key handling: the `playing` state above lags by a frame. */
   const isPlaying = useCallback(() => ctl.current?.playing ?? false, []);
 
-  return { video, video2, broll1, broll2, canvas, flash, blur, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, source, block, size };
+  return { video, video2, broll1, broll2, canvas, flash, blur, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, hasMoved, source, block, size };
 }

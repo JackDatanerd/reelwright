@@ -59,11 +59,13 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
   // The player is opened so that the canvas may read it; if storage does not allow that, it is opened again plainly.
   const video = useRef<HTMLVideoElement>(null);
   const picture = useRef<HTMLCanvasElement>(null);
-  const [readable, setReadable] = useState(true);
   const [frameAt, setFrameAt] = useState<number | null>(null); // the second the canvas holds
   const [coverProblem, setCoverProblem] = useState("");
   const url = done?.videoUrl ?? "";
-  useEffect(() => { setReadable(true); setFrameAt(null); setCoverProblem(""); }, [url]);
+  // Remembered by address, so a new video is tried as readable again with no reset that could undo a failure.
+  const [unreadable, setUnreadable] = useState("");
+  const readable = unreadable !== url;
+  useEffect(() => { setFrameAt(null); setCoverProblem(""); }, [url]);
   const cover: PublishCover | undefined = project.publish?.cover;
   const coverMs = cover && state === "current" ? coverTime(tm, cover) : null;
   const family = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16"))).font;
@@ -173,7 +175,7 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
           <ExportPanel ratio="9:16" projectId={projectId} ready={ready} whyNot={whyNot} savedVersion={savedVersion} keyNow={keyNow} onMeasured={onMeasured} onDone={setDone} />
           {done && (
             <video key={`${done.videoUrl} ${readable}`} ref={video} className="post-video" controls playsInline preload="metadata" src={done.videoUrl}
-              {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => readable && setReadable(false)} aria-label="Finished video" />
+              {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => readable && setUnreadable(url)} aria-label="Finished video" />
           )}
           {done?.durationMs != null && <p className="muted">{at(done.durationMs)}{done.videoBytes != null ? ` · ${formatBytes(done.videoBytes)}` : ""} · 1080 × 1920 MP4</p>}
           {shareable && done && (

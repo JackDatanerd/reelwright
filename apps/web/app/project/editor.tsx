@@ -279,7 +279,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   useEffect(() => {
     if (firstShown.current || raw || derived.segments.length === 0) return;
     firstShown.current = true;
-    void player.seek(0); // show the first frame and its caption
+    // This can run after a first click that came just after the same render: do not pull the playhead back.
+    if (!player.hasMoved()) void player.seek(0); // show the first frame and its caption
   }, [derived.segments, raw, player]);
 
   const listen = useCallback((s: CleanupSuggestion | null, fillers: CleanupSuggestion[] = []) => {

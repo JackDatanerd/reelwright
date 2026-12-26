@@ -138,6 +138,7 @@ describe("keys and the position control", () => {
 
   it("releasing the slider adds a key at the playhead (one undo step), and dragging alone changes nothing", async () => {
     await load(setReframeKeys(base(), base().sequence[0]!.id, [{ t: 0, x: 5000 }]).project);
+    await waitFor(() => expect(fitOf()).toBe("cover")); // the first frame is up: loading a video resets its clock
     clock(1200);
     await waitFor(() => expect(screen.getByTestId("time").textContent).toContain("0:01.2"));
     // A drag is many input events: none of them is an edit until the pointer is released.
@@ -197,7 +198,7 @@ describe("Auto-reframe", () => {
     await load();
     fireEvent.click(btn(/^Auto-reframe/));
     await waitFor(() => expect(screen.getAllByTestId("tl-key").length).toBeGreaterThan(1), { timeout: 6000 });
-    expect(fitOf()).toBe("cover");
+    await waitFor(() => expect(fitOf()).toBe("cover")); // the picture is framed on the next animation frame
     expect(screen.getByTestId("reframe-status").textContent).toContain("main face");
     // the face moves from the left third to the right third: the crop ends to the right of where it started
     // Wait for the save that holds this edit, not just for any save.

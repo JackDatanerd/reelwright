@@ -129,6 +129,27 @@ describe("preview and caption keys", () => {
     await screen.findByText(/always starts at the start of a clip/i);
   });
 
+  it("a word pressed the moment the script appears keeps the playhead there", async () => {
+    const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined };
+    const before = g.IS_REACT_ACT_ENVIRONMENT;
+    g.IS_REACT_ACT_ENVIRONMENT = false; // as in a browser: effects run later, so a press can get in first
+    try {
+      const clicked = new Promise<HTMLButtonElement>((resolve) => {
+        const seen = new MutationObserver(() => {
+          const b = [...document.querySelectorAll("button")].find((x) => x.textContent === "four");
+          if (b) { seen.disconnect(); b.click(); resolve(b); }
+        });
+        seen.observe(document.body, { childList: true, subtree: true });
+      });
+      await editor();
+      const four = await clicked;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(four.className).toContain("active");
+    } finally {
+      g.IS_REACT_ACT_ENVIRONMENT = before;
+    }
+  });
+
   it("Space plays and pauses, K pauses, and the highlight follows the clock", async () => {
     await editor();
     await screen.findByRole("button", { name: "three" });

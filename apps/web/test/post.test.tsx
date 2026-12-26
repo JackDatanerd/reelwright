@@ -85,8 +85,10 @@ describe("video", () => {
     world.key = "something-else";
     open();
     await screen.findByText(/earlier version of the project/);
+    // The export panel says so first; the screen around it hears about the export one render later.
+    const use = await screen.findByRole("button", { name: "Use the frame the video is paused on" });
     expect(check("video")).toBe("fail");
-    expect((screen.getByRole("button", { name: "Use the frame the video is paused on" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((use as HTMLButtonElement).disabled).toBe(true);
   });
   it("remembers the paused frame as a moment of the source", async () => {
     world.exports = [done];
@@ -96,6 +98,27 @@ describe("video", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Use the frame the video is paused on" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Use the frame the video is paused on" }));
     expect(props.onChange).toHaveBeenCalledWith(expect.objectContaining({ cover: { clipId: base().sequence[0]!.id, assetId: "A", srcMs: 700 } }));
+  });
+  it("a picture that fails the moment the player appears still opens plainly", async () => {
+    world.exports = [done];
+    const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined };
+    const before = g.IS_REACT_ACT_ENVIRONMENT;
+    g.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      const failed = new Promise<void>((resolve) => {
+        const seen = new MutationObserver(() => {
+          const v = document.querySelector('video[aria-label="Finished video"]');
+          if (v) { seen.disconnect(); v.dispatchEvent(new Event("error")); resolve(); }
+        });
+        seen.observe(document.body, { childList: true, subtree: true });
+      });
+      open();
+      await failed;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(screen.getByLabelText("Finished video").getAttribute("crossorigin")).toBeNull();
+    } finally {
+      g.IS_REACT_ACT_ENVIRONMENT = before;
+    }
   });
   it("opens the player plainly, without a cover, when the storage will not let the picture be read", async () => {
     world.exports = [done];

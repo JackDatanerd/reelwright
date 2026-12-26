@@ -40,7 +40,7 @@ export const ERROR_TEXT: Record<string, string> = {
   unsupported_extension: "Use an MP4, MOV or WebM file.",
   unsupported_content_type: "Use an MP4, MOV or WebM file.",
   too_large: "That file is over the 2 GB limit.",
-  storage_quota: "You have used all your storage.",
+  storage_quota: "You have used all your storage. Delete clips or projects to make room.",
   too_many_assets: "This project has reached its clip limit.",
   not_video: "That file is not a video we can read.",
   no_video_stream: "That file has no video track.",

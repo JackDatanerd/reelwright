@@ -20,40 +20,56 @@ export const PART_BYTES = 50 * 1024 * 1024;
  * and refuses any key outside this job's prefix.
  */
 export class GateStorage implements Storage {
-  constructor(private base = "http://storage.internal", private fetchImpl: typeof fetch = fetch) {}
+  constructor(private base = "http://storage.internal", private fetchImpl: typeof fetch = fetch, private pauseMs = 1000) {}
 
   private url(key: string, q = "") {
     return `${this.base}/o/${key.split("/").map(encodeURIComponent).join("/")}${q}`;
   }
 
+  /** One blip must not cost a whole render: no connection and 5xx are tried three times. */
+  private async retried<T>(call: () => Promise<T>): Promise<T> {
+    for (let n = 1; ; n++) {
+      try { return await call(); } catch (e) {
+        if (n >= 3 || /_failed_[1-4]\d\d$/.test((e as Error).message)) throw e;
+        await new Promise((r) => setTimeout(r, this.pauseMs * n));
+      }
+    }
+  }
+
+  private send(key: string, q: string, init: RequestInit): Promise<Response> {
+    return this.retried(async () => {
+      const r = await this.fetchImpl(this.url(key, q), init);
+      if (!r.ok) throw new Error(`upload_failed_${r.status}`);
+      return r;
+    });
+  }
+
   async download(key: string, dest: string): Promise<void> {
-    const r = await this.fetchImpl(this.url(key));
-    if (!r.ok || !r.body) throw new Error(`download_failed_${r.status}`);
-    await pipeline(Readable.fromWeb(r.body as never), createWriteStream(dest));
+    await this.retried(async () => {
+      const r = await this.fetchImpl(this.url(key));
+      if (!r.ok || !r.body) throw new Error(`download_failed_${r.status}`);
+      await pipeline(Readable.fromWeb(r.body as never), createWriteStream(dest));
+    });
   }
 
   async uploadBytes(key: string, bytes: Uint8Array, contentType: string): Promise<void> {
-    const r = await this.fetchImpl(this.url(key), { method: "PUT", body: bytes, headers: { "content-type": contentType } });
-    if (!r.ok) throw new Error(`upload_failed_${r.status}`);
+    await this.send(key, "", { method: "PUT", body: bytes, headers: { "content-type": contentType } });
   }
 
   async upload(key: string, src: string, contentType: string): Promise<void> {
     const size = (await stat(src)).size;
     if (size <= PART_BYTES) return this.uploadBytes(key, await readFile(src), contentType);
-    const c = await this.fetchImpl(this.url(key, `?mpu=create&ct=${encodeURIComponent(contentType)}`), { method: "POST" });
-    if (!c.ok) throw new Error(`upload_failed_${c.status}`);
+    const c = await this.send(key, `?mpu=create&ct=${encodeURIComponent(contentType)}`, { method: "POST" });
     const { uploadId } = (await c.json()) as { uploadId: string };
     const parts: { partNumber: number; etag: string }[] = [];
     try {
       let n = 0;
       for await (const chunk of chunks(src, PART_BYTES)) {
         n++;
-        const p = await this.fetchImpl(this.url(key, `?mpu=part&id=${encodeURIComponent(uploadId)}&n=${n}`), { method: "PUT", body: chunk });
-        if (!p.ok) throw new Error(`upload_failed_${p.status}`);
+        const p = await this.send(key, `?mpu=part&id=${encodeURIComponent(uploadId)}&n=${n}`, { method: "PUT", body: chunk });
         parts.push((await p.json()) as { partNumber: number; etag: string });
       }
-      const d = await this.fetchImpl(this.url(key, `?mpu=complete&id=${encodeURIComponent(uploadId)}`), { method: "POST", body: JSON.stringify({ parts }) });
-      if (!d.ok) throw new Error(`upload_failed_${d.status}`);
+      await this.send(key, `?mpu=complete&id=${encodeURIComponent(uploadId)}`, { method: "POST", body: JSON.stringify({ parts }) });
     } catch (e) {
       // Leave no half-uploaded parts behind. The first error is the one worth reporting.
       try { await this.fetchImpl(this.url(key, `?mpu=abort&id=${encodeURIComponent(uploadId)}`), { method: "DELETE" }); } catch { /* R2 expires it */ }

@@ -1,3 +1,13 @@
+# Storage access (audit of Section 3)
+
+NEEDS YOU. ONE MIGRATION. Run `supabase/migrations/20261231000100_storage_retention.sql` after `20261230000100`, then deploy the API Worker, the web app and the media-worker image.
+
+Changed: only the newest finished video per project, shape and opening keeps its files (an older one goes an hour after it is replaced); the files of exports that failed over a week ago are removed, and those can no longer be retried (export again). The 5 GB quota now counts finished videos and the files made from each upload, not only the uploads. Clips processed before the migration count their upload only.
+
+Fixed: the container can write only small JSON files (the Worker reads them into memory) and at most 200 parts per upload; an undeclared body is cut off as it arrives; a storage blip is retried instead of restarting the whole render; the Hook lab can refresh expired download links.
+
+NOT checked against real R2 or Supabase. Worth checking on staging: that an upload of the wrong size is refused by the signed link.
+
 # Transcript and captions (audit of Section 10, round 1)
 
 No migration. Redeploy the API Worker and the web app; the media-worker image too, as core's caption rules changed.
@@ -533,7 +543,6 @@ SESSION 17 (other ratios) built and tested offline, plus real Chromium and real 
 
 SESSION 16 (safe zones, caption box, checks, sound as exported) built and tested offline, plus real Chromium and real FFmpeg. The preview has a Safe zones switch (Reels, TikTok, Shorts, Grid) drawn from one dated table; the caption block can be dragged, resized, nudged and moved out of a platform's covered area. The inspector has a Checks panel: a six-item hook list ("N of 6", no score), pacing, a pre-flight list, scopes, and the loudness and true peak of the FINISHED export. NEEDS YOU: "Your checks (Session 16)" below (R2 CORS, real phones) and "Decisions (Session 16)" (zone figures are third-party-quoted ad numbers; Grid is 3:4).
 
-
 SESSION 15 (One-click draft) built and tested offline, plus real Chromium on the real project page. "Make a draft" on a clip chains: transcribe (skipped if a transcript exists), find faces (skipped for an already tall video), then the editor builds the draft in ONE undo step: fillers cut, long pauses shortened (Session 10), framing on the main face (Session 14). A card says what was done and offers ONE opening line at a time to accept or reject. SPEC 11 was run: see docs/ACCEPTANCE.md. NEEDS YOU: nothing to migrate or redeploy beyond Session 14's (no new job kind, no new field). NOT shown: that a draft of YOUR footage is good, that the real transcription and face services run end to end from this button, and test 1 (word timing on your voice), which needs your labelled clips.
 
 SESSION 14 (Reframe) built and tested offline, plus real Chromium and the real face model on ONE public-domain portrait. A clip can now be "Fill the frame" with a crop that moves along editable keys; "Auto-reframe" finds the main face and plans the keys. Existing projects and exports are unchanged (checked). NEEDS YOU: run the migration, rebuild the container image (it grows by about 330 MB), and run `reframe-report` on your own clips. "Faces stay framed without jitter on my clips" is NOT shown: no real footage was available. What was measured is below.
@@ -807,7 +816,6 @@ DECISIONS (from you): paste a transcript or SRT replaces "Add a beat" (new Sessi
 5. Split next to a cut word. Is the refusal message clear, or should it pick the nearest allowed spot for you?
 6. Export a project with a split, a reorder and a trim; compare with the preview.
 7. Session 11 is still to do, then Session 12's feedback half: put five creators' notes in docs/FEEDBACK.md (template inside).
-
 
 ## Done (Session 10)
 - Review before anything changes (apps/web/app/project/cleanup-panel.tsx): "Clean up fillers and pauses" lists suggestions with a tick box and a Listen button each. "Remove N ticked" is ONE undo step. Nothing is saved until then; Listen plays the clip with that one suggestion applied and saves nothing.

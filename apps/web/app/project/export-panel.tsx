@@ -115,7 +115,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
         <p className={latest.status === "failed" ? "error" : "muted"} role="status" data-testid="export-status">{statusText(latest)}</p>
       )}
       {running && <div className="row"><button className="secondary" disabled={busy} onClick={() => void cancel(running.id)}>Cancel export</button></div>}
-      {latest?.status === "failed" && <div className="row"><button className="secondary" disabled={busy} onClick={() => void retry(latest.id)}>Try again</button></div>}
+      {latest?.status === "failed" && !latest.expired && <div className="row"><button className="secondary" disabled={busy} onClick={() => void retry(latest.id)}>Try again</button></div>}
       {latest?.status === "done" && (
         <div className="row" data-testid="export-links">
           {links && links.id === latest.id ? (

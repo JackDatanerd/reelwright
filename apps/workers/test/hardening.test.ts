@@ -164,3 +164,47 @@ describe("the database client", () => {
     expect((await call("GET", "/api/results")).status).toBe(503);
   });
 });
+
+describe("export files (section 3)", () => {
+  const exportRow = async (over: Record<string, unknown>) => {
+    const row = (await w.deps.db.createExportIfNone({ projectId: P1, ownerId: U1, docVersion: 1, document: {}, ratio: "9:16" }))!;
+    Object.assign(w.exportRows.find((x) => x.id === row.id)!, over);
+    return row.id;
+  };
+  it("the sweeper asks for retention: an hour for superseded files, a week for failed ones", async () => {
+    await sweep(w.deps);
+    expect(w.prunes).toEqual([{ superseded: new Date(w.deps.now() - LIMITS.playbackTtlSec * 1000).toISOString(), failed: new Date(w.deps.now() - 7 * 86_400_000).toISOString(), limit: 20 }]);
+  });
+  it("an export whose files were removed gives no links", async () => {
+    const id = await exportRow({ status: "done", files_removed_at: "2026-12-26T00:00:00Z" });
+    const r = await call("GET", `/api/exports/${id}/downloads`);
+    expect(r.status).toBe(410);
+    expect(await r.json()).toEqual({ error: "files_removed" });
+  });
+  it("a failed export whose files were cleared cannot be tried again, and costs nothing", async () => {
+    const id = await exportRow({ status: "failed", files_removed_at: "2026-12-26T00:00:00Z" });
+    const r = await call("POST", `/api/exports/${id}/retry`);
+    expect(r.status).toBe(410);
+    expect(await r.json()).toEqual({ error: "export_expired" });
+    expect(w.spends).toHaveLength(0);
+    expect(await w.deps.db.requeueFailedExport(id)).toBeNull();
+  });
+  it("a finished clip records the size of what was made from it", async () => {
+    const a = clip({ status: "uploaded" });
+    const p = assetPrefix(U1, P1, a.id);
+    w.objects.set(originalOf(a.id), 10); a.source_etag = "etag-10";
+    for (const [k, n] of [[keys.proxy(p), 100], [keys.audio(p), 20], [keys.waveform(p), 3]] as const) w.objects.set(k, n);
+    const job = (await w.deps.db.createJobIfNone(a.id, U1))!;
+    w.deps.runMedia = async () => ({ ok: true as const, info: { durationMs: 1000, width: 2, height: 2, fps: 30, hasAudio: true, rotation: 0, videoCodec: "h264", audioCodec: "aac" }, outputs: { proxyKey: keys.proxy(p), audioKey: keys.audio(p), waveformKey: keys.waveform(p) } });
+    await handleJob({ jobId: job.id }, w.deps);
+    expect(a).toMatchObject({ status: "ready", derived_bytes: 123 });
+  });
+  it("storage not answering before a run is a storage failure, not FFmpeg's", async () => {
+    const a = clip({ status: "uploaded", source_etag: "e" });
+    const job = (await w.deps.db.createJobIfNone(a.id, U1))!;
+    w.deps.storage.head = async () => { throw new Error("r2 down"); };
+    expect(await handleJob({ jobId: job.id }, w.deps)).toBe("retry");
+    expect(job).toMatchObject({ status: "queued", error: "storage_failed" });
+    expect(w.runs).toHaveLength(0);
+  });
+});

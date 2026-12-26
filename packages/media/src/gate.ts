@@ -15,6 +15,37 @@ export interface MultipartLike {
 }
 
 export const GATE_MAX_BODY = 64 * 1024 * 1024; // below Cloudflare's 100 MiB outbound-handler cap
+/** The Worker reads the JSON files whole into memory, so what the container may write there is small. */
+export const GATE_MAX_JSON = 16 * 1024 * 1024;
+export const GATE_MAX_REPORT = 64 * 1024; // loudness and progress
+/** 200 parts of the container's 50 MiB is about 10 GB: far above any real proxy or export. */
+export const GATE_MAX_PARTS = 200;
+
+function maxBytesFor(key: string): number {
+  if (!key.endsWith(".json")) return GATE_MAX_BODY;
+  return key.endsWith("/loudness.json") || key.endsWith("/progress.json") ? GATE_MAX_REPORT : GATE_MAX_JSON;
+}
+
+/** The body, or null once it passes `max`: an undeclared length is never buffered whole first. */
+async function readCapped(req: Request, max: number): Promise<ArrayBuffer | null> {
+  const declared = Number(req.headers.get("content-length") ?? NaN);
+  if (Number.isFinite(declared) && declared > max) return null;
+  if (!req.body) return new ArrayBuffer(0);
+  const reader = req.body.getReader();
+  const pieces: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { await reader.cancel().catch(() => {}); return null; }
+    pieces.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of pieces) { out.set(p, at); at += p.byteLength; }
+  return out.buffer;
+}
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 
 /** A key that is safe to hand to the bucket at all (the allow-lists below are exact keys; this is a second, cheaper check). */
@@ -85,15 +116,11 @@ export async function handleGate(req: Request, bucket: BucketLike, rules: GateRu
     await bucket.resumeMultipartUpload(key, upload).abort();
     return json({ ok: true });
   }
-  const len = Number(req.headers.get("content-length") ?? NaN);
-  const sized = async (): Promise<ArrayBuffer | null> => {
-    const b = await req.arrayBuffer();
-    return b.byteLength > GATE_MAX_BODY ? null : b;
-  };
+  // JSON files go in one size-limited request.
+  if (mpu && key.endsWith(".json")) return json({ error: "forbidden" }, 403);
 
   if (req.method === "PUT" && !mpu) {
-    if (Number.isFinite(len) && len > GATE_MAX_BODY) return json({ error: "too_large" }, 413);
-    const b = await sized();
+    const b = await readCapped(req, maxBytesFor(key));
     if (!b) return json({ error: "too_large" }, 413);
     await bucket.put(key, b, { httpMetadata: { contentType: contentTypeFor(key) } });
     return json({ ok: true });
@@ -106,16 +133,15 @@ export async function handleGate(req: Request, bucket: BucketLike, rules: GateRu
   if (!id) return json({ error: "bad_request" }, 400);
   if (req.method === "PUT" && mpu === "part") {
     const n = Number(url.searchParams.get("n"));
-    if (!Number.isInteger(n) || n < 1 || n > 10000) return json({ error: "bad_request" }, 400);
-    if (Number.isFinite(len) && len > GATE_MAX_BODY) return json({ error: "too_large" }, 413);
-    const b = await sized();
+    if (!Number.isInteger(n) || n < 1 || n > GATE_MAX_PARTS) return json({ error: "bad_request" }, 400);
+    const b = await readCapped(req, GATE_MAX_BODY);
     if (!b) return json({ error: "too_large" }, 413);
     return json(await bucket.resumeMultipartUpload(key, id).uploadPart(n, b));
   }
   if (req.method === "POST" && mpu === "complete") {
     let parts: { partNumber: number; etag: string }[];
     try { parts = ((await req.json()) as { parts: typeof parts }).parts; } catch { return json({ error: "bad_request" }, 400); }
-    if (!Array.isArray(parts) || parts.length === 0 || parts.length > 10000) return json({ error: "bad_request" }, 400);
+    if (!Array.isArray(parts) || parts.length === 0 || parts.length > GATE_MAX_PARTS) return json({ error: "bad_request" }, 400);
     await bucket.resumeMultipartUpload(key, id).complete(parts);
     return json({ ok: true });
   }

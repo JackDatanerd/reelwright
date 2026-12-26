@@ -2,7 +2,7 @@ import { LIMITS } from "@reelwright/media";
 import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
 
 /** The columns of `exports` the browser may select (not `document`). */
-const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at";
+const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at,files_removed_at";
 
 /** The sign-in service could not be asked. */
 export class AuthUnavailable extends Error {
@@ -76,6 +76,9 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async deleteAbandonedUploads(before) { await remove(`assets?status=eq.uploading&created_at=lt.${enc(before)}`); },
     async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix&limit=${limit}`); },
     async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
+    async pruneExports(supersededBefore, failedBefore, limit) {
+      await rpc("prune_exports", { p_superseded_before: supersededBefore, p_failed_before: failedBefore, p_limit: limit });
+    },
     async deleteUsageBefore(before) { await remove(`usage_events?created_at=lt.${enc(before)}`); },
     async getAsset(id) {
       return one<AssetRow>(await fetchImpl(rest(`assets?id=eq.${enc(id)}&select=*`), { headers: svc }));
@@ -164,7 +167,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     },
     async requeueFailedExport(id) {
       // One statement: only a row that is still failed changes. The unique index refuses it if another export of the project is live (409).
-      const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed`), {
+      const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed&files_removed_at=is.null`), {
         method: "PATCH", headers: { ...svc, prefer: "return=representation" },
         body: JSON.stringify({ status: "queued", error: null, attempts: 0, started_at: null, finished_at: null }),
       });

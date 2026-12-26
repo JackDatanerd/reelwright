@@ -54,6 +54,7 @@ Tell me the staging error and I will do this.
    - `20261228000100_api_hardening.sql`
    - `20261229000100_audit_database_rules.sql`
    - `20261230000100_media_intake.sql`
+   - `20261231000100_storage_retention.sql`
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API: copy the project URL, the `anon` key and the `service_role` key. The service key is a secret: it goes only into GitHub secrets.
@@ -126,7 +127,7 @@ Run the e2e script yourself any time:
 
 - **FFmpeg licence (SPEC 12).** The Debian FFmpeg in the image is a GPL build (it includes libx264). We run it as a service and do not distribute the binary to users, but the image is stored in Cloudflare's registry. Decide whether that is acceptable, or switch to an LGPL build with a different H.264 encoder. I did not make a legal judgement.
 - **Kenya Data Protection Act (SPEC 12).** Uploads are personal data (faces, voices). Decide the Supabase region and R2 location, register as a data controller if required, and plan the privacy notice. Deleting a clip, project or account removes its R2 files within about 5 minutes (the API Worker's cron).
-- **Cleanup.** The API Worker's scheduled run (every 5 minutes) removes files of deleted clips, projects and accounts, drops uploads left unfinished for 24 hours, and restarts or fails stalled jobs. Files of projects deleted before `20261228000100` are unknown to the database: remove them from the bucket by hand.
+- **Cleanup.** The API Worker's scheduled run (every 5 minutes) removes files of deleted clips, projects and accounts, drops uploads left unfinished for 24 hours, restarts or fails stalled jobs, removes a finished video an hour after a newer one of the same shape and opening replaced it, and removes the files of exports that failed more than a week ago (those cannot be retried). Files of projects deleted before `20261228000100` are unknown to the database: remove them from the bucket by hand.
 
 ## Command bar (Session 25, optional)
 Until these three are set, the command bar says it is not set up. Choose them after running `plan-eval` (docs/PROGRESS.md).

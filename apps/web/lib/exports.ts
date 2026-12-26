@@ -17,6 +17,8 @@ export interface ExportView {
   progress?: number | null;
   createdAt: string;
   finishedAt: string | null;
+  /** Its files were cleared: a failed one can no longer be tried again. */
+  expired?: boolean;
 }
 
 /** Every reason an export can fail or be refused, in words a person can act on. */
@@ -47,6 +49,8 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   daily_limit: "You have reached today's export limit. Try again tomorrow.",
   not_failed: "That export is not in a failed state.",
   not_ready: "That export is not finished yet.",
+  files_removed: "A newer video replaced this one, so its files were removed.",
+  export_expired: "That export is too old to try again. Start a new one.",
   not_running: "That export has already finished.",
   network: "Network error. Check your connection and try again.",
 };

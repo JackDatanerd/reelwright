@@ -8,6 +8,8 @@ import type { Deps } from "./env";
 const QUEUED_STALE_SEC = 10 * 60;
 /** An upload link lives 15 minutes; a slow 2 GB upload that began in time can run far longer. */
 const ABANDONED_UPLOAD_SEC = 24 * 60 * 60;
+/** How long a failed export can still be tried again. */
+const FAILED_EXPORT_KEEP_SEC = 7 * 24 * 60 * 60;
 const BATCH = 20;
 /** Deleting a large account lists thousands of folders, and each takes one quick call. */
 const FILE_BATCH = 100;
@@ -50,6 +52,9 @@ export async function sweep(d: Deps): Promise<void> {
 
   await step("abandoned", () => d.db.deleteAbandonedUploads(ago(ABANDONED_UPLOAD_SEC)));
   await step("usage", () => d.db.deleteUsageBefore(ago(2 * 24 * 60 * 60)));
+
+  // Before "files", so what is found now is removed in the same run. A download link lives an hour.
+  await step("retention", () => d.db.pruneExports(ago(LIMITS.playbackTtlSec), ago(FAILED_EXPORT_KEEP_SEC), BATCH));
 
   await step("files", async () => {
     for (const x of await d.db.dueDeletions(ago(0), FILE_BATCH)) {

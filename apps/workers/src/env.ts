@@ -60,6 +60,8 @@ export interface AssetRow {
   duration_ms: number | null; width: number | null; height: number | null; fps: number | null; has_audio: boolean | null; error: string | null;
   /** Storage's fingerprint of the file as it was when the upload was accepted. */
   source_etag?: string | null;
+  /** Size of what was made from it; counts towards the quota. */
+  derived_bytes?: number;
 }
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
@@ -82,6 +84,8 @@ export interface ExportStatusRow {
   opening: string | null;
  
   duration_ms: number | null; video_bytes: number | null; created_at: string; started_at: string | null; finished_at: string | null;
+  /** Set when retention removed the files. */
+  files_removed_at?: string | null;
 }
 export interface ExportRow extends ExportStatusRow {
   /** Snapshot of the project document taken when Export was pressed. Written by the Worker only. */
@@ -129,6 +133,8 @@ export interface Db {
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
   finishDeletion(id: number): Promise<void>;
   deleteUsageBefore(before: string): Promise<void>;
+  /** Queues the files of superseded and long-failed exports for removal. */
+  pruneExports(supersededBefore: string, failedBefore: string, limit: number): Promise<void>;
   /** Clips of a project that have a transcript, or a transcription on the way, with their length. */
   transcribedInProject(projectId: string): Promise<{ assetId: string; audioMs: number }[]>;
   /** Which of the project's assets are music files. Asked only when a document names music. */
@@ -189,7 +195,7 @@ export interface ObjectStore {
   presignPut(key: string, contentType: string, size: number, ttlSec: number): Promise<string>;
   /** `downloadName`: the file name the browser should save it as (adds a Content-Disposition to the signed URL). */
   presignGet(key: string, ttlSec: number, downloadName?: string): Promise<string>;
-  /** Whole object, or null if missing. Callers check the size with head() first. */
+  /** Whole object, or null if missing. What a container writes is size-limited at the gate. */
   getBytes(key: string): Promise<Uint8Array | null>;
   putBytes(key: string, data: Uint8Array | string, contentType: string): Promise<void>;
 }

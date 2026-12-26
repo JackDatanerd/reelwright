@@ -418,9 +418,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     } catch { return null; }
   };
 
-  const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null }) => ({
+  const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null; files_removed_at?: string | null }) => ({
     id: e.id, status: e.status, attempts: e.attempts, error: e.error, docVersion: e.doc_version, ratio: e.ratio, opening: e.opening ?? null,
-    durationMs: e.duration_ms, videoBytes: e.video_bytes, createdAt: e.created_at, finishedAt: e.finished_at,
+    durationMs: e.duration_ms, videoBytes: e.video_bytes, createdAt: e.created_at, finishedAt: e.finished_at, expired: !!e.files_removed_at,
   });
 
   // Start an export of the SAVED document. `expectedVersion` (what the editor last saved) guards against exporting something older or newer than the person sees.
@@ -534,6 +534,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const e = await d.db.userExport(c.get("token"), exportId);
     if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (e.status !== "failed") return c.json({ error: "not_failed" }, 409);
+    if (e.files_removed_at) return c.json({ error: "export_expired" }, 410);
     const spent = await d.db.spend(e.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
     const row = await d.db.requeueFailedExport(exportId);
@@ -553,6 +554,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const e = await d.db.userExport(c.get("token"), exportId);
     if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (e.status !== "done") return c.json({ error: "not_ready" }, 409);
+    if (e.files_removed_at) return c.json({ error: "files_removed" }, 410);
     const prefix = exportPrefix(e.owner_id, e.project_id, e.id);
     const ttl = LIMITS.playbackTtlSec;
     const shape = `${e.opening ? `-${e.opening}-opening` : ""}${e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`}`;

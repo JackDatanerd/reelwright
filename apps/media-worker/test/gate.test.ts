@@ -87,8 +87,8 @@ describe("storage gate + GateStorage client", () => {
     const dir = mkdtempSync(join(tmpdir(), "gate-"));
     try {
       writeFileSync(join(dir, "big.mp4"), Buffer.alloc(50 * 1024 * 1024 + 1));
-      await expect(new GateStorage("http://storage.internal", f).upload(keys.proxy(prefix), join(dir, "big.mp4"), "video/mp4")).rejects.toThrow("upload_failed_500");
-      expect(calls).toEqual(["POST create", "PUT part", "DELETE abort"]);
+      await expect(new GateStorage("http://storage.internal", f, 0).upload(keys.proxy(prefix), join(dir, "big.mp4"), "video/mp4")).rejects.toThrow("upload_failed_500");
+      expect(calls).toEqual(["POST create", "PUT part", "PUT part", "PUT part", "DELETE abort"]);
       expect(store.has(keys.proxy(prefix))).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
@@ -113,6 +113,54 @@ describe("storage gate + GateStorage client", () => {
     expect(await call("PUT", keys.proxy(prefix), "?mpu=part&n=0&id=x", "x")).toBe(400);
     expect(await (await f("http://storage.internal/elsewhere")).status).toBe(404);
     expect([...store.get(original)!]).toEqual([9]);
+  });
+});
+
+describe("retries and size limits (section 3)", () => {
+  const flaky = (bucket: BucketLike, failures: number, status?: number) => {
+    let n = 0;
+    const inner = gateFetch(bucket);
+    const f: typeof fetch = async (input, init) => {
+      if (n++ < failures) { if (status) return new Response("no", { status }); throw new TypeError("fetch failed"); }
+      return inner(input, init);
+    };
+    return { f, count: () => n };
+  };
+
+  it("a blip is tried again; a refusal and a missing file are not", async () => {
+    const { bucket, store } = fakeBucket();
+    store.set(original, new Uint8Array([5]));
+    const dir = mkdtempSync(join(tmpdir(), "gate-"));
+    try {
+      for (const status of [undefined, 503]) {
+        const x = flaky(bucket, 2, status);
+        await new GateStorage("http://storage.internal", x.f, 0).download(original, join(dir, "in"));
+        expect(x.count()).toBe(3);
+      }
+      const y = flaky(bucket, 9, 403);
+      await expect(new GateStorage("http://storage.internal", y.f, 0).uploadBytes(keys.waveform(prefix), new Uint8Array([1]), "application/json")).rejects.toThrow("upload_failed_403");
+      expect(y.count()).toBe(1);
+      const z = flaky(bucket, 9, 404);
+      await expect(new GateStorage("http://storage.internal", z.f, 0).download(original, join(dir, "in"))).rejects.toThrow("download_failed_404");
+      expect(z.count()).toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("limits what can be written to the files the Worker reads into memory", async () => {
+    const { bucket, store } = fakeBucket();
+    const ex = exportPrefix(U, P, "66666666-6666-4666-8666-666666666666");
+    const put = (key: string, body: string | ReadableStream, q = "", method = "PUT") => handleExportGate(
+      new Request(`http://storage.internal/o/${key}${q}`, { method, body, duplex: "half" } as RequestInit), bucket, ex, keys.exportPlan(ex), []).then((r) => r.status);
+    expect(await put(keys.exportProgress(ex), "x".repeat(65 * 1024))).toBe(413);
+    // No declared length: the body is cut off as it arrives.
+    let sent = 0;
+    const endless = new ReadableStream({ pull(c) { sent++; c.enqueue(new Uint8Array(64 * 1024)); } });
+    expect(await put(keys.exportLoudness(ex), endless)).toBe(413);
+    expect(sent).toBeLessThan(5);
+    expect(await put(keys.exportLoudness(ex), "{}", "?mpu=create", "POST")).toBe(403);
+    expect(await put(keys.exportVideo(ex), "x", "?mpu=part&n=201&id=a")).toBe(400);
+    expect(store.size).toBe(0);
+    expect(await put(keys.exportProgress(ex), '{"percent":5}')).toBe(200);
   });
 });
 

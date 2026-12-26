@@ -196,6 +196,7 @@ function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind
           <a href={links.videoUrl} download>Download {name} (MP4)</a>
           <a href={links.srtUrl} download>SRT</a>
           <a href={links.vttUrl} download>VTT</a>
+          <button className="secondary" aria-label={`Refresh the ${name} links`} onClick={() => void load(item.id)}>Refresh links</button>
         </p>
       )}
       {item.status === "done" && savedVersion !== null && item.docVersion < savedVersion && <p className="muted">Made from an earlier version of the project.</p>}
@@ -334,7 +335,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
               <button className="secondary" disabled={!result?.ok || !result.changed} aria-label={`Preview ${OPENING_NAME[kind]}`} onClick={() => result?.ok && onPreview(kind, result.project)}>Preview</button>
             </div>
             <OpeningExport kind={kind} item={latest(kind)} queued={queue[kind]} savedVersion={savedVersion()} />
-            {latest(kind)?.status === "failed" && !running && <button className="secondary" onClick={() => void retry(kind, latest(kind)!.id)}>Try the export again</button>}
+            {latest(kind)?.status === "failed" && !latest(kind)?.expired && !running && <button className="secondary" onClick={() => void retry(kind, latest(kind)!.id)}>Try the export again</button>}
           </section>
         ))}
       </div>

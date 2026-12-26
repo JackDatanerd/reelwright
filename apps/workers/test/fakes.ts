@@ -40,6 +40,7 @@ export function makeWorld() {
   const stale = new Set<string>();
   const deletions: { id: number; prefix: string }[] = [];
   const deletedUsers: string[] = [];
+  const prunes: { superseded: string; failed: string; limit: number }[] = [];
   const stopped: string[] = [];
   /** Puts a row straight in, as tests that need existing assets do. */
   const addAsset = (a: NewAsset): AssetRow => {
@@ -99,6 +100,8 @@ export function makeWorld() {
     async dueDeletions() { return deletions.map((x) => ({ ...x })); },
     async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
     async deleteUsageBefore() {},
+    // The rule itself is SQL (prune_exports) and is tested in db-tests.
+    async pruneExports(superseded, failed, limit) { prunes.push({ superseded, failed, limit }); },
     async getAsset(aid) { return assets.find((a) => a.id === aid) ?? null; },
     async updateAsset(aid, patch) { Object.assign(assets.find((a) => a.id === aid)!, patch); },
     async createJobIfNone(aid, owner, kind = "process_media", params) {
@@ -137,7 +140,7 @@ export function makeWorld() {
     async userExports(token, pid, limit) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u).slice(-limit).reverse().map(statusOf); },
     async requeueFailedExport(eid) {
       const e = exportRows.find((x) => x.id === eid);
-      if (!e || e.status !== "failed") return null;
+      if (!e || e.status !== "failed" || e.files_removed_at) return null;
       if (exportRows.some((x) => x.project_id === e.project_id && (x.status === "queued" || x.status === "running"))) return null;
       Object.assign(e, { status: "queued", error: null, attempts: 0, started_at: null, finished_at: null });
       return { ...e };
@@ -201,7 +204,7 @@ export function makeWorld() {
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
-    exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, etags, stopped,
+    exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

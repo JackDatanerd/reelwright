@@ -469,6 +469,39 @@ describe("API hardening", () => {
     expect((await add()).code).toBe("ok");
     await as(null, "service_role", `select spend('${E2}','retry',1,5)`);
   });
+  it("removes superseded and long-failed export files, and counts what stays", async () => {
+    const F = "abababab-abab-4bab-8bab-abababababab";
+    await db.exec(`insert into auth.users (id) values ('${F}')`);
+    const pid = await one(`insert into projects (owner_id,name) values ('${F}','e') returning id as v`);
+    const add = (status: string, age: string, ratio = "9:16", opening = "null", bytes = 10) => one<string>(
+      `insert into exports (project_id,owner_id,doc_version,document,status,ratio,opening,video_bytes,created_at,finished_at)
+       values ('${pid}','${F}',1,'{"schemaVersion":1}','${status}','${ratio}',${opening},${bytes},now() - interval '${age}',now() - interval '${age}') returning id as v`);
+    const old = await add("done", "3 days");
+    const newer = await add("done", "2 hours");
+    const fresh = await add("done", "1 minute"); // only just replaced "newer": its link may still be in use
+    const otherShape = await add("done", "3 days", "1:1");
+    const opening = await add("done", "3 days", "9:16", "'command'");
+    const failedOld = await add("failed", "2 days");
+    const failedNew = await add("failed", "1 hour");
+    const prune = () => rows(null, "service_role", `select prune_exports(now() - interval '1 hour', now() - interval '1 day', 20) as v`).then((r) => r[0]!.v);
+    expect(await prune()).toBe(2);
+    const gone = (await db.query<{ id: string }>(`select id from exports where project_id='${pid}' and files_removed_at is not null`)).rows.map((r) => r.id).sort();
+    expect(gone).toEqual([old, failedOld].sort());
+    expect([newer, fresh, otherShape, opening, failedNew].some((x) => gone.includes(x))).toBe(false);
+    expect(await one<number>(`select count(*)::int as v from storage_deletions where prefix like 'u/${F}/%/exports/%'`)).toBe(2);
+    expect(await prune()).toBe(0);
+    await expect(as(F, "authenticated", `select prune_exports(now(), now(), 1)`)).rejects.toThrow();
+    expect((await rows(F, "authenticated", `select files_removed_at from exports where id='${old}'`))).toHaveLength(1);
+
+    // 4 finished videos of 10 bytes remain; a clip adds its upload and what was made from it.
+    const reserve = (size: number) => one<{ code: string; asset: { id: string } }>(`select reserve_asset('${pid}','${F}','f','video/mp4',${size},'mp4','video',100,50) as v`);
+    expect((await reserve(61)).code).toBe("storage_quota");
+    const a = await reserve(10);
+    expect(a.code).toBe("ok");
+    await db.exec(`update assets set derived_bytes=30 where id='${a.asset.id}'`);
+    expect((await reserve(21)).code).toBe("storage_quota");
+    expect((await reserve(20)).code).toBe("ok");
+  });
   it("stops at 100 projects, and an update moves touched_at", async () => {
     const D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     await db.exec(`insert into auth.users (id) values ('${D}')`);

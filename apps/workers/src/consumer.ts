@@ -35,7 +35,10 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
 
   let result: RunResult;
   try {
-    if (asset.source_etag && (await d.storage.head(keys.original(prefix, asset.ext)))?.etag !== asset.source_etag) {
+    // A storage blip here is not FFmpeg's failure.
+    const current = asset.source_etag ? await d.storage.head(keys.original(prefix, asset.ext)).catch(() => "unknown" as const) : null;
+    if (current === "unknown") result = { ok: false as const, error: "storage_failed" as const };
+    else if (asset.source_etag && current?.etag !== asset.source_etag) {
       result = { ok: false as const, error: "probe_failed" as const }; // swapped or gone since the upload was accepted
     } else {
       const out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
@@ -52,10 +55,13 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   // Is this attempt still the current one? If not, its answer must not touch the clip either.
   if (!(await settle("jobs", job.id, attempt, {}, d))) return "ack";
   // The files the answer promises must be there.
+  let derivedBytes = 0;
   if (result.ok) {
     const wanted = asset.kind === "audio" ? [keys.audio(prefix), keys.waveform(prefix)] : [keys.proxy(prefix), ...(result.info.hasAudio ? [keys.audio(prefix), keys.waveform(prefix)] : [])];
     for (const key of wanted) {
-      if (!(await d.storage.head(key))?.size) { result = { ok: false, error: "output_failed" }; break; }
+      const made = await d.storage.head(key);
+      if (!made?.size) { result = { ok: false, error: "output_failed" }; break; }
+      derivedBytes += made.size;
     }
   }
 
@@ -63,7 +69,7 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   if (result.ok) {
     const i = result.info;
     const audioOnly = asset.kind === "audio";
-    await d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio });
+    await d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes });
     await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d);
     return "ack";
   }

@@ -168,6 +168,29 @@ describe("beats in the editor", () => {
     expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("a Loop beat press the moment the button appears is not undone", async () => {
+    found.grid = { beats: [100, 600, 1100, 1600, 2100], bpm: 120 };
+    const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined };
+    const before = g.IS_REACT_ACT_ENVIRONMENT;
+    g.IS_REACT_ACT_ENVIRONMENT = false; // as in a browser: effects run later, so a press can get in first
+    try {
+      saved = { version: 3, document: serializeDocument({ ...setMusicTrack(withCut(), "M"), version: 3 }) };
+      const clicked = new Promise<HTMLButtonElement>((resolve) => {
+        const seen = new MutationObserver(() => {
+          const b = [...document.querySelectorAll("button")].find((x) => x.textContent === "Loop beat");
+          if (b) { seen.disconnect(); b.click(); resolve(b); }
+        });
+        seen.observe(document.body, { childList: true, subtree: true });
+      });
+      await editor({ music: FILES });
+      const button = await clicked;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      g.IS_REACT_ACT_ENVIRONMENT = before;
+    }
+  });
+
   it("says so when there is no steady beat, and offers to try again after a failure", async () => {
     found.grid = null;
     await load();

@@ -255,17 +255,25 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const beats = beatState.kind === "ready" ? beatState.grid.beats : null;
   const [snapBeats, setSnapBeats] = useState(true);
   const [loopUnit, setLoopUnit] = useState<LoopUnit | null>(null);
+  /** The timeline and beat grid the running loop was worked out from; null when not looping. */
+  const loopFor = useRef<{ segments: unknown; beats: unknown } | null>(null);
   const chooseLoop = useCallback((unit: LoopUnit | null) => {
     const total = derived.timeMap?.duration ?? 0;
     const range = unit && beats ? loopRange(beats, player.at(), unit, total) : null;
+    loopFor.current = range ? { segments: derived.segments, beats } : null;
     setLoopUnit(range ? unit : null);
     player.setLoop(range);
     if (unit && !range) setNote("There is no beat to loop here.");
     if (range) void player.seek(range.start).then(() => player.play());
-  }, [beats, derived.timeMap, player]);
+  }, [beats, derived.segments, derived.timeMap, player]);
   // An edit or another track changes where the beats fall in the picture: stop looping rather than repeat the wrong stretch.
   const setPlayerLoop = player.setLoop;
-  useEffect(() => { setPlayerLoop(null); setLoopUnit(null); }, [derived.segments, beats, setPlayerLoop]);
+  useEffect(() => {
+    // This can run after a press on Loop that came just after the same render: that loop is current, so keep it.
+    if (loopFor.current?.segments === derived.segments && loopFor.current.beats === beats) return;
+    loopFor.current = null;
+    setPlayerLoop(null); setLoopUnit(null);
+  }, [derived.segments, beats, setPlayerLoop]);
   useEffect(() => { const f = afterSegments.current; afterSegments.current = null; f?.(); }, [segments]);
   const firstShown = useRef(false);
   useEffect(() => {

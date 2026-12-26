@@ -37,11 +37,13 @@ export interface TimelineProps {
   beats?: readonly number[];
   /** Session 19: a click on the timeline also snaps to beats. */
   snapBeats?: boolean;
+  /** Session 28: a finger, not a mouse. Dragging scrolls the strip, so lines are reordered with their arrows instead. */
+  touch?: boolean;
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16" }: TimelineProps) {
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16", touch = false }: TimelineProps) {
   const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
   const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
   const widths = useRef(new Map<string, number>());
@@ -79,6 +81,8 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
       if (drag?.token) trim(drag.clipId, drag.edge, drag.token);
       setDrag(null);
     },
+    // The browser took the pointer for itself (a scroll, a system gesture): nothing is trimmed.
+    cancel: () => setDrag(null),
   };
 
   const points = snapPoints(project, { playheadMs, ...(snapBeats ? { beats } : {}) });
@@ -104,7 +108,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
           const marker = drop && drop.from !== c.id && drop.index === i ? (i <= from ? " drop-before" : " drop-after") : "";
           const cls = `tl-clip${selected === c.id ? " selected" : ""}${marker}`;
           return (
-            <div key={c.id} className={cls} style={{ flexGrow: Math.max(len, 1), flexBasis: 0, minWidth: 56 }} data-clip={c.id} draggable={!disabled} tabIndex={0} role="button" aria-pressed={selected === c.id}
+            <div key={c.id} className={cls} style={{ flexGrow: Math.max(len, 1), flexBasis: 0, minWidth: 56 }} data-clip={c.id} draggable={!disabled && !touch} tabIndex={0} role="button" aria-pressed={selected === c.id}
               aria-label={`Clip ${i + 1} of ${project.sequence.length}: ${label}, ${seconds(len)}`}
               ref={(el) => { if (el) widths.current.set(c.id, el.getBoundingClientRect().width); }}
               onClick={(e) => {
@@ -130,7 +134,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
               onDrop={(e) => { e.preventDefault(); if (drop) reorder(drop.from, drop.index); setDrop(null); }}
               onDragEnd={() => setDrop(null)}>
               <button className="tl-trim start" disabled={disabled} aria-label={`Trim the start of clip ${i + 1}. Drag, or use the arrow keys (left makes it longer)`}
-                onPointerDown={(e) => trimHandlePointer.down(e, c.id, "start")} onPointerMove={trimHandlePointer.move} onPointerUp={trimHandlePointer.up}
+                onPointerCancel={trimHandlePointer.cancel} onPointerDown={(e) => trimHandlePointer.down(e, c.id, "start")} onPointerMove={trimHandlePointer.move} onPointerUp={trimHandlePointer.up}
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "start", e.key === "ArrowLeft" ? "longer" : "shorter"); } }} />
               <span className="tl-label">{label}</span>
@@ -146,7 +150,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
               {here && <span className="tl-head" style={{ left: `${((playheadMs - start) / Math.max(len, 1)) * 100}%` }} />}
               {drag?.clipId === c.id && drag.token && <span className="tl-note">{drag.edge === "start" ? "start moves to a word edge" : "end moves to a word edge"}</span>}
               <button className="tl-trim end" disabled={disabled} aria-label={`Trim the end of clip ${i + 1}. Drag, or use the arrow keys (right makes it longer)`}
-                onPointerDown={(e) => trimHandlePointer.down(e, c.id, "end")} onPointerMove={trimHandlePointer.move} onPointerUp={trimHandlePointer.up}
+                onPointerCancel={trimHandlePointer.cancel} onPointerDown={(e) => trimHandlePointer.down(e, c.id, "end")} onPointerMove={trimHandlePointer.move} onPointerUp={trimHandlePointer.up}
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "end", e.key === "ArrowRight" ? "longer" : "shorter"); } }} />
             </div>
@@ -174,10 +178,10 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
           </div>
         )}
       </div>
-      <p className="muted tl-help">
+      {!touch && <p className="muted tl-help">
         {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (it snaps to clip edges{snapBeats && beats.length ? ", caption starts and beats" : " and caption starts"}).
         Drag the ends to trim (they land on word edges); drag a clip to move it, or Alt+←/→. S splits at the playhead; Delete removes the selected clip and closes the gap.
-      </p>
+      </p>}
     </div>
   );
 }

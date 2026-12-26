@@ -10,6 +10,7 @@ import {
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
   brandedStyle, endCardMs, setBrand, type BrandChange,
+  beatSync, summarize,
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -38,6 +39,8 @@ import { MusicPanel } from "./music-panel";
 import { MUSIC_TEXT, type MusicFile } from "../../lib/music";
 import { useMusicPreview } from "../../lib/use-music";
 import { ThemeSwitch } from "../theme-switch";
+import { usePhone } from "../../lib/use-phone";
+import { LineActions, PhoneMenu, PhoneTabs, StatRail, WordBar, type PhoneTab, type Stat } from "./phone";
 import { DEFAULT_VIEW, VIEWS, showsScript, showsTimeline, type View } from "../../lib/views";
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, clampZoom, zoomText } from "../../lib/zoom";
 import { Timeline } from "./timeline";
@@ -128,6 +131,15 @@ function derive(project: Project | undefined, options: ReturnType<typeof caption
 
 export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, videos = NO_VIDEOS, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
   const [view, setView] = useState<View>(DEFAULT_VIEW);
+  // Session 28: the phone layout. One section at a time under the preview; the same state and functions as desktop.
+  const phone = usePhone();
+  const [phoneTab, setPhoneTab] = useState<PhoneTab>("script");
+  const [extending, setExtending] = useState(false);
+  const extendingRef = useRef(false);
+  extendingRef.current = extending;
+  const [trimLine, setTrimLine] = useState<string | null>(null);
+  const [fullPreview, setFullPreview] = useState(false);
+  const [dismissedShot, setDismissedShot] = useState<number | null>(null);
   const [leftTab, setLeftTab] = useState<"script" | "media" | "brand">("script");
   const [zoom, setZoom] = useState(ZOOM_MIN);
   const [exportOpen, setExportOpen] = useState(false);
@@ -325,13 +337,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       if (r) { setPick(null); setMsg(""); setNote(`Brought back ${r.words} ${r.words === 1 ? "word" : "words"}.`); setHistory(commit(h, r.project)); }
       return;
     }
-    setPick((cur) => (shift && cur && rangeOf(itemsRef.current, cur.anchor, it.key) ? { anchor: cur.anchor, to: it.key } : { anchor: it.key, to: it.key }));
+    setPick((cur) => ((shift || extendingRef.current) && cur && rangeOf(itemsRef.current, cur.anchor, it.key) ? { anchor: cur.anchor, to: it.key } : { anchor: it.key, to: it.key }));
     jump(it);
   }, [jump]);
 
-  const capKey = useCallback((which: "split" | "merge") => {
+  const capKey = useCallback((which: "split" | "merge", word?: ScriptItem) => {
     if (!history || raw) return;
-    const r = (which === "split" ? splitAtWord : mergeAtWord)(history.present, chosen?.clipId ?? "", chosen?.tokenId ?? null, options);
+    // Keys act on the word being spoken; the phone's word bar passes the word that was tapped.
+    const at = word?.kind === "word" ? word : chosen;
+    const r = (which === "split" ? splitAtWord : mergeAtWord)(history.present, at?.clipId ?? "", at?.tokenId ?? null, options);
     setMsg("");
     if (r.changed) { setNote(""); setHistory(commit(history, r.project)); } else setNote(r.note ? CAPTION_KEY_MESSAGE[r.note] : "");
   }, [history, raw, chosen, options]);
@@ -705,6 +719,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (r.changed) setHistory(commit(history, r.project));
     setDraftInfo({ report: r.report, note: draft.note, result: r.changed ? r.project : null, rejected: new Set(), problem: null });
     setLeftTab("script");
+    setPhoneTab("script");
   }, [draft, history]);
   const hook = useMemo(() => (project && draftInfo ? suggestHooks(project, draftInfo.rejected, 1)[0] ?? null : null), [project, draftInfo]);
   const rejectHook = useCallback((c: HookCandidate) => setDraftInfo((d) => d && { ...d, rejected: new Set([...d.rejected, c.id]), problem: null }), []);
@@ -828,22 +843,68 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const ownText = (templateById(template.id) ?? template).text;
   const ready = !!history && items.length > 0;
   const saveClass = save === "saved" || save === "saving" || save === "unsaved" ? "muted" : "error";
+
+  // Phone layout (Session 28).
+  const onPhoneTab = (t: PhoneTab) => { setPhoneTab(t); setFullPreview(false); setExtending(false); };
+  /** Open a section of the inspector and bring one of its blocks into view. */
+  const goSection = (tab: PhoneTab, label: string) => {
+    onPhoneTab(tab);
+    setTimeout(() => document.querySelector(`.inspector [aria-label="${label}"]`)?.scrollIntoView?.({ block: "start" }));
+  };
+  const pickedWord = pick ? wordByKey.get(pick.anchor) ?? null : null;
+  const closeWords = () => { setPick(null); setExtending(false); };
+  const beatPercent = phone && beats && shownProject && !raw && derived.timeMap ? beatSync(cutsOf(derived.timeMap, shownProject).map((c) => c.at), beats).percent : null;
+  const measuredLoudness = lastExport?.loudness && !lastExport.loudness.silent ? lastExport.loudness : null;
+  const stats: Stat[] = [
+    ...(beatPercent === null ? [] : [{ id: "beat", label: "Beat sync", value: `${Math.round(beatPercent)}%` }]),
+    ...(measuredLoudness && lastExport ? [{ id: "loud", label: exportIsStale(lastExport, keyNow, history?.present.version ?? 0) ? "Loudness (old export)" : "Loudness", value: `${measuredLoudness.integratedLufs.toFixed(1)} LUFS` }] : []),
+    ...(pacing && pacing.shots > 0 ? [{ id: "pace", label: "Pacing", value: `${(pacing.meanShotMs / 1000).toFixed(1)} s/shot` }] : []),
+  ];
+  const hookSum = summarize(hookList);
+  const longShot = phone && !raw && !previewing ? pacing?.longShots.find((s) => s.startMs !== dismissedShot) : undefined;
+  const currentLine = pickedWord?.clipId ?? targetId;
+  const lineActions = (clipId: string, at: number) => (clipId !== currentLine ? null : (
+    <LineActions line={at + 1} trimming={trimLine === clipId} disabled={!!raw || !!previewing} canRemove={(history?.present.sequence.length ?? 0) > 1}
+      trim={() => { setClipPick(clipId); setTrimLine((t) => (t === clipId ? null : clipId)); }}
+      swap={() => { setClipPick(clipId); goSection("effects", "B-roll"); }}
+      retime={() => { setClipPick(clipId); goSection("effects", "Clip speed"); }}
+      step={(edge, direction) => { closeWords(); setClipPick(clipId); stepEdge(clipId, edge, direction); }}
+      split={() => { closeWords(); splitNow(); }} remove={() => { closeWords(); setTrimLine(null); removeClip(clipId); }} />
+  ));
+  const brandHere = !!history && (phone ? phoneTab === "captions" : leftTab === "brand");
+  const brandPanel = brandHere && history ? <BrandPanel project={history.present} disabled={!!raw || !!previewing} size={size} change={changeBrand} /> : null;
+  const shownLeft = phone ? (phoneTab === "media" ? "media" : "script") : leftTab;
   return (
-    <section aria-label="Preview and script" className="shell" data-view={view}>
+    <section aria-label="Preview and script" className="shell" data-view={phone ? "split" : view} data-phone={phone || undefined} data-tab={phone ? phoneTab : undefined} data-full={(phone && fullPreview) || undefined}>
       <header className="topbar" onKeyDown={(e) => { if (e.key === "Escape" && exportOpen) { setExportOpen(false); } }}>
-        <a className="brand" href="/" title="Back to your projects">Reelwright</a>
+        {phone ? <a className="brand back" href="/" title="Back to your projects" aria-label="Back to your projects">‹</a>
+          : <a className="brand" href="/" title="Back to your projects">Reelwright</a>}
         {name && <span className="name" title={name}>{name}</span>}
-        <span className={saveClass} role="status">{SAVE_TEXT[save]}</span>
-        <div className="seg" role="group" aria-label="View">
-          {VIEWS.map((v) => <button key={v.id} aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>)}
-        </div>
+        {/* A phone has no room for the save state: it is still announced, and a problem is shown under the bar. */}
+        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{SAVE_TEXT[save]}</span>
+        {!phone && (
+          <div className="seg" role="group" aria-label="View">
+            {VIEWS.map((v) => <button key={v.id} aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>)}
+          </div>
+        )}
         <span className="spacer" />
-        <button className="secondary" disabled={!history?.past.length} onClick={() => history && setHistory(undo(history))}>Undo</button>
-        <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>
-        <ThemeSwitch />
-        <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
-        <button className="secondary" disabled={!ready} onClick={openCommand} title="Ctrl/Cmd+K">Command</button>
+        {phone && <button className="secondary checks-pill" disabled={!ready} aria-pressed={phoneTab === "checks"} title="Checks passed. Not a score." onClick={() => onPhoneTab(phoneTab === "checks" ? "script" : "checks")}>{ready ? `Checks ${hookSum.pass}/${hookSum.total}` : "Checks"}</button>}
+        <button className="secondary" aria-label="Undo" disabled={!history?.past.length} onClick={() => history && setHistory(undo(history))}>{phone ? "↶" : "Undo"}</button>
+        {!phone && <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>}
+        {!phone && <ThemeSwitch />}
+        {!phone && <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>}
+        {!phone && <button className="secondary" disabled={!ready} onClick={openCommand} title="Ctrl/Cmd+K">Command</button>}
         <button ref={exportButton} aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
+        {phone && (
+          <PhoneMenu>
+            <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>
+            <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
+            <div className="speed" role="group" aria-label="Playback speed">
+              {SPEEDS.map((r) => <button key={r} aria-pressed={player.rate === r} disabled={duration === 0} onClick={() => player.setRate(r)}>{r}×</button>)}
+            </div>
+            <ThemeSwitch />
+          </PhoneMenu>
+        )}
         {/* Not while the posting screen is open: it has its own, and this one reads the list afresh afterwards. */}
         {ready && history && !postOpen && (
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
@@ -873,24 +934,26 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       )}
 
       <div className="cols">
-        <aside className="panel left" aria-label="Script panel" hidden={!showsScript(view)}>
-          <div className="tabs" role="tablist" aria-label="Left panel">
-            <button role="tab" aria-selected={leftTab === "script"} onClick={() => setLeftTab("script")}>Script</button>
-            {media && <button role="tab" aria-selected={leftTab === "media"} onClick={() => setLeftTab("media")}>Media</button>}
-            <button role="tab" aria-selected={leftTab === "brand"} onClick={() => setLeftTab("brand")}>Brand</button>
-          </div>
-          <div hidden={leftTab !== "script"}>
+        <aside className="panel left" aria-label="Script panel" hidden={phone ? phoneTab !== "script" && phoneTab !== "media" : !showsScript(view)}>
+          {!phone && (
+            <div className="tabs" role="tablist" aria-label="Left panel">
+              <button role="tab" aria-selected={leftTab === "script"} onClick={() => setLeftTab("script")}>Script</button>
+              {media && <button role="tab" aria-selected={leftTab === "media"} onClick={() => setLeftTab("media")}>Media</button>}
+              <button role="tab" aria-selected={leftTab === "brand"} onClick={() => setLeftTab("brand")}>Brand</button>
+            </div>
+          )}
+          <div hidden={shownLeft !== "script"}>
             <h2>Script</h2>
             {!history && !msg && <p className="muted">Loading script…</p>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
             {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}
             {history && items.length > 0 && (
               <>
-                <div className="row">
+                <div className="row word-row">
                   <button className="secondary" disabled={!!raw || (!pick && !chosen)} onClick={() => cut()} title="Delete">{picked.size > 1 ? "Cut the picked words" : "Cut this word"}</button>
                   <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("split")} title="Enter">Start a caption on this word</button>
                   <button className="secondary" disabled={!chosen || !!raw} onClick={() => capKey("merge")} title="Backspace">Join with the caption before</button>
-                  <button className="secondary" disabled={!hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
+                  <button className="secondary restore-all" disabled={!hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
                   <button className="secondary" disabled={!!raw || !!previewing || markTargets.length === 0} onClick={() => markWords(markTargets, !allMarked)}>{allMarked ? "Remove keyword mark" : "Mark as keyword"}</button>
                 </div>
                 {draftInfo && (
@@ -898,29 +961,31 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                     hookProblem={draftInfo.problem} onUndoDraft={undoDraft} onAcceptHook={useHook} onRejectHook={rejectHook} onDismiss={() => setDraftInfo(null)} />
                 )}
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
-                <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip}
+                <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip} actions={phone ? lineActions : undefined}
                   word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} covered={it.kind === "word" && brolled.has(`${it.clipId}:${it.tokenId}`)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} click={click} edit={setEditing} finish={finish} />} />
-                <details className="help">
+                {!phone && <details className="help">
                   <summary>Keys and tips</summary>
                   <p className="muted">
                     Click a word to jump to it; Shift+click another to pick everything between. Delete cuts the picked words (or the word being spoken); a crossed-out word is a cut, and one click brings it back. Enter starts a caption on the word being spoken; Backspace joins its caption to the one before.
                     Ctrl/Cmd+K opens the command bar. Space plays and pauses, K pauses, L plays (again to speed up), J goes back a second. Double-click or F2 fixes a spelling. Click a pause to hold it, or to bring back a removed one.
                   </p>
-                </details>
+                </details>}
               </>
             )}
           </div>
-          {media && <div hidden={leftTab !== "media"}>{media}</div>}
-          {history && leftTab === "brand" && <BrandPanel project={history.present} disabled={!!raw || !!previewing} size={size} change={changeBrand} />}
+          {media && <div hidden={shownLeft !== "media"}>{media}</div>}
+          {!phone && brandPanel}
         </aside>
 
         <section className="panel center" aria-label="Preview">
-          <div className="preview-head">
-            <h2>Preview</h2>
-            <div className="seg" role="group" aria-label="Shape">
-              {RATIOS.map((r) => <button key={r} aria-pressed={ratio === r} onClick={() => { setRatio(r); setDragBox(null); }}>{r}</button>)}
+          {!phone && (
+            <div className="preview-head">
+              <h2>Preview</h2>
+              <div className="seg" role="group" aria-label="Shape">
+                {RATIOS.map((r) => <button key={r} aria-pressed={ratio === r} onClick={() => { setRatio(r); setDragBox(null); }}>{r}</button>)}
+              </div>
             </div>
-          </div>
+          )}
           {previewKind && (
             <div className="row preview-bar" role="status" data-testid="opening-preview">
               <span><strong>Previewing “{OPENING_NAME[previewKind]}”.</strong> Not saved.</span>
@@ -937,6 +1002,23 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             </div>
           )}
           <div className="stage-wrap">
+            {phone && <StatRail stats={stats} open={() => onPhoneTab("checks")} />}
+            {phone && (
+              <div className="rail rail-right">
+                {ratio === "9:16" && (
+                  <label>Zones
+                    <select aria-label="Safe zones" value={zoneId ?? ""} onChange={(e) => setZoneId((e.currentTarget.value || null) as ZoneId | null)}>
+                      <option value="">Off</option>{ZONES.map((z) => <option key={z.id} value={z.id}>{z.label}</option>)}
+                    </select></label>
+                )}
+                <label>Shape
+                  <select aria-label="Shape" value={ratio} onChange={(e) => { setRatio(e.currentTarget.value as Ratio); setDragBox(null); }}>
+                    {RATIOS.map((r) => <option key={r} value={r}>{r}</option>)}
+                  </select></label>
+                <button className="secondary" disabled={!ready} onClick={() => goSection("effects", "Framing")}>Reframe</button>
+                <button className="secondary" aria-pressed={fullPreview} onClick={() => setFullPreview((f) => !f)}>{fullPreview ? "Close" : "Preview"}</button>
+              </div>
+            )}
             <div className="stage" data-testid="stage" data-ratio={ratio} style={{ "--ar": size.width / size.height } as React.CSSProperties}>
               <div className="stage-picture">
                 <video ref={player.video} playsInline preload="metadata" aria-label="Video preview" />
@@ -966,20 +1048,22 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               onChange={(e) => void player.seek(Number(e.currentTarget.value))} />
             <span className="muted time" data-testid="time">{fmt(player.timelineMs)} / {fmt(duration)}{player.rate !== 1 ? ` · ${player.rate}×` : ""}</span>
           </div>
-          <div className="stage-tools">
-            <div className="speed" role="group" aria-label="Playback speed">
-              {SPEEDS.map((r) => <button key={r} aria-pressed={player.rate === r} disabled={duration === 0} onClick={() => player.setRate(r)}>{r}×</button>)}
+          {!phone && (
+            <div className="stage-tools">
+              <div className="speed" role="group" aria-label="Playback speed">
+                {SPEEDS.map((r) => <button key={r} aria-pressed={player.rate === r} disabled={duration === 0} onClick={() => player.setRate(r)}>{r}×</button>)}
+              </div>
+              {ratio === "9:16" ? <ZoneSwitch zone={zoneId} onChange={setZoneId} /> : <span className="muted zones">Safe zones are for 9:16.</span>}
             </div>
-            {ratio === "9:16" ? <ZoneSwitch zone={zoneId} onChange={setZoneId} /> : <span className="muted zones">Safe zones are for 9:16.</span>}
-          </div>
+          )}
           {shown && <p className="error status-line" role="alert">{shown}</p>}
           {note && <p className="muted status-line" role="status">{note}</p>}
         </section>
 
-        <aside className="panel inspector" aria-label="Inspector">
+        <aside className="panel inspector" aria-label="Inspector" hidden={phone && (phoneTab === "script" || phoneTab === "media")}>
           {history && items.length > 0 ? (
             <>
-              <section aria-label="Caption style">
+              <section aria-label="Caption style" data-tab="captions">
                 <h2>Caption style</h2>
                 <div className="field"><label htmlFor="cap-template">Template</label>
                   <select id="cap-template" value={normalizeCaptionStyle(history.present.captionStyle).templateId} onChange={(e) => chooseStyle(withTemplate(history.present.captionStyle, e.currentTarget.value))}>
@@ -997,11 +1081,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   </select></div>
                 <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
               </section>
-              <section aria-label="Keywords">
+              <section aria-label="Keywords" data-tab="captions">
                 <h2>Keywords</h2>
                 <KeywordsPanel project={history.present} disabled={!!raw || !!previewing} style={chooseStyle} mark={markWords} />
               </section>
-              <section aria-label="Caption position">
+              <section aria-label="Caption position" data-tab="captions">
                 <h2>Caption position</h2>
                 <p className="muted">Drag the frame on the preview, or use the buttons. This is a style only: your words and breaks do not change.</p>
                 <div className="nudges" role="group" aria-label="Move the caption box">
@@ -1017,15 +1101,16 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 {zone && !zoneProblem && worstNow && <p className="muted" role="status" data-testid="zone-ok">Every caption stays clear of the {zone.label} area.</p>}
                 {zone && <p className="muted">{zone.label} figures: {zone.basis} Checked on {zone.checkedOn}.</p>}
               </section>
-              <ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} onPunch={raw || previewing ? undefined : punchFrom} preflight={preflightList}
+              {brandHere && phone && <div data-tab="captions" className="tabwrap">{brandPanel}</div>}
+              <div data-tab="checks" className="tabwrap"><ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} onPunch={raw || previewing ? undefined : punchFrom} preflight={preflightList}
                 loudness={lastExport ? { loudness: lastExport.loudness, stale: exportIsStale(lastExport, keyNow, history.present.version) } : null}
-                scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} />
-              <section aria-label="Framing">
+                scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} /></div>
+              <section aria-label="Framing" data-tab="effects">
                 <h2>Framing</h2>
                 <ReframePanel clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
                   onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
               </section>
-              <section aria-label="B-roll">
+              <section aria-label="B-roll" data-tab="effects">
                 <h2>B-roll</h2>
                 <BrollPanel project={history.present} videos={videos} spans={overlayList} disabled={!!raw || !!previewing}
                   words={brollWords ? { text: brollWords.map((x) => x.text).join(" "), count: brollWords.length } : null}
@@ -1033,33 +1118,33 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   change={(id, c) => brollDone(updateOverlay(history.present, id, c), "")} remove={(id) => brollDone(removeOverlay(history.present, id), "Removed the B-roll. Undo brings it back.")}
                   goTo={(ms) => void player.seek(ms)} />
               </section>
-              <section aria-label="Clip speed">
+              <section aria-label="Clip speed" data-tab="effects">
                 <h2>Clip speed</h2>
                 <SpeedPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""}
                   lengthMs={targetClip && derived.timeMap ? derived.timeMap.clipEnd(targetClip.id) - derived.timeMap.clipStart(targetClip.id) : 0}
                   disabled={!!raw || !!previewing} change={changeSpeed} />
               </section>
-              <section aria-label="Effects">
+              <section aria-label="Effects" data-tab="effects">
                 <h2>Effects</h2>
                 <EffectsPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} span={spans[history.present.sequence.findIndex((c) => c.id === targetClip?.id)] ?? null}
                   beats={beatState} missing={missingTriggers(history.present)} disabled={!!raw || !!previewing} change={changeFx} useTrackTimes={useTrackTimes} />
               </section>
-              <section aria-label="Sound">
+              <section aria-label="Sound" data-tab="sound">
                 <h2>Sound</h2>
                 <AudioPanel project={history.present} setAudio={chooseAudio} />
               </section>
-              <section aria-label="Music">
+              <section aria-label="Music" data-tab="sound">
                 <h2>Music</h2>
                 <MusicPanel project={history.present} files={musicFiles} setTrack={chooseTrack} setLevels={chooseLevels} problem={musicPreview.problem ? MUSIC_TEXT.playFailed : ""} />
               </section>
-              <section aria-label="Sound effects">
+              <section aria-label="Sound effects" data-tab="sound">
                 <h2>Sound effects</h2>
                 <SfxPanel project={history.present} files={musicFiles} cuts={cutChoices} beatMs={sfxBeat} placed={sfx.placed} lost={sfx.lost} offBeat={offBeat} disabled={!!raw || !!previewing}
                   findHit={findHit} add={placeSounds} change={(id, c) => sfxDone(updateSfx(history.present, id, c), "")} remove={(id) => sfxDone(removeSfx(history.present, id), "Removed the sound effect. Undo brings it back.")}
                   goTo={(ms) => void player.seek(ms)} problem={sfxPreview.problem ? SFX_TEXT.playFailed : ""} />
               </section>
               {musicNow && (
-                <section aria-label="Beats">
+                <section aria-label="Beats" data-tab="sound">
                   <h2>Beats</h2>
                   <BeatPanel project={history.present} state={beatState} disabled={!!raw || !!previewing} retry={retryBeats} nudge={nudge} apply={applyBeatPlan}
                     goTo={(ms) => void player.seek(ms)} loop={player.loop ? loopUnit : null} setLoop={chooseLoop} />
@@ -1070,7 +1155,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         </aside>
       </div>
 
-      <section className="bottom" aria-label="Timeline panel" hidden={!showsTimeline(view)}>
+      <section className="bottom" aria-label="Timeline panel" data-selected={selectedClip && !trimLine ? "true" : undefined} hidden={!phone && !showsTimeline(view)}>
         <div className="tl-toolbar">
           <button className="secondary" disabled={!ready || !!raw || !derived.timeMap} onClick={() => splitNow()} title="S">Split clip at the playhead</button>
           <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => removeClip(selectedClip)} title="Delete, with a clip selected on the timeline">Remove the selected clip</button>
@@ -1085,9 +1170,25 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
             sfx={sfx.placed.map((x) => ({ id: x.sfx.id, at: x.atMs, hitMs: x.sfx.hitMs, name: x.sfx.builtin ? SFX_NAME[x.sfx.builtin] : musicFiles.find((f) => f.id === x.sfx.assetId)?.filename ?? "Sound" }))}
             music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
-            select={setClipPick} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} />
+            select={(id) => { setTrimLine(null); setClipPick(id); }} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} touch={phone} />
         )}
       </section>
+      {longShot && phoneTab === "script" && (
+        <div className="advice" role="group" aria-label="Pacing">
+          <span>Same framing for {(longShot.lengthMs / 1000).toFixed(1)} s from {fmt(longShot.startMs)} (a rule)</span>
+          <button onClick={() => punchFrom(longShot.startMs)}>Add punch-in</button>
+          <button className="secondary" onClick={() => setDismissedShot(longShot.startMs)}>Dismiss</button>
+        </div>
+      )}
+      {/* The picked word's actions take the command field's place, so they never cover the script. */}
+      {phone && (pick && phoneTab === "script" ? (
+        <WordBar count={picked.size} extending={extending} disabled={!!raw || !!previewing} canCaption={pickedWord?.kind === "word" && !pickedWord.removed} canSpell={pickedWord?.kind === "word" && !pickedWord.removed}
+          markLabel={allMarked ? "Unmark keyword" : "Keyword"} cut={() => { cut(); setExtending(false); }}
+          split={() => capKey("split", pickedWord ?? undefined)} merge={() => capKey("merge", pickedWord ?? undefined)}
+          spell={() => { if (pickedWord) { setEditing(pickedWord.key); closeWords(); } }} mark={() => markWords(markTargets, !allMarked)}
+          extend={() => setExtending((x) => !x)} close={closeWords} />
+      ) : <button className="secondary phone-command" disabled={!ready} onClick={openCommand}>Ask the editor: type or speak a change</button>)}
+      {phone && <PhoneTabs tab={phoneTab} media={!!media} onChange={onPhoneTab} />}
     </section>
   );
 }

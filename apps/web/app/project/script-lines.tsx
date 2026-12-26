@@ -11,9 +11,11 @@ export interface ScriptLinesProps {
   label: (labels: Record<string, string>) => void;
   reorder: (clipId: string, toIndex: number) => void;
   word: (item: ScriptItem, index: number) => ReactNode;
+  /** Session 28: what the phone layout puts under a line. */
+  actions?: ((clipId: string, at: number) => ReactNode) | undefined;
 }
 
-export function ScriptLines({ project, items, thumbs, disabled, label, reorder, word }: ScriptLinesProps) {
+export function ScriptLines({ project, items, thumbs, disabled, label, reorder, word, actions }: ScriptLinesProps) {
   const [drag, setDrag] = useState<string | null>(null);
   const suggested = suggestLabels(project);
   const count = project.sequence.length;
@@ -41,6 +43,7 @@ export function ScriptLines({ project, items, thumbs, disabled, label, reorder, 
               <button className="secondary" disabled={disabled || at === count - 1} aria-label={`Move line ${at + 1} down`} onClick={() => reorder(clip.id, at + 1)}>↓</button>
             </div>
             <div className="words">{items.map((it, i) => (it.clipId === clip.id ? <Fragment key={it.key}>{word(it, i)}</Fragment> : null))}</div>
+            {actions?.(clip.id, at)}
           </div>
         </Fragment>
       ))}

@@ -118,6 +118,11 @@ details.help { margin-top: var(--space-3); font-size: var(--text-sm); }
 details.help summary { cursor: pointer; color: var(--fg-muted); }
 .status-line { width: 100%; min-height: 1.5em; margin: 0; font-size: var(--text-sm); }
 
+/* Without a width the preview collapsed to nothing in the stacked layout (found in Session 28). */
+.stage-wrap { width: 100%; }
+.tabwrap { display: contents; }
+.inspector .tabwrap > section { border-bottom: 1px solid var(--line); }
+
 /* Wide screens: the page is one fixed-height editor; each panel scrolls on its own. Narrower screens stack (phone layout is Session 28). */
 @media (min-width: 1100px) {
   .shell { height: 100dvh; min-height: 0; overflow: hidden; }
@@ -249,3 +254,122 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .brand-panel .check { display: flex; gap: var(--space-2); align-items: center; }
 .brand-logo { max-width: 96px; max-height: 64px; }
 .end-card-still { display: block; width: auto; max-width: 100%; height: 240px; margin: var(--space-2) auto; border: 1px solid var(--line); }
+
+/* Session 28: the phone layout (target page 2). The same figure as PHONE_QUERY in lib/use-phone.ts.
+   One fixed screen: top bar, preview, timeline, one scrolling section, command field, tabs. */
+@media (max-width: 699px) {
+  .shell { height: 100dvh; min-height: 0; overflow: hidden; }
+  .cols { display: contents; }
+  .topbar { order: 0; flex-wrap: nowrap; gap: var(--space-1); padding: max(var(--space-1), env(safe-area-inset-top)) var(--space-2) var(--space-1); }
+  .topbar .name { flex: 0 1 auto; min-width: 0; }
+  .topbar .spacer { flex: 1 1 0; }
+  .topbar > button, .topbar .back { flex: 0 0 auto; }
+  .topbar .back { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 44px; font-size: 1.8rem; }
+  .topbar button { padding: 6px 10px; }
+  .save-problem { position: absolute; top: 100%; left: 0; right: 0; z-index: 25; padding: 4px var(--space-3); background: var(--surface-2); border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
+  .checks-pill { font-size: var(--text-sm); white-space: nowrap; }
+  .checks-pill[aria-pressed="true"] { border-color: var(--accent-text); }
+  .phone-menu { position: absolute; right: var(--space-2); top: 100%; z-index: 30; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); padding: var(--space-3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: 0 12px 32px var(--scrim); }
+  .export-pop { left: var(--space-2); right: var(--space-2); width: auto; max-height: calc(100dvh - 72px); overflow-y: auto; }
+
+  /* Touch targets. 16px text in fields stops iOS zooming the page when one is tapped. */
+  button, select, input:not([type=checkbox]):not([type=range]), summary { min-height: 44px; }
+  input, select, .script input, details.paste textarea, .post textarea { font-size: 16px; }
+  input[type=range] { min-height: 32px; }
+  input[type=checkbox] { width: 22px; height: 22px; }
+
+  .center { order: 1; position: relative; flex: 0 0 auto; height: clamp(250px, 45dvh, 480px); padding: var(--space-1) var(--space-2); gap: var(--space-1); }
+  .stage-wrap { flex: 1 1 auto; min-height: 0; position: relative; display: flex; justify-content: center; align-items: center; container-type: size; padding: 0 72px; }
+  .stage-wrap .stage { width: min(100cqw, 100cqh * var(--ar)); margin: 0; }
+  .rail { position: absolute; top: 0; bottom: 0; width: 68px; display: flex; flex-direction: column; justify-content: center; gap: var(--space-1); overflow-y: auto; font-size: var(--text-xs); }
+  .rail-left { left: 0; }
+  .rail-right { right: 0; }
+  .rail-left, .rail-right { justify-content: safe center; }
+  .rail label { display: flex; flex-direction: column; align-items: stretch; text-align: center; color: var(--fg-muted); }
+  .rail select, .rail button { width: 100%; padding: 4px; }
+  .rail button { font-size: var(--text-xs); }
+  .rail .stat { display: flex; flex-direction: column; flex: 0 0 auto; line-height: 1.2; }
+  .rail .stat strong { font-family: var(--font-mono); }
+  .center .transport { flex: 0 0 auto; flex-wrap: nowrap; }
+  .transport input[type=range] { flex: 1 1 0; min-width: 0; }
+  .transport .time { font-size: var(--text-xs); white-space: nowrap; }
+  .center .status-line { position: absolute; left: var(--space-2); right: var(--space-2); bottom: 52px; width: auto; min-height: 0; max-height: 40%; overflow-y: auto; padding: 4px 8px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-m); z-index: 6; pointer-events: none; }
+  .center .preview-bar { position: absolute; top: 0; left: 0; right: 0; z-index: 7; padding: var(--space-2); background: var(--surface-2); border-bottom: 1px solid var(--line); }
+  .caption-frame { min-height: 24px; }
+  /* Small to look at, larger to catch. */
+  .cb-handle::after { content: ""; position: absolute; inset: -12px -10px; }
+
+  .bottom { order: 2; flex: 0 0 auto; display: flex; flex-direction: column; max-height: 24dvh; overflow-y: auto; padding: 0 var(--space-2); }
+  .bottom .timeline { order: 0; margin: var(--space-1) 0; }
+  .bottom:not([data-selected]) .tl-toolbar { display: none; }
+  .bottom .tl-toolbar { order: 1; flex: 0 0 auto; flex-wrap: nowrap; overflow-x: auto; margin: 0 0 var(--space-1); font-size: var(--text-sm); }
+  .tl-toolbar > * { flex: 0 0 auto; white-space: nowrap; }
+  .tl-scroll { touch-action: pan-x pan-y; }
+  .tl-clip { min-width: 72px; padding: 4px 22px; }
+  .tl-trim { display: none; width: 22px; min-height: 0; }
+  .tl-clip.selected .tl-trim { display: block; }
+
+  .advice { order: 3; display: flex; align-items: center; gap: var(--space-2); margin: 0 var(--space-2); padding: 4px 8px; border: 1px solid var(--warn); border-radius: var(--radius-m); background: var(--surface-2); color: var(--warn); font-size: var(--text-xs); }
+  .advice span { flex: 1; min-width: 0; }
+  .advice button { font-size: var(--text-xs); padding: 4px 8px; }
+
+  .panel.left, .panel.inspector { order: 4; flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-3); }
+  .shell[data-tab="captions"] .inspector [data-tab]:not([data-tab="captions"]),
+  .shell[data-tab="sound"] .inspector [data-tab]:not([data-tab="sound"]),
+  .shell[data-tab="effects"] .inspector [data-tab]:not([data-tab="effects"]),
+  .shell[data-tab="checks"] .inspector [data-tab]:not([data-tab="checks"]) { display: none; }
+  .left h2 { display: none; }
+  .script { line-height: 2.4; }
+  button.word, button.gap { min-height: 36px; padding: 2px 6px; }
+  .word-row > button:not(.restore-all) { display: none; }
+  .tap-hint { margin: 0 0 var(--space-2); font-size: var(--text-sm); }
+  .line { padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-l); }
+  .line:has(.line-actions) { border-color: var(--accent-text); }
+  .line-actions { margin-top: var(--space-2); gap: var(--space-2); }
+  .trim-sheet { width: 100%; }
+  .trim-row { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+  .trim-row span { width: 3em; }
+  .trim-row button { flex: 1; }
+  .trim-sheet p { margin: 0 0 var(--space-2); font-size: var(--text-sm); }
+  .wordbar { order: 5; flex: 0 0 auto; display: flex; gap: var(--space-1); overflow-x: auto; margin: var(--space-1) var(--space-2); }
+  .wordbar button { flex: 0 0 auto; white-space: nowrap; font-size: var(--text-sm); padding: 4px 10px; }
+  .wordbar button[aria-pressed="true"] { border-color: var(--accent-text); }
+  .wordbar p { flex: 0 0 auto; align-self: center; margin: 0; font-size: var(--text-xs); white-space: nowrap; }
+
+  /* The lines come first; pasting and the rest follow them. */
+  .left > div:not([hidden]) { display: flex; flex-direction: column; }
+  .left .draft { order: -3; }
+  .left .cleanup { order: -2; margin-bottom: var(--space-2); }
+  .left .script { order: -1; margin-top: 0; }
+  .line { margin-bottom: var(--space-2); }
+  /* One row above the words: thumbnail, label, arrows. "Accept all labels" goes under the lines. */
+  .script { display: flex; flex-direction: column; }
+  .script > p { order: 1; }
+  .line-head { gap: 4px; }
+  .thumb img { max-height: 44px; }
+  .line-head input { width: 6em; }
+  .line-head button { padding: 4px 10px; min-width: 40px; }
+  .line-actions button { padding: 4px 14px; }
+  .command form { flex-wrap: wrap; }
+  .command form input { flex: 1 1 100%; }
+  .shell[data-phone]:not([data-tab="script"]) .tl-toolbar { display: none; }
+
+  .phone-command { order: 5; flex: 0 0 auto; margin: var(--space-1) var(--space-2); text-align: left; color: var(--fg-muted); border-radius: 999px; }
+  .phone-tabs { order: 6; flex: 0 0 auto; display: flex; gap: 2px; padding: var(--space-1) var(--space-1) max(var(--space-1), env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface); }
+  .phone-tabs button { flex: 1; min-width: 0; min-height: 48px; padding: 4px 2px; background: transparent; color: var(--fg-muted); font-size: var(--text-xs); font-weight: 500; }
+  .phone-tabs button[aria-current="page"] { background: var(--surface-2); color: var(--accent-text); }
+
+  /* "Preview": the picture alone, full screen. The player is the same one. */
+  .shell[data-full] .center { position: fixed; inset: 0; z-index: 35; height: auto; background: var(--bg); padding: max(var(--space-2), env(safe-area-inset-top)) var(--space-2) max(var(--space-2), env(safe-area-inset-bottom)); }
+  .shell[data-full] .stage-wrap { padding: 0; }
+  .shell[data-full] .rail-right { z-index: 8; top: var(--space-2); bottom: auto; }
+  .shell[data-full] .rail-left, .shell[data-full] .rail-right > :not(:last-child) { display: none; }
+
+  /* Short phones (about 640 px high): the preview gives up room so the script keeps some. */
+  @media (max-height: 699px) {
+    .center { height: clamp(240px, 42dvh, 300px); }
+    .bottom { max-height: 20dvh; }
+    .phone-command { min-height: 36px; margin-block: 2px; }
+    .left .cleanup { order: 0; }
+  }
+}

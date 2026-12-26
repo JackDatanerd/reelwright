@@ -40,3 +40,16 @@ export async function carryOn(message: QueueMessage, startedMs: number, d: Deps)
   try { await d.enqueue({ ...message, cont: true }, ASK_AGAIN_SEC); } catch (e) { console.error("enqueue", e instanceof Error ? e.message : "unknown"); }
   return true;
 }
+
+/**
+ * The outcome of one attempt, written only if that attempt still owns the row. A late answer (the row was cancelled,
+ * recovered by the sweeper, or already closed by another delivery) changes nothing. Also used to check ownership and
+ * show life, with an empty patch.
+ */
+export const settle = (table: "jobs" | "exports", id: string, attempt: number, patch: Partial<JobRow> & Partial<ExportRow>, d: Deps): Promise<boolean> =>
+  d.db.updateIfUnchanged(table, { id, status: "running", attempts: attempt } as JobRow, patch as Partial<JobRow>);
+
+/** Destroy the job's container. Never fatal: one that cannot be reached stops by itself after its idle time. */
+export async function stopContainer(d: Deps, id: string): Promise<void> {
+  try { await d.stopTask(id); } catch (e) { console.error("stop", e instanceof Error ? e.message : "unknown"); }
+}

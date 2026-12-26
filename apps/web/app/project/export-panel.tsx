@@ -93,6 +93,13 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
     finally { setBusy(false); await refresh(); }
   }
 
+  async function cancel(id: string) {
+    setBusy(true); setProblem("");
+    try { await api(`/api/exports/${id}/cancel`, { method: "POST" }); }
+    catch (e) { setProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+    finally { setBusy(false); await refresh(); }
+  }
+
   const suffix = ratio === "9:16" ? "" : `-${ratio.replace(":", "x")}`;
   const stale = latest?.status === "done" && exportIsStale({ docVersion: latest.docVersion, renderKey: links && links.id === latest.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
   return (
@@ -107,6 +114,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
       {latest && (
         <p className={latest.status === "failed" ? "error" : "muted"} role="status" data-testid="export-status">{statusText(latest)}</p>
       )}
+      {running && <div className="row"><button className="secondary" disabled={busy} onClick={() => void cancel(running.id)}>Cancel export</button></div>}
       {latest?.status === "failed" && <div className="row"><button className="secondary" disabled={busy} onClick={() => void retry(latest.id)}>Try again</button></div>}
       {latest?.status === "done" && (
         <div className="row" data-testid="export-links">

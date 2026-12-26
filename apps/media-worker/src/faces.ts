@@ -41,7 +41,11 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
   const dir = await mkdtemp(join(tmpdir(), "faces-"));
   try {
     const input = join(dir, "proxy.mp4");
-    try { await storage.download(req.proxyKey, input); } catch { return fail("proxy_missing"); }
+    try { await storage.download(req.proxyKey, input); } catch (e) {
+      // Only a file that is not there is permanent; any other failure may pass on another try.
+      const gone = (e as { code?: string }).code === "ENOENT" || (e as Error).message === "download_failed_404";
+      return fail(gone ? "proxy_missing" : "storage_failed");
+    }
 
     const pr = await run("ffprobe", ffprobeArgs(input), 60_000);
     let w = 0; let h = 0;

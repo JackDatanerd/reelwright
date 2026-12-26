@@ -12,10 +12,26 @@ import type { Env } from "./env";
  * so only this file changes to move to Fly.io / Cloud Run.
  */
 const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB, 16 GB disk: room for a 2 GB original plus outputs
-/** How long a working container outlives a quiet Durable Object, between one delivery and the next. */
-const IDLE_MS = 5 * 60 * 1000;
+/**
+ * How long a working container outlives a quiet Durable Object. Between two deliveries of one job the next message
+ * waits its turn in the queue, behind other people's jobs, so this covers a whole attempt: a container stopped in that
+ * gap would start the work again from nothing. A finished or abandoned job's container is destroyed, not left to idle.
+ */
+export const IDLE_MS = (LIMITS.maxJobSec + 5 * 60) * 1000;
 
 export class MediaContainer extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // A restarted object (a deploy, say) has lost the idle time it had set on a container that is still working.
+    const c = ctx.container;
+    if (c?.running) void ctx.blockConcurrencyWhile(() => c.setInactivityTimeout(IDLE_MS));
+  }
+
+  /** Cancelled, or given up on. */
+  async stop(): Promise<void> {
+    try { await this.ctx.container?.destroy(); } catch { /* already gone */ }
+  }
+
   async run(req: RunRequest): Promise<RunResult | Pending> {
     const out = await this.call<RunResult>("/run", req, { kind: "media", prefix: req.prefix, originalKey: req.originalKey });
     return out ?? { ok: false, error: "ffmpeg_failed" };
@@ -42,6 +58,8 @@ export class MediaContainer extends DurableObject<Env> {
       // The installed type definitions lag the docs, hence the cast.
       const images = (c as unknown as { images: { base: unknown } }).images;
       if (!c.running) c.start({ image: images.base, instance: INSTANCE, enableInternet: false } as unknown as ContainerStartupOptions);
+      // So that a container that fails to start or dies says why in the logs.
+      void (c as unknown as { monitor?: () => Promise<void> }).monitor?.().catch((e: unknown) => console.error("container stopped", e instanceof Error ? e.message : String(e)));
       // ctx.exports is in the docs but not yet in the installed type definitions, hence the cast.
       const exportsMap = (this.ctx as unknown as { exports: Record<string, (o: { props: unknown }) => Fetcher> }).exports;
       const gate = exportsMap["StorageGate"]!({ props: gateProps });

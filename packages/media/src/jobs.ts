@@ -135,6 +135,8 @@ export type ExportError =
   | "too_many_captions"
   | "invalid_project"
   | "asset_not_ready" // a clip used by the project is gone or not processed
+  | "interrupted" // the run stopped without an answer (lost container, database or queue trouble)
+  | "cancelled"
   | "storage_failed";
 
 // ---- Session 14: faces (for Auto-reframe) ----

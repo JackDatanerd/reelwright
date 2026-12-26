@@ -102,6 +102,9 @@ describe.skipIf(!hasFfmpeg)("analyzeFaces", () => {
   it("says so when the proxy is missing, the model cannot start, the model fails part way, or time runs out", async () => {
     const empty = new LocalStorage(join(root, "empty"), prefix);
     expect(await analyzeFaces(req(), empty, { detector: new SquareDetector(), log: () => {} })).toEqual({ ok: false, error: "proxy_missing" });
+    const down = new LocalStorage(join(root, "down"), prefix);
+    down.download = async () => { throw new Error("download_failed_503"); };
+    expect(await analyzeFaces(req(), down, { detector: new SquareDetector(), log: () => {} })).toEqual({ ok: false, error: "storage_failed" });
     const storage = await storageWithProxy();
     expect(await analyzeFaces(req(), storage, { detector: new SquareDetector("init"), log: () => {} })).toEqual({ ok: false, error: "detector_failed" });
     expect(await analyzeFaces(req(), storage, { detector: new SquareDetector("detect"), log: () => {} })).toEqual({ ok: false, error: "detector_failed" });

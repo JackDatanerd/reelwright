@@ -4,7 +4,7 @@ import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { CommandLog, Deps } from "./env";
-import { dispatch } from "./dispatch";
+import { dispatch, stopContainer } from "./dispatch";
 import { storedAnswer } from "./transcribe";
 import { AuthUnavailable } from "./supabase";
 
@@ -409,6 +409,15 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
 
   // ---- Session 8: export ----
 
+  /** The renderer's own report, if it has written one. */
+  const progressOf = async (d: Deps, e: { id: string; project_id: string; owner_id: string }): Promise<number | null> => {
+    try {
+      const bytes = await d.storage.getBytes(keys.exportProgress(exportPrefix(e.owner_id, e.project_id, e.id)));
+      const percent = bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as { percent?: unknown }).percent : null;
+      return typeof percent === "number" && percent >= 0 && percent <= 100 ? Math.floor(percent) : null;
+    } catch { return null; }
+  };
+
   const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null }) => ({
     id: e.id, status: e.status, attempts: e.attempts, error: e.error, docVersion: e.doc_version, ratio: e.ratio, opening: e.opening ?? null,
     durationMs: e.duration_ms, videoBytes: e.video_bytes, createdAt: e.created_at, finishedAt: e.finished_at,
@@ -492,10 +501,32 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     const list = (await d.db.userExports(c.get("token"), projectId, 30)).filter((e) => e.owner_id === c.get("userId") && e.project_id === projectId);
-    return c.json({ exports: list.map(exportView) });
+    const views = await Promise.all(list.map(async (e) => ({ ...exportView(e), progress: e.status === "running" ? await progressOf(d, e) : null })));
+    return c.json({ exports: views });
   });
 
   // Failed -> queued again with the same snapshot.
+  // Stop an export that is waiting or running. It ends as `failed: cancelled`, so Retry works as for any failure.
+  app.post("/api/exports/:exportId/cancel", async (c) => {
+    const d = getDeps();
+    const exportId = c.req.param("exportId");
+    if (!isUuid(exportId)) return c.json({ error: "not_found" }, 404);
+    const seen = await d.db.userExport(c.get("token"), exportId);
+    if (!seen || seen.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const patch = { status: "failed" as const, error: "cancelled", finished_at: new Date(d.now()).toISOString() };
+    // The row can move (queued -> running) between reading and writing, so look again rather than guess.
+    for (let i = 0; i < 3; i++) {
+      const row = await d.db.getExport(exportId);
+      if (!row) return c.json({ error: "not_found" }, 404);
+      if (row.status !== "queued" && row.status !== "running") break;
+      if (await d.db.updateIfUnchanged("exports", row, patch)) {
+        await stopContainer(d, exportId);
+        return c.json({ exportId, status: "failed" }, 200);
+      }
+    }
+    return c.json({ error: "not_running" }, 409);
+  });
+
   app.post("/api/exports/:exportId/retry", async (c) => {
     const d = getDeps();
     const exportId = c.req.param("exportId");

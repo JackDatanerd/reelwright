@@ -28,6 +28,8 @@ export const keys = {
   exportPlan: (p: string) => `${p}plan.json`,
   exportVideo: (p: string) => `${p}export.mp4`,
   /** Session 16: what the finished file measures (loudness, true peak). Written by the container; read by the Worker. */
+  /** How far the render is, written by the container as it goes. */
+  exportProgress: (p: string) => `${p}progress.json`,
   exportLoudness: (p: string) => `${p}loudness.json`,
   exportSrt: (p: string) => `${p}captions.srt`,
   exportVtt: (p: string) => `${p}captions.vtt`,

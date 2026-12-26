@@ -49,8 +49,9 @@ export function handleFacesGate(req: Request, bucket: BucketLike, prefix: string
 export function handleExportGate(req: Request, bucket: BucketLike, prefix: string, planKey: string, inputKeys: readonly string[]): Promise<Response> {
   const video = keys.exportVideo(prefix);
   const loudness = keys.exportLoudness(prefix);
+  const progress = keys.exportProgress(prefix);
   if (!keyAllowed(prefix, planKey) || !keyAllowed(prefix, video) || !keyAllowed(prefix, loudness)) return Promise.resolve(json({ error: "forbidden" }, 403));
-  return handleGate(req, bucket, { readKeys: [planKey, ...inputKeys], writeKeys: [video, loudness] });
+  return handleGate(req, bucket, { readKeys: [planKey, ...inputKeys], writeKeys: [video, loudness, progress] });
 }
 
 /**

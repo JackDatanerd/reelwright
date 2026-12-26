@@ -1,6 +1,6 @@
 import { faceSampleMs } from "@reelwright/core";
 import { assetPrefix, isPending, keys, type FacesError } from "@reelwright/media";
-import { carryOn, take } from "./dispatch";
+import { carryOn, settle, stopContainer, take } from "./dispatch";
 import type { Deps, JobRow } from "./env";
 
 // Session 14: the queue handler for kind = "faces". Same shape as the media and transcription handlers: three tries for
@@ -25,9 +25,12 @@ export async function handleFaces(job: JobRow, d: Deps, cont = false): Promise<"
     try {
       const r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs });
       if (isPending(r)) {
+        if (!(await settle("jobs", job.id, attempt, {}, d))) { await stopContainer(d, job.id); return "ack"; }
         if (await carryOn({ jobId: job.id }, held.startedMs, d)) return "ack";
+        await stopContainer(d, job.id);
         error = "timeout";
       } else if (!r.ok) error = r.error;
+      else if (!(await d.storage.head(keys.faces(prefix)))?.size) error = "output_failed"; // believe the file, not the message
     } catch (e) {
       error = "ffmpeg_failed";
       console.error("runFaces threw", e instanceof Error ? e.message : "unknown");
@@ -36,13 +39,10 @@ export async function handleFaces(job: JobRow, d: Deps, cont = false): Promise<"
 
   const finished = new Date(d.now()).toISOString();
   if (error === null) {
-    await d.db.updateJob(job.id, { status: "done", error: null, finished_at: finished });
+    await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d);
     return "ack";
   }
-  if (!PERMANENT.has(error) && attempt < FACES_MAX_ATTEMPTS) {
-    await d.db.updateJob(job.id, { status: "queued", error });
-    return "retry";
-  }
-  await d.db.updateJob(job.id, { status: "failed", error, finished_at: finished });
+  if (!PERMANENT.has(error) && attempt < FACES_MAX_ATTEMPTS) return (await settle("jobs", job.id, attempt, { status: "queued", error }, d)) ? "retry" : "ack";
+  await settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d);
   return "ack";
 }

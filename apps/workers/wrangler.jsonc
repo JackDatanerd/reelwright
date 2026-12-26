@@ -29,7 +29,8 @@
             "max_batch_timeout": 1,
             "max_retries": 3,
             "dead_letter_queue": "reelwright-media-staging-dlq",
-            "max_concurrency": 2
+            // A delivery can wait up to 10 minutes on one render, so two of these would hold everyone else up.
+            "max_concurrency": 10
           }
         ]
       },

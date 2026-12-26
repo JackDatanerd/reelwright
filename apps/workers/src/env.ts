@@ -28,6 +28,8 @@ export interface Deps {
   db: Db;
   storage: ObjectStore;
   enqueue(msg: QueueMessage, delaySec?: number): Promise<void>;
+  /** Destroy a job's or export's container, if it has one (cancelled, or given up on). */
+  stopTask(id: string): Promise<void>;
   runMedia(req: RunRequest): Promise<RunResult | Pending>;
   /** Render an export in the sandboxed container (Session 8). */
   runExport(req: ExportRequest): Promise<ExportRunResult | Pending>;

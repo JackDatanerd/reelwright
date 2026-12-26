@@ -1,7 +1,7 @@
 import { LIMITS } from "@reelwright/media";
 import { MAX_ATTEMPTS } from "./consumer";
 import { EXPORT_MAX_ATTEMPTS } from "./export";
-import { dispatch } from "./dispatch";
+import { dispatch, stopContainer } from "./dispatch";
 import type { Deps } from "./env";
 
 /** A queued row untouched this long has lost its message (or waits in a long backlog: a second message is harmless). */
@@ -26,6 +26,7 @@ export async function sweep(d: Deps): Promise<void> {
     for (const job of await d.db.staleJobs(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
       if (job.status === "running" && job.attempts >= MAX_ATTEMPTS) {
         if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) continue;
+        await stopContainer(d, job.id);
         if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
       } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
     }
@@ -33,8 +34,9 @@ export async function sweep(d: Deps): Promise<void> {
 
   await step("exports", async () => {
     for (const row of await d.db.staleExports(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
-      if (row.status === "running" && row.attempts >= EXPORT_MAX_ATTEMPTS) await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) });
-      else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
+      if (row.status === "running" && row.attempts >= EXPORT_MAX_ATTEMPTS) {
+        if (await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) })) await stopContainer(d, row.id);
+      } else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
     }
   });
 

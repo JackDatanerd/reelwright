@@ -13,6 +13,8 @@ export interface ExportView {
   opening?: string | null;
   durationMs: number | null;
   videoBytes: number | null;
+  /** How far a running render is, when the renderer has said. */
+  progress?: number | null;
   createdAt: string;
   finishedAt: string | null;
 }
@@ -28,6 +30,8 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   font_failed: "The caption font could not be loaded for rendering. This is a problem on our side; try again later.",
   plan_invalid: "The project could not be prepared for rendering. Try again; if it keeps failing, reload the page and export again.",
   plan_missing: "The project could not be prepared for rendering. Try again.",
+  interrupted: "Rendering was interrupted. Try again.",
+  cancelled: "Export cancelled.",
   // from the checks made before queuing, and while rendering
   empty: "There is nothing to export yet. Add a clip to the script first.",
   too_long: "The finished video would be longer than 15 minutes, which is the most we can render.",
@@ -43,6 +47,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   daily_limit: "You have reached today's export limit. Try again tomorrow.",
   not_failed: "That export is not in a failed state.",
   not_ready: "That export is not finished yet.",
+  not_running: "That export has already finished.",
   network: "Network error. Check your connection and try again.",
 };
 export const explainExport = (code: string | null | undefined): string => (code && EXPORT_ERROR_TEXT[code]) || "Something went wrong with the export. Try again.";
@@ -53,7 +58,7 @@ export const isLive = (e: Pick<ExportView, "status"> | undefined | null): boolea
 export function statusText(e: ExportView): string {
   switch (e.status) {
     case "queued": return e.attempts > 0 ? "That attempt did not work. Trying again…" : "Waiting for a free renderer…";
-    case "running": return e.attempts > 1 ? "Rendering again…" : "Rendering your video. This can take a few minutes.";
+    case "running": return `${e.attempts > 1 ? "Rendering again…" : "Rendering your video. This can take a few minutes."}${typeof e.progress === "number" ? ` ${e.progress}% done.` : ""}`;
     case "done": return `Your video is ready${e.durationMs !== null ? ` (${(e.durationMs / 1000).toFixed(1)} s${e.videoBytes !== null ? `, ${formatBytes(e.videoBytes)}` : ""})` : ""}.`;
     case "failed": return explainExport(e.error);
   }

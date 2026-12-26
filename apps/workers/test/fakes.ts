@@ -40,6 +40,7 @@ export function makeWorld() {
   const stale = new Set<string>();
   const deletions: { id: number; prefix: string }[] = [];
   const deletedUsers: string[] = [];
+  const stopped: string[] = [];
   /** Puts a row straight in, as tests that need existing assets do. */
   const addAsset = (a: NewAsset): AssetRow => {
     const row: AssetRow = { ...a, kind: a.kind ?? "video", id: id(), status: "uploading", ext: a.ext as AssetRow["ext"], duration_ms: null, width: null, height: null, fps: null, has_audio: null, error: null };
@@ -180,15 +181,27 @@ export function makeWorld() {
     verifyUser: async (t) => uidOf(t),
     db, storage,
     enqueue: async (m) => { queue.push(m); },
-    runMedia: (r) => { runs.push(r); return runner(r); },
+    stopTask: async (id) => { stopped.push(id); },
+    // A container that answers "ok" has written its files first, as the real one does.
+    runMedia: async (r) => {
+      runs.push(r);
+      const out = await runner(r);
+      if ("ok" in out && out.ok) for (const f of ["proxy.mp4", "audio.m4a", "waveform.json"]) objects.set(`${r.prefix}${f}`, 1);
+      return out;
+    },
     runExport: (r) => { exportRuns.push(r); return exportRunner(r); },
-    runFaces: (r) => { faceRuns.push(r); return faceRunner(r); },
+    runFaces: async (r) => {
+      faceRuns.push(r);
+      const out = await faceRunner(r);
+      if ("ok" in out && out.ok) objects.set(`${r.prefix}faces.json`, 1);
+      return out;
+    },
     transcriber: { transcribe: (r) => { transcribeCalls.push(r); return transcribeImpl(r); } },
     planner: null,
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
-    exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, etags,
+    exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

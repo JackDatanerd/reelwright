@@ -2,7 +2,7 @@ import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds,
 import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps } from "./env";
-import { carryOn, take } from "./dispatch";
+import { carryOn, settle, stopContainer, take } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
@@ -37,6 +37,9 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   const held = await take("exports", row, msg.cont === true, d);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
   const { attempt } = held;
+  const own = exportPrefix(row.owner_id, row.project_id, row.id);
+  // A new attempt starts from nothing, not from the last one's percentage.
+  if (!msg.cont) await d.storage.delete(keys.exportProgress(own)).catch(() => {});
 
   let video: { bytes: number; durationMs: number } | null = null;
   let code: ExportError | null = null;
@@ -83,7 +86,10 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
       throw new Stop("ffmpeg_failed");
     }
     if (isPending(result)) {
+      // Cancelled (or recovered) while we waited: stop the render instead of asking again.
+      if (!(await settle("exports", row.id, attempt, {}, d))) { await stopContainer(d, row.id); return "ack"; }
       if (await carryOn({ exportId: row.id }, held.startedMs, d)) return "ack";
+      await stopContainer(d, row.id);
       throw new Stop("timeout");
     }
     if (!result.ok) throw new Stop(result.error);
@@ -92,19 +98,16 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
     if (!head || head.size === 0 || result.outputs.videoKey !== keys.exportVideo(prefix)) throw new Stop("output_failed");
     video = { bytes: head.size, durationMs: result.info.durationMs };
   } catch (e) {
-    code = e instanceof Stop ? e.code : "ffmpeg_failed";
+    code = e instanceof Stop ? e.code : "interrupted";
     if (!(e instanceof Stop)) console.error("export error", e instanceof Error ? e.message : "unknown");
   }
 
   const finished = new Date(d.now()).toISOString();
   if (video) {
-    await d.db.updateExport(row.id, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished });
+    await settle("exports", row.id, attempt, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished }, d);
     return "ack";
   }
-  if (!PERMANENT.has(code!) && attempt < EXPORT_MAX_ATTEMPTS) {
-    await d.db.updateExport(row.id, { status: "queued", error: code });
-    return "retry";
-  }
-  await d.db.updateExport(row.id, { status: "failed", error: code, finished_at: finished });
+  if (!PERMANENT.has(code!) && attempt < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
+  await settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d);
   return "ack";
 }

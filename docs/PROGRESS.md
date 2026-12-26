@@ -1081,3 +1081,12 @@ DECISIONS (from you): paste a transcript or SRT replaces "Add a beat" (new Sessi
 13. Open `wrangler tail --env staging` once during an upload and check there are no stack traces or tokens in the logs.
 14. Decide the FFmpeg licence question and the data region (docs/STAGING-SETUP.md, last section).
 15. Two Session 3 decisions are still open: whether break flags move to the clip (reused lines), and short-sentence joining.
+
+## Section 4 (background jobs) audit, round 1
+Fixed: a container could be stopped between two deliveries of one job when the queue was busy; a retried job could
+reprocess and then fail a clip that was already ready; a late run could overwrite a newer outcome; a storage blip
+while finding faces failed the job for good.
+Added: cancel for exports, render progress, output checks for media and face jobs, containers destroyed when given up on.
+No new migration. NOT checked against real Cloudflare.
+Deploy the Worker and the container image together (the container now writes progress.json).
+Open: progress and cancel cover exports only; no hard limit on the number of containers running at once.

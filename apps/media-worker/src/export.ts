@@ -152,6 +152,10 @@ async function pictureEndMs(path: string): Promise<number | null> {
  */
 export async function exportVideo(req: ExportRequest, storage: Storage, opts: { fontDir: string; log?: (m: string) => void }): Promise<ExportRunResult> {
   const log = opts.log ?? (() => {});
+  // For the person watching. A report that cannot be written never fails the render.
+  const progress = async (percent: number) => {
+    try { await storage.uploadBytes(keys.exportProgress(req.prefix), new TextEncoder().encode(JSON.stringify({ percent: Math.min(99, Math.floor(percent)) })), "application/json"); } catch { /* only a report */ }
+  };
   if (!checkExportRequest(req)) return fail("plan_invalid");
   const dir = await mkdtemp(join(tmpdir(), "rw-export-"));
   try {
@@ -207,6 +211,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       }
     }
 
+    await progress(10);
     // 3) Fonts, then the graph.
     try { registerFonts(opts.fontDir); } catch (e) { log((e as Error).message); return fail("font_failed"); }
     const schedule = frameSchedule(plan);
@@ -272,6 +277,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const r = await ffmpeg(chunkArgs(batch, graphPath, video, sound, { ...shape, frames: count }), deadline, log, frames);
       if (r.code !== 0) return failed(r.code);
       videos.push(video);
+      await progress(10 + (75 * (first + count)) / Math.max(1, schedule.frames));
       sounds.push({ path: sound, leadMs: batch[0]!.leadMs, tailMs: batch[batch.length - 1]!.tailMs });
     }
 
@@ -303,6 +309,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     // Session 13: music goes under the finished voice (after noise reduction, which is for the voice only) and BEFORE
     // loudness, so the measured level is that of what people hear.
     let final = mix;
+    await progress(88);
     if (plan.music && musicPath) {
       const curveFile = join(dir, "music-curve.f32");
       const curve = sampleMusicGain(plan.music.blocks, plan.music, totalMs);
@@ -333,6 +340,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     const muxed = await ffmpeg(muxArgs(list, final, output, { totalMs, loudness }), deadline, log);
     if (muxed.code !== 0) return failed(muxed.code);
 
+    await progress(95);
     // 6) Upload the video.
     let bytes: number;
     try { bytes = (await stat(output)).size; } catch { return fail("ffmpeg_failed"); }

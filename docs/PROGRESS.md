@@ -1,4 +1,32 @@
 # Progress
+SESSION 27 (Brand) built. No migration, no new routes, no new dependencies. Redeploy in this order: media-worker, API Worker, then web app (old ones silently DROP the brand and the end card). NEEDS YOU: "Your checks (Session 27)".
+
+## Done (Session 27)
+- Core `brand.ts`: `Project.brand?`, strict parsing, one-step undo, `brandedStyle` (what preview and export draw with), `endCardSpec`.
+- Templates: brand colours and font override any of the eight. Text on an accent box turns black or white.
+- Renderer `drawEndCard`: one drawing for the Brand tab's still and the export.
+- Export: `plan.endCard`; the media worker encodes it as one more piece; `durationMs` in the plan is still the video without it.
+- Web: Brand tab (colours, font, logo, end card, save/apply "my brand", remove). Length checks count the card.
+- One old test expected no "Brand" text anywhere; that entry was removed.
+
+## Decisions (Session 27, approved)
+- Brand is stored per project, logo included. "Save as my brand" uses browser storage.
+- Logo on the end card only (no watermark). Playback does not show the card.
+
+## Verified (Session 27)
+- Typecheck clean. Tests: core 514, templates 148, renderer 75 (9 skipped), workers 228, media 39, web 394, media-worker 84 (1 skipped; run file by file). db-tests not run.
+- Real FFmpeg: the card adds its frames, matches the renderer's picture, nothing before it moves; silent without music; with music it plays on and fades.
+- Chromium: all 76 e2e checks, spec by spec (one new: e2e/brand.spec.ts). Web build, OpenNext build, media-worker bundle and smoke (the first smoke run failed because the server was not listening within its 800 ms wait; the second passed).
+
+## Not verified (Session 27)
+- Safari, Firefox, phones, staging. The exported end card has not been watched by a person.
+
+## Your checks (Session 27)
+1. Deploy in the order above. Open a project, Brand tab: set colours and a font; do the captions change?
+2. Add your logo and an end card, export, and watch the last seconds (with and without music).
+3. "Save as my brand", open another project, "Apply my brand".
+
+---
 SESSION 26b (Reels and Shorts) built and tested with a fake API, plus real Chromium on an invented picture. No migration, no new routes, no new dependencies, no publishing. Redeploy the WEB APP only. NEEDS YOU: "Your checks (Session 26b)" and, if not done yet, those of Session 26.
 
 ## Done (Session 26b)

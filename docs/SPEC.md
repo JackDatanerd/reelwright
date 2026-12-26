@@ -171,7 +171,15 @@ are left out. Shorts copies the title and the description separately.
 Why no publishing (TikTok developer docs, read 2026-12-26): Direct Post rules list a tool that only
 uploads to the owner's own accounts as not acceptable; app review rules say apps must not be for
 private or personal use; without the audit every Direct Post is private.
-13.13 Brand. Logo, colours, fonts and an end card, applied through template overrides.
+13.13 Brand (built in Session 27). Project.brand? holds four optional colours (text,
+accent, outline, panel), one of the eight bundled fonts, a logo (PNG data URL, 512 px
+and about 100 KB at most, inside the document) and an end card (up to two lines, 1 to
+5 s). Colours and font override the chosen template; unset parts stay the template's.
+Panel colours the end card and the box of templates that have one. The logo is on the
+end card only. The export adds the card after the last frame; music carries on and
+fades out under it; SRT and VTT are unchanged. Editor playback does not show the card
+(the Brand tab shows a still drawn by the same function). "My brand" is kept in the
+browser's storage, per device.
 13.14 Phone layout. Same data and operations: preview, condensed timeline, script
 lines, bottom tabs, touch trims.
 13.15 Scores and predictions [D]. Hook score /100, "held at 3 s", "likely drop at 0:17",

@@ -1,3 +1,24 @@
+# Timeline and cuts (audit of Section 9, round 1)
+
+No migration. Redeploy the media-worker image, then the API Worker, then the web app, in that order: a split can now store a
+span that the old validator refuses.
+
+Fixed: a split next to a cut or a shortened pause is no longer refused (it was, at about one playhead position in six after
+clean-up); cut words are not heard when there is silence beside them; dragging a trim handle with a MOUSE works (it never
+did: the browser dragged the whole clip instead); a small drag no longer throws away cut words at a clip's edge; drag on a
+ramped clip lands where dropped; a trim cannot leave a clip that plays nothing; a command cannot delete the last line; the
+preview shows the right video after an edit; no fade between two halves at the same speed; a ramp starts at the first word
+heard; the split check accounts for fades; snapping is worked out once per edit, from the captions on screen.
+
+Added: use a line again; join a line with the next; a trim drag says which word the edge will land on and the new length.
+
+Changed, TELL ME IF NOT WANTED: cuts sound different (less of the cut word is kept), so an export made before this can
+differ slightly from a new one. A split may move among cut words and pauses to stay exact; the same words stay on each side.
+The last clip cannot be removed (a script can still be removed under "Videos in this script").
+
+Checked: unit tests, the render tests with real FFmpeg, and the browser tests in desktop Chrome. One older browser test
+(Media tab) failed before this work and is fixed. Not checked: a phone, Safari, real footage, how cuts sound by ear.
+
 # Storage access (audit of Section 3)
 
 NEEDS YOU. ONE MIGRATION. Run `supabase/migrations/20261231000100_storage_retention.sql` after `20261230000100`, then deploy the API Worker, the web app and the media-worker image.

@@ -126,7 +126,7 @@ test.describe("controls in a real browser", () => {
     await open(page);
     await page.getByRole("tab", { name: "Media" }).click();
     await expect(page.getByLabel("Choose a clip")).toBeVisible();
-    await expect(page.getByText("a.webm")).toBeVisible();
+    await expect(page.getByText("a.webm", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "four", exact: true })).toBeHidden();
     await page.getByRole("tab", { name: "Script" }).click();
     await expect(page.getByRole("button", { name: "four", exact: true })).toBeVisible();

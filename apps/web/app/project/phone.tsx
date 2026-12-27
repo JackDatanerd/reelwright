@@ -81,6 +81,9 @@ export interface LineActionsProps {
   step: (edge: "start" | "end", direction: "longer" | "shorter") => void;
   split: () => void;
   remove: () => void;
+  again: () => void;
+  join: () => void;
+  canJoin: boolean;
 }
 
 /** Under the line being worked on: Trim, Swap clip, Retime, and the trim buttons (one word edge a press). */
@@ -103,6 +106,10 @@ export function LineActions(p: LineActionsProps) {
           <div className="trim-row">
             <button className="secondary" disabled={p.disabled} onClick={p.split}>Split at the playhead</button>
             <button className="secondary" disabled={p.disabled || !p.canRemove} onClick={p.remove}>Remove this line</button>
+          </div>
+          <div className="trim-row">
+            <button className="secondary" disabled={p.disabled} onClick={p.again}>Use this line again</button>
+            <button className="secondary" disabled={p.disabled || !p.canJoin} onClick={p.join}>Join with the next line</button>
           </div>
         </div>
       )}

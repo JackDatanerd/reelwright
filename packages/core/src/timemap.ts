@@ -1,7 +1,7 @@
 import { CoreError } from "./errors";
 import { assertValidProject } from "./validate";
 import { quietStretches, tightHole } from "./quiet";
-import { isNormalSpeed, outputMs, speedAt, unwarp, warp, type SpeedKey } from "./speed";
+import { isNormalSpeed, outputMs, sameSpeed, speedAt, unwarp, warp, type SpeedKey } from "./speed";
 import type { Clip, Project, Token } from "./types";
 
 // SPEC 4: all mapping between source and timeline time goes through this module.
@@ -11,10 +11,10 @@ import type { Clip, Project, Token } from "./types";
 // clips are laid end to end in sequence order. Silence shorter than the gap
 // threshold is not a token, so it is kept (it is part of a surviving segment).
 //
-// Session 9 (SPEC 6): where a cut sits between two surviving pieces, each side keeps up to
-// CUT_PADDING_MS of the removed span (never more than a quarter of it per side, so a cut always
-// removes at least half of what was cut). Padding only shrinks a cut, so it can never trim into a
-// word that survives. Each boundary between pieces that do not play straight through gets a
+// Session 9 (SPEC 6): around every surviving word next to a cut, CUT_PADDING_MS is kept. It comes from the silence
+// that is already there; only what that silence lacks is taken from the removed span (never more than a quarter of it
+// per side, so a cut always removes at least half of what was cut). So a cut word with a pause beside it is not heard
+// at all. Padding only shrinks a cut, so it can never trim into a word that survives. Each boundary between pieces that do not play straight through gets a
 // CROSSFADE_MS audio crossfade. The crossfade uses `tail` ms of source audio after the end of one
 // piece and `lead` ms before the start of the next, so the timeline (and every word time on it) is
 // exactly what it was without the fade.
@@ -92,9 +92,18 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
   }
 
   // Padding is kept only next to something that survives: not at the very start or end of the clip.
+  const words = range.filter((t) => t.kind === "word" && !cut.has(t.id));
   const cuts: Array<[number, number]> = holes.map(([rawStart, rawEnd]) => {
-    const pad = Math.min(paddingMs, Math.floor((rawEnd - rawStart) / 4));
-    return [rawStart > spanStart ? rawStart + pad : rawStart, rawEnd < spanEnd ? rawEnd - pad : rawEnd];
+    const most = Math.min(paddingMs, Math.floor((rawEnd - rawStart) / 4));
+    // How much silence is already kept between the cut and the word beside it.
+    let before = spanStart;
+    for (const w of words) if (w.end <= rawStart) before = Math.max(before, w.end);
+    const after = words.find((w) => w.start >= rawEnd)?.start ?? spanEnd;
+    const pad = (quiet: number) => Math.max(0, Math.min(most, paddingMs - quiet));
+    return [
+      rawStart > spanStart ? rawStart + pad(rawStart - before) : rawStart,
+      rawEnd < spanEnd ? rawEnd - pad(after - rawEnd) : rawEnd,
+    ];
   });
   const tight = new Set(clip.tightened);
   if (tight.size > 0) {
@@ -125,6 +134,17 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
     });
   }
   return out;
+}
+
+/** The source spans one clip plays, in order. */
+export function clipSpans(p: Project, clip: Clip): Array<[number, number]> {
+  return clipSegmentsSource(p, clip, CUT_PADDING_MS);
+}
+
+/** From the first source moment a clip plays to the last; null when it plays nothing. */
+export function heardRange(p: Project, clip: Clip): { start: number; end: number } | null {
+  const spans = clipSpans(p, clip);
+  return spans.length ? { start: spans[0]![0], end: spans[spans.length - 1]![1] } : null;
 }
 
 /** The last surviving word of a clip that is heard in the source span [from, to). */
@@ -175,7 +195,28 @@ export function segmentSource(s: Span, timelineMs: number): number {
 
 /** Whether `b` carries on from `a` with nothing to blend: the same video, the next sample, the same speed. */
 export function playsStraightOn(a: Pick<Segment, "assetId" | "srcEnd" | "speed">, b: Pick<Segment, "assetId" | "srcStart" | "speed">): boolean {
-  return a.assetId === b.assetId && a.srcEnd === b.srcStart && JSON.stringify(a.speed ?? null) === JSON.stringify(b.speed ?? null);
+  return a.assetId === b.assetId && a.srcEnd === b.srcStart && sameSpeed(a.speed, b.speed);
+}
+
+/**
+ * A split half may reach a little past its own words (spanStart / spanEnd), to keep the padding or the shortened pause
+ * that was there. If the line next to it now plays that stretch itself (the cut was brought back), the reach gives way,
+ * so no sound is heard twice.
+ */
+function joinReaches(p: Project, played: Array<Array<[number, number]>>): void {
+  for (let i = 0; i + 1 < p.sequence.length; i++) {
+    const a = p.sequence[i]!, b = p.sequence[i + 1]!;
+    const last = played[i]![played[i]!.length - 1], first = played[i + 1]![0];
+    if (!last || !first || a.assetId !== b.assetId) continue;
+    if (a.spanEnd !== undefined && last[1] === a.spanEnd) {
+      const own = p.tokens.find((t) => t.id === a.lastTokenId)!.end;
+      if (first[0] >= own && first[0] < last[1] && first[0] > last[0]) last[1] = first[0];
+    }
+    if (b.spanStart !== undefined && first[0] === b.spanStart) {
+      const own = p.tokens.find((t) => t.id === b.firstTokenId)!.start;
+      if (last[1] <= own && last[1] > first[0] && last[1] < first[1]) first[0] = last[1];
+    }
+  }
 }
 
 export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap {
@@ -186,9 +227,11 @@ export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap
   const starts = new Map<string, number>();
   const ends = new Map<string, number>();
   let t = 0;
-  for (const clip of p.sequence) {
+  const played = p.sequence.map((clip) => clipSegmentsSource(p, clip, paddingMs));
+  joinReaches(p, played);
+  for (const [n, clip] of p.sequence.entries()) {
     starts.set(clip.id, t);
-    for (const [s, e] of clipSegmentsSource(p, clip, paddingMs)) {
+    for (const [s, e] of played[n]!) {
       const speed = isNormalSpeed(clip.speed) ? undefined : clip.speed;
       const len = outputMs(speed, s, e);
       segments.push({ clipId: clip.id, assetId: clip.assetId, srcStart: s, srcEnd: e, tlStart: t, tlEnd: t + len, ...(speed ? { speed } : {}), lead: 0, tail: 0 });
@@ -209,8 +252,9 @@ export function createTimeMap(p: Project, options: TimeMapOptions = {}): TimeMap
     let lead = crossfadeMs - tailShare;
     const va = speedAt(a.speed, a.srcEnd);
     const vb = speedAt(b.speed, b.srcStart);
-    if (a.clipId === b.clipId) {
-      // Inside a clip the extra audio comes from the cut itself, and the two pieces must not use the same sound twice.
+    if (a.assetId === b.assetId && b.srcStart >= a.srcEnd) {
+      // Further on in the same video (a cut, inside a line or where it was split): the extra audio comes from what lies
+      // between, and the two pieces must not use the same sound twice.
       const room = b.srcStart - a.srcEnd;
       tail = Math.min(tail, Math.floor(Math.floor(room / 2) / va));
       lead = Math.min(lead, Math.floor((room - tail * va) / vb));

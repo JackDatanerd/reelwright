@@ -1,14 +1,14 @@
 "use client";
 // Session 22: how fast one clip plays (the selected one, else the one under the playhead). One choice for a steady speed;
 // a second one turns it into a ramp that runs evenly across the line.
-import { SPEED, clipSourceRange, speedAt, type Clip, type Project } from "@reelwright/core";
+import { SPEED, heardRange, speedAt, type Clip, type Project } from "@reelwright/core";
 
 const CHOICES = [50, 75, 100, 125, 150, 175, 200];
 export const speedText = (pct: number): string => `${pct / 100}×`;
 
 /** A clip's speed where it starts and where it ends, in percent. Both 100 for a clip with none. */
 export function clipSpeedEnds(project: Project, clip: Clip): { from: number; to: number } {
-  const range = clipSourceRange(project, clip);
+  const range = heardRange(project, clip);
   if (!range || !clip.speed) return { from: 100, to: 100 };
   return { from: Math.round(speedAt(clip.speed, range.start) * 100), to: Math.round(speedAt(clip.speed, range.end) * 100) };
 }

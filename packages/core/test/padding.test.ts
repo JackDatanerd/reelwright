@@ -12,13 +12,25 @@ describe("padding and crossfade: examples", () => {
     expect(CROSSFADE_MS).toBe(15);
   });
 
-  it("keeps 40 ms of the cut on each side and crossfades the join", () => {
+  it("takes nothing from a cut word when there is 40 ms of silence beside it", () => {
     const m = createTimeMap(removeTokens(three(), "c", ["t1"]));
+    expect(m.segments.map((s) => [s.srcStart, s.srcEnd])).toEqual([[0, 400], [700, 1100]]);
+  });
+
+  it("takes only what a shorter silence lacks from the cut word", () => {
+    const p = createClip(projectFrom([["w", 0, 300], ["w", 310, 700], ["w", 725, 1100]]), { id: "c", firstTokenId: "t0", lastTokenId: "t2" });
+    const m = createTimeMap(removeTokens(p, "c", ["t1"]));
+    expect(m.segments.map((s) => [s.srcStart, s.srcEnd])).toEqual([[0, 340], [685, 1100]]);
+  });
+
+  it("with no silence, keeps 40 ms of the cut on each side and crossfades the join", () => {
+    const tight = createClip(projectFrom([["w", 0, 400], ["w", 400, 700], ["w", 700, 1100]]), { id: "c", firstTokenId: "t0", lastTokenId: "t2" });
+    const m = createTimeMap(removeTokens(tight, "c", ["t1"]));
     expect(m.segments.map((s) => [s.srcStart, s.srcEnd, s.lead, s.tail])).toEqual([[0, 440, 0, 7], [660, 1100, 8, 0]]);
     expect(m.duration).toBe(440 + 440);
     // The words themselves stay inside what is kept, and the timeline shifts only by what the cut removed.
-    expect(m.toTimeline("c", 300, "end")).toBe(300);
-    expect(m.toTimeline("c", 800)).toBe(580);
+    expect(m.toTimeline("c", 400, "end")).toBe(400);
+    expect(m.toTimeline("c", 700)).toBe(480);
     expect(m.toTimeline("c", 1100, "end")).toBe(880);
   });
 
@@ -32,9 +44,9 @@ describe("padding and crossfade: examples", () => {
 
   it("no padding at the outer edge of a clip: nothing there survives to protect", () => {
     const m = createTimeMap(removeTokens(three(), "c", ["t0"]));
-    expect(m.segments.map((s) => [s.srcStart, s.srcEnd, s.lead, s.tail])).toEqual([[260, 1100, 0, 0]]);
+    expect(m.segments.map((s) => [s.srcStart, s.srcEnd, s.lead, s.tail])).toEqual([[300, 1100, 0, 0]]);
     const end = createTimeMap(removeTokens(three(), "c", ["t2"]));
-    expect(end.segments.map((s) => [s.srcStart, s.srcEnd])).toEqual([[0, 840]]);
+    expect(end.segments.map((s) => [s.srcStart, s.srcEnd])).toEqual([[0, 800]]);
   });
 
   it("two cuts in a row are one hole", () => {

@@ -29,6 +29,19 @@ export function speedProblem(keys: unknown): string | null {
 /** True when the keys change nothing (no keys, or every one of them normal). */
 export const isNormalSpeed = (keys: readonly SpeedKey[] | undefined): boolean => keys === undefined || keys.every((k) => k.pct === 100);
 
+/** The one percent of a list of keys that never changes speed, else null. */
+const constantPct = (keys: readonly SpeedKey[]): number | null => (keys.every((k) => k.pct === keys[0]!.pct) ? keys[0]!.pct : null);
+
+/**
+ * Whether two lists of keys play every moment of the source at the same speed. A constant speed is the same wherever its key
+ * was put: the halves of a split that were each set to 1.5x play straight on.
+ */
+export function sameSpeed(a: readonly SpeedKey[] | undefined, b: readonly SpeedKey[] | undefined): boolean {
+  if (isNormalSpeed(a) || isNormalSpeed(b)) return isNormalSpeed(a) && isNormalSpeed(b);
+  const x = constantPct(a!), y = constantPct(b!);
+  return x !== null || y !== null ? x === y : JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** The speed (1 = normal) at a moment of the source. */
 export function speedAt(keys: readonly SpeedKey[] | undefined, srcMs: number): number {
   if (keys === undefined || keys.length === 0) return 1;
@@ -60,6 +73,9 @@ export function speedPieces(keys: readonly SpeedKey[]): SpeedPiece[] {
     if (to !== Infinity) out += over(p, to - from);
     from = to;
   };
+  // A constant speed is one piece wherever its keys are, so equal speeds round to equal times.
+  const constant = constantPct(keys);
+  if (constant !== null) return [{ from: 0, to: Infinity, out: 0, v0: constant / 100, slope: 0 }];
   push(keys[0]!.t, keys[0]!.pct / 100, keys[0]!.pct / 100);
   for (let i = 1; i < keys.length; i++) push(keys[i]!.t, keys[i - 1]!.pct / 100, keys[i]!.pct / 100);
   const last = keys[keys.length - 1]!.pct / 100;

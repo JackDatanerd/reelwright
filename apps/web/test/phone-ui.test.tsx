@@ -47,10 +47,18 @@ describe("the parts", () => {
   });
   it("moves the edge it says, and cannot remove the only line", () => {
     const step = vi.fn(), f = () => {};
-    render(<LineActions line={1} trimming disabled={false} canRemove={false} trim={f} swap={f} retime={f} step={step} split={f} remove={f} />);
+    render(<LineActions line={1} trimming disabled={false} canRemove={false} trim={f} swap={f} retime={f} step={step} split={f} remove={f} again={f} join={f} canJoin={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Make the start longer" }));
     fireEvent.click(screen.getByRole("button", { name: "Make the end shorter" }));
     expect(step.mock.calls).toEqual([["start", "longer"], ["end", "shorter"]]);
     expect((screen.getByRole("button", { name: "Remove this line" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Join with the next line" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("uses a line again and joins it with the next", () => {
+    const again = vi.fn(), join = vi.fn(), f = () => {};
+    render(<LineActions line={1} trimming disabled={false} canRemove trim={f} swap={f} retime={f} step={f} split={f} remove={f} again={again} join={join} canJoin />);
+    fireEvent.click(screen.getByRole("button", { name: "Use this line again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Join with the next line" }));
+    expect([again.mock.calls.length, join.mock.calls.length]).toEqual([1, 1]);
   });
 });

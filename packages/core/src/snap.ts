@@ -1,6 +1,7 @@
 import { deriveCaptions } from "./captions";
 import type { CaptionOptions } from "./chunker";
-import { createTimeMap } from "./timemap";
+import type { Caption } from "./captions";
+import { createTimeMap, type TimeMap } from "./timemap";
 import type { Project } from "./types";
 
 // Session 12: snapping for the timeline. Pure: give it the project, get the points a drag can snap to.
@@ -21,18 +22,20 @@ export interface SnapOptions {
   /** Points that belong to this clip are left out (so a clip being dragged does not snap to itself). */
   excludeClipId?: string;
   captions?: CaptionOptions;
+  /** The time map and captions already worked out for this project: what is on screen, and no second calculation. */
+  derived?: { timeMap: TimeMap; captions: readonly Caption[] };
   /** Session 19: beat times, when snap to beats is on. */
   beats?: readonly number[];
 }
 
 export function snapPoints(p: Project, options: SnapOptions = {}): SnapPoint[] {
-  const tm = createTimeMap(p);
+  const tm = options.derived?.timeMap ?? createTimeMap(p);
   const out: SnapPoint[] = [{ ms: 0, kind: "zero" }];
   for (const c of p.sequence) {
     if (c.id === options.excludeClipId) continue;
     out.push({ ms: tm.clipStart(c.id), kind: "clip_start", clipId: c.id }, { ms: tm.clipEnd(c.id), kind: "clip_end", clipId: c.id });
   }
-  for (const c of deriveCaptions(p, options.captions)) {
+  for (const c of options.derived?.captions ?? deriveCaptions(p, options.captions)) {
     if (c.clipId === options.excludeClipId) continue;
     out.push({ ms: c.start, kind: "caption_start", clipId: c.clipId }, { ms: c.wordEnd, kind: "caption_end", clipId: c.clipId });
   }

@@ -179,10 +179,10 @@ export class PlayerController {
   /** Call every animation frame. Returns the current frame, or null before anything has been shown. */
   tick(): Frame | null {
     const segs = this.d.segments();
-    if (segs !== this.seen && this.last) {
-      // The transcript changed under us: stay at the same timeline time.
+    if (segs !== this.seen && this.last && !this.busy) {
+      // The project changed under us.
       this.seen = segs;
-      this.segIndex = Math.max(0, segmentIndexAt(segs, this.lastTl));
+      if (this.resync(segs)) return this.last;
     }
     if (this.busy || this.loaded === null || this.last === null || segs.length === 0) return this.last;
     const m = this.d.media;
@@ -214,6 +214,23 @@ export class PlayerController {
       this.last = this.frameAt(lastIdx, this.lastTl, segs[lastIdx]!.srcEnd);
     }
     return this.last;
+  }
+
+  /**
+   * After an edit, find the piece the media element is showing: stay at the same timeline time if the loaded video is
+   * there at this moment, else follow the line being shown to wherever it went. When neither holds (another video, or
+   * that sound was cut), move the media to the same timeline time; true means that seek is under way.
+   */
+  private resync(segs: readonly Segment[]): boolean {
+    if (segs.length === 0 || this.loaded === null) return false;
+    const srcMs = Math.round(this.d.media.currentTime * 1000);
+    const shows = (s: Segment | undefined) => !!s && s.assetId === this.loaded && srcMs >= s.srcStart && srcMs <= s.srcEnd;
+    const tl = Math.min(this.lastTl, this.duration() - 1);
+    let i = segmentIndexAt(segs, tl);
+    if (!shows(segs[i])) i = segs.findIndex((s) => s.clipId === this.last!.clipId && shows(s));
+    if (i >= 0) { this.segIndex = i; return false; }
+    void this.seek(tl);
+    return true;
   }
 
   /** Gapless cuts: ready the next piece early, then swap to it at the end of this one. Anything unusual falls back to a seek. */

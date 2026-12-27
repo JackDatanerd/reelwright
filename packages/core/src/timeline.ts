@@ -1,14 +1,15 @@
 import { REFRAME_LIMITS } from "./reframe";
+import { brollAt, overlaySpans, splitOverlays, withOverlays } from "./broll";
+import { duplicateClip } from "./clips";
 import { DOCUMENT_LIMITS } from "./document";
-import { splitOverlays, withOverlays } from "./broll";
 import { splitSfx, withSfx } from "./sfx";
-import { SPEED } from "./speed";
+import { SPEED, sameSpeed, speedAt } from "./speed";
 import { deriveCaptions } from "./captions";
 import type { CaptionOptions } from "./chunker";
 import { CoreError } from "./errors";
 import { OTHER_RATIOS } from "./ratio";
-import { splitKeys } from "./reframe";
-import { createTimeMap, type TimeMap } from "./timemap";
+import { keysProblem, splitKeys, type ReframeKey } from "./reframe";
+import { clipSpans, createTimeMap, heardRange, segmentSource, type TimeMap } from "./timemap";
 import { assertValidProject } from "./validate";
 import type { Clip, Project, Token } from "./types";
 
@@ -29,8 +30,16 @@ export type TimelineNote =
   | "bad_speed"
   | "id_in_use"
   | "broll_full"
+  | "too_many_keys"
   | "too_many_clips"
-  | "too_many_keys";
+  | "nothing_left"
+  | "last_clip"
+  | "no_next"
+  | "not_continuous"
+  | "different_speed"
+  | "different_framing"
+  | "different_effects"
+  | "broll_would_change";
 
 export interface TimelineResult {
   project: Project;
@@ -52,6 +61,14 @@ export const TIMELINE_MESSAGE: Record<TimelineNote, string> = {
   too_many_clips: "This project has as many lines as it can hold.",
   too_many_keys: "This clip has as many framing keys as it can hold. Remove some before splitting it.",
   broll_full: "Splitting here would make more pieces of B-roll than a project can hold. Remove one first.",
+  nothing_left: "That would leave nothing to play. Remove the clip instead.",
+  last_clip: "A project needs at least one clip. Cut words in the script instead.",
+  no_next: "There is no line after this one to join.",
+  not_continuous: "Only a line and the one that carries straight on from it in the same video can be joined.",
+  different_speed: "These two lines play at different speeds. Give them the same speed first.",
+  different_framing: "These two lines are framed differently. Give both the same Fit or Fill first.",
+  different_effects: "These two lines have different effects. Make them match first.",
+  broll_would_change: "Joining would change where B-roll shows. Remove the B-roll on these lines first.",
 };
 
 const same = (project: Project, note: TimelineNote): TimelineResult => ({ project, changed: false, note });
@@ -85,9 +102,29 @@ const withoutKeys = (clip: Clip, keys: Array<keyof Clip>): Clip => {
  * Nothing moves: the timeline, every word time and every cut stay exactly as they were. If the split
  * falls inside a caption, the caption breaks there (a clip start always starts a caption, the same result
  * as pressing Enter on that word); no break flag is stored, so reused lines are not touched. When no exact
- * split exists the project is returned unchanged with a reason.
+ * split exists, here or among the unheard tokens around it, the project is returned unchanged with a reason.
  */
 export function splitClip(p: Project, clipId: string, tokenId: string, newClipId: string): TimelineResult {
+  const asked = splitExactlyAt(p, clipId, tokenId, newClipId);
+  if (asked.note !== "timing_would_change") return asked;
+  // Cut words and pauses are not heard, so the split may move among them: the same words stay on each side.
+  const clip = p.sequence.find((c) => c.id === clipId)!;
+  const cut = new Set(clip.removed);
+  const { a, b } = range(p, clip);
+  const k = p.tokens.findIndex((t) => t.id === tokenId);
+  const heard = (i: number) => p.tokens[i]!.kind === "word" && !cut.has(p.tokens[i]!.id);
+  const others: number[] = [];
+  for (let i = k - 1; i > a && !heard(i); i--) others.push(i);
+  for (let i = k + 1; i <= b && !heard(i - 1); i++) others.push(i);
+  others.sort((x, y) => Math.abs(x - k) - Math.abs(y - k));
+  for (const i of others) {
+    const r = splitExactlyAt(p, clipId, p.tokens[i]!.id, newClipId);
+    if (r.changed) return r;
+  }
+  return asked;
+}
+
+function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: string): TimelineResult {
   const at = p.sequence.findIndex((c) => c.id === clipId);
   const clip = p.sequence[at];
   if (clip === undefined) return same(p, "unknown_clip");
@@ -100,15 +137,28 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
   const removed = new Set(clip.removed);
   if (removed.has(p.tokens[k - 1]!.id) && removed.has(p.tokens[k]!.id)) return same(p, "between_cuts");
 
-  // Cut the clip in two. Try the boundary at the next token's start first (keeps the silence with the
-  // first clip, which is where its caption hold looks), then at the previous token's end.
+  // Cut the clip in two. The first half stops at `end` and the second starts at `start` (source ms). Both are usually
+  // the same token edge; try the next token's start first (keeps the silence with the first clip, which is where its
+  // caption hold looks), then the previous token's end. Where a cut or a shortened pause lies across the split, the
+  // halves stop and start where the sound did, reaching past their own words if they must.
   const prevTok = p.tokens[k - 1]!;
   const nextTok = p.tokens[k]!;
   const baseClip = clip;
   const base = p;
-  const before = mergedSpans(createTimeMap(base), [clipId]);
+  const tm = createTimeMap(base);
+  const before = mergedSpans(tm, [clipId]);
   const inA = (id: string) => p.tokens.findIndex((t) => t.id === id) < k;
-  for (const m of [...new Set([nextTok.start, prevTok.end])]) {
+  const ends = [nextTok.start, prevTok.end];
+  const startsAt = [nextTok.start, prevTok.end];
+  const mine = tm.segments.filter((x) => x.clipId === clipId);
+  for (let n = 0; n + 1 < mine.length; n++) {
+    const gone = [mine[n]!.srcEnd, mine[n + 1]!.srcStart] as const;
+    if (gone[0] < gone[1] && gone[0] <= nextTok.end && gone[1] >= prevTok.start) { ends.push(gone[0]); startsAt.push(gone[1]); }
+  }
+  const pairs: Array<[number, number]> = [[nextTok.start, nextTok.start], [prevTok.end, prevTok.end]];
+  for (const e of ends) for (const s of startsAt) pairs.push([e, s]);
+  for (const [end, start] of pairs) {
+    if (end < prevTok.end || start > nextTok.start) continue;
     let first: Clip = { ...baseClip, removed: baseClip.removed.filter(inA) };
     let second: Clip = { ...baseClip, id: newClipId, firstTokenId: tokenId, removed: baseClip.removed.filter((id) => !inA(id)) };
     first.lastTokenId = prevTok.id;
@@ -122,16 +172,17 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
     }
     first = withoutKeys(first, ["tightened", "spanEnd", "reframe", "reframeAt"]);
     second = withoutKeys(second, ["tightened", "spanStart", "reframe", "reframeAt"]);
+    const keyAt = Math.min(end, start);
     if (baseClip.reframe) {
       // Both halves follow the path the whole clip had (a key is added on the line at the split).
-      const [k1, k2] = splitKeys(baseClip.reframe.keys, m);
+      const [k1, k2] = splitKeys(baseClip.reframe.keys, keyAt);
       first.reframe = { keys: k1 };
       second.reframe = { keys: k2 };
     }
     for (const ratio of OTHER_RATIOS) {
       const framing = baseClip.reframeAt?.[ratio];
       if (framing === undefined) continue;
-      const [a, b] = framing === "fit" ? (["fit", "fit"] as const) : splitKeys(framing.keys, m).map((keys) => ({ keys }));
+      const [a, b] = framing === "fit" ? (["fit", "fit"] as const) : splitKeys(framing.keys, keyAt).map((keys) => ({ keys }));
       first.reframeAt = { ...first.reframeAt, [ratio]: a! };
       second.reframeAt = { ...second.reframeAt, [ratio]: b! };
     }
@@ -142,8 +193,8 @@ export function splitClip(p: Project, clipId: string, tokenId: string, newClipId
       const { whip: _w, ...rest } = second.fx;
       if (Object.keys(rest).length) second.fx = rest; else delete second.fx;
     }
-    if (m !== prevTok.end) first.spanEnd = m;
-    if (m !== nextTok.start) second.spanStart = m;
+    if (end !== prevTok.end) first.spanEnd = end;
+    if (start !== nextTok.start) second.spanStart = start;
     const t1 = (baseClip.tightened ?? []).filter(inA);
     const t2 = (baseClip.tightened ?? []).filter((id) => !inA(id));
     if (t1.length) first.tightened = t1;
@@ -208,7 +259,9 @@ export function trimClip(p: Project, clipId: string, edge: "start" | "end", toke
   delete next[edge === "start" ? "spanStart" : "spanEnd"];
   const sequence = p.sequence.slice();
   sequence[at] = next;
-  return { project: bump(p, sequence), changed: true };
+  const project = bump(p, sequence);
+  if (clipSpans(project, next).length === 0 && clipSpans(p, clip).length > 0) return same(p, "nothing_left");
+  return { project, changed: true };
 }
 
 /** The token a trim handle dropped at `srcMs` (source time) should land on: the nearest token edge of this clip's video. */
@@ -229,10 +282,40 @@ export function nearestTrimToken(p: Project, clipId: string, edge: "start" | "en
   return best?.id ?? null;
 }
 
+/**
+ * Where a trim handle dragged by `deltaMs` of TIMELINE time (negative = to the left) would move the edge: the token that
+ * would become the clip's new first or last one, or null when the drag changes nothing. Dragging inwards follows what is
+ * heard, through cuts and speed; dragging outwards counts from the edge token. A drag that does not get past the first
+ * (or last) heard token leaves the clip alone, so cut words at its edge are not thrown away by a small movement.
+ */
+export function dragTrimToken(p: Project, clipId: string, edge: "start" | "end", deltaMs: number, tm: TimeMap = createTimeMap(p)): string | null {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (clip === undefined || deltaMs === 0 || !Number.isFinite(deltaMs)) return null;
+  const { a, b } = range(p, clip);
+  const current = edge === "start" ? clip.firstTokenId : clip.lastTokenId;
+  const mine = tm.segments.filter((s) => s.clipId === clipId);
+  const inward = edge === "start" ? deltaMs > 0 : deltaMs < 0;
+  if (inward && mine.length) {
+    const from = tm.clipStart(clipId), to = tm.clipEnd(clipId);
+    const at = Math.max(from, Math.min(to - 1, Math.round((edge === "start" ? from : to) + deltaMs)));
+    const seg = mine.find((s) => at >= s.tlStart && at < s.tlEnd) ?? mine[mine.length - 1]!;
+    const token = nearestTrimToken(p, clipId, edge, segmentSource(seg, at));
+    const i = p.tokens.findIndex((t) => t.id === token);
+    const cut = new Set(clip.removed);
+    let heard = edge === "start" ? a : b;
+    while (heard > a - 1 && heard < b + 1 && cut.has(p.tokens[heard]!.id)) heard += edge === "start" ? 1 : -1;
+    return i < 0 || (edge === "start" ? i <= heard : i >= heard) ? null : token;
+  }
+  const base = edge === "start" ? p.tokens[a]!.start : p.tokens[b]!.end;
+  const token = nearestTrimToken(p, clipId, edge, base + deltaMs * speedAt(clip.speed, base));
+  return token === current ? null : token;
+}
+
 /** Take clips out and close the gap. The time map lays clips end to end, so everything after moves left. */
 export function rippleDeleteClip(p: Project, clipId: string): TimelineResult & { removedMs: number } {
   const at = p.sequence.findIndex((c) => c.id === clipId);
   if (at < 0) return { ...same(p, "unknown_clip"), removedMs: 0 };
+  if (p.sequence.length < 2) return { ...same(p, "last_clip"), removedMs: 0 };
   const tm = createTimeMap(p);
   const removedMs = tm.clipEnd(clipId) - tm.clipStart(clipId);
   const sequence = p.sequence.slice();
@@ -325,8 +408,10 @@ export function setClipSpeed(p: Project, clipId: string, from: number, to: numbe
   if (clip === undefined) return same(p, "unknown_clip");
   for (const v of [from, to]) if (!Number.isInteger(v) || v < SPEED.minPct || v > SPEED.maxPct) return same(p, "bad_speed");
   const { a, b } = range(p, clip);
-  const start = clip.spanStart ?? p.tokens[a]!.start;
-  const end = clip.spanEnd ?? p.tokens[b]!.end;
+  // The ramp runs from the first moment that is heard to the last, not across words cut off its edges.
+  const heard = heardRange(p, clip);
+  const start = heard?.start ?? clip.spanStart ?? p.tokens[a]!.start;
+  const end = heard?.end ?? clip.spanEnd ?? p.tokens[b]!.end;
   const { speed: _old, ...rest } = clip;
   let next: Clip = rest;
   if (from !== to && end > start) next = { ...rest, speed: [{ t: start, pct: from }, { t: end, pct: to }] };
@@ -335,4 +420,107 @@ export function setClipSpeed(p: Project, clipId: string, from: number, to: numbe
   const sequence = p.sequence.slice();
   sequence[at] = next;
   return { project: bump(p, sequence), changed: true };
+}
+
+/** Use a line again: a second, independent copy right after it, with its own cuts and B-roll. */
+export function reuseClip(p: Project, clipId: string, newClipId: string): TimelineResult {
+  if (!p.sequence.some((c) => c.id === clipId)) return same(p, "unknown_clip");
+  if (p.sequence.some((c) => c.id === newClipId)) return same(p, "id_in_use");
+  if (p.sequence.length >= DOCUMENT_LIMITS.maxClips) return same(p, "too_many_clips");
+  return { project: duplicateClip(p, clipId, newClipId), changed: true };
+}
+
+/** Two paths as one: the first half's, then what the second adds after it. */
+const joinPaths = (a: readonly ReframeKey[], b: readonly ReframeKey[]): ReframeKey[] => [...a, ...b.filter((k) => k.t > a[a.length - 1]!.t)];
+
+/** For each word of these lines that has B-roll: the video it shows and the moment of it. */
+function brollByWord(p: Project, tm: TimeMap, clipIds: readonly string[]): Map<string, { assetId: string; ms: number }> {
+  const spans = overlaySpans(p, tm);
+  const out = new Map<string, { assetId: string; ms: number }>();
+  for (const id of clipIds) {
+    const clip = p.sequence.find((c) => c.id === id);
+    if (!clip) continue;
+    const { a, b } = range(p, clip);
+    for (const t of p.tokens.slice(a, b + 1)) {
+      if (t.kind !== "word" || clip.removed.includes(t.id)) continue;
+      const at = tm.toTimeline(id, t.start, "start");
+      const s = at === null ? null : brollAt(spans, at);
+      if (s) out.set(t.id, { assetId: s.assetId, ms: s.srcStart + (at! - s.start) });
+    }
+  }
+  return out;
+}
+
+/**
+ * The opposite of a split: make a line and the one after it a single line again. Only when the second carries straight on
+ * from the first in the same video, and both are shown the same way (speed, framing, effects). B-roll keeps showing on the
+ * same words; sounds on cuts and the cover follow. The first line's label stays.
+ */
+export function joinClips(p: Project, clipId: string): TimelineResult {
+  const at = p.sequence.findIndex((c) => c.id === clipId);
+  const x = p.sequence[at];
+  if (x === undefined) return same(p, "unknown_clip");
+  const y = p.sequence[at + 1];
+  if (y === undefined) return same(p, "no_next");
+  const last = p.tokens.findIndex((t) => t.id === x.lastTokenId);
+  if (y.assetId !== x.assetId || p.tokens[last + 1]?.id !== y.firstTokenId) return same(p, "not_continuous");
+  if (!sameSpeed(x.speed, y.speed)) return same(p, "different_speed");
+  const effects = (c: Clip) => JSON.stringify([c.fx?.punch === true, c.fx?.shake ?? null, c.fx?.flash ?? null]);
+  if (effects(x) !== effects(y)) return same(p, "different_effects");
+
+  const next: Clip = withoutKeys({ ...x, lastTokenId: y.lastTokenId, removed: [...x.removed, ...y.removed] }, ["spanEnd", "tightened", "cutAt", "reframe", "reframeAt"]);
+  if (y.spanEnd !== undefined) next.spanEnd = y.spanEnd;
+  if (x.label === undefined && y.label !== undefined) next.label = y.label;
+  const tightened = [...(x.tightened ?? []), ...(y.tightened ?? [])];
+  if (tightened.length) next.tightened = tightened;
+  const cutAt = { ...x.cutAt, ...y.cutAt };
+  if (Object.keys(cutAt).length) next.cutAt = cutAt;
+  if ((x.reframe === undefined) !== (y.reframe === undefined)) return same(p, "different_framing");
+  if (x.reframe && y.reframe) {
+    const keys = joinPaths(x.reframe.keys, y.reframe.keys);
+    if (keysProblem(keys) !== null) return same(p, "different_framing");
+    next.reframe = { keys };
+  }
+  for (const ratio of OTHER_RATIOS) {
+    const f = x.reframeAt?.[ratio], g = y.reframeAt?.[ratio];
+    if (f === undefined && g === undefined) continue;
+    if (f === "fit" && g === "fit") { next.reframeAt = { ...next.reframeAt, [ratio]: "fit" }; continue; }
+    if (f === undefined || g === undefined || f === "fit" || g === "fit") return same(p, "different_framing");
+    const keys = joinPaths(f.keys, g.keys);
+    if (keysProblem(keys) !== null) return same(p, "different_framing");
+    next.reframeAt = { ...next.reframeAt, [ratio]: { keys } };
+  }
+
+  // B-roll that a split made into two pieces becomes one again.
+  const tm = createTimeMap(p);
+  const spans = overlaySpans(p, tm);
+  const index = new Map(p.tokens.map((t, i) => [t.id, i]));
+  let overlays = (p.overlays ?? []).map((o) => (o.clipId === y.id ? { ...o, clipId: x.id } : o));
+  const left = (p.overlays ?? []).filter((o) => o.clipId === x.id).find((o) => index.get(o.lastTokenId)! === last);
+  const right = (p.overlays ?? []).filter((o) => o.clipId === y.id).find((o) => index.get(o.firstTokenId)! === last + 1);
+  if (left && right && left.assetId === right.assetId && left.fit === right.fit) {
+    const l = spans.find((s) => s.id === left.id), r = spans.find((s) => s.id === right.id);
+    if (l && r && l.end === r.start && l.srcStart + (l.end - l.start) === r.srcStart) {
+      overlays = overlays.filter((o) => o.id !== right.id).map((o) => {
+        if (o.id !== left.id) return o;
+        const { toEnd: _t, ...rest } = o;
+        return { ...rest, lastTokenId: right.lastTokenId, ...(right.toEnd ? { toEnd: true as const } : {}) };
+      });
+    }
+  }
+
+  const sequence = p.sequence.slice();
+  sequence.splice(at, 2, next);
+  let project = bump(withOverlays(p, overlays), sequence);
+  if (p.sfx) project = withSfx(project, p.sfx.map((s) => (s.anchor.on === "cut" && s.anchor.clipId === y.id ? { ...s, anchor: { ...s.anchor, clipId: x.id } } : s)));
+  if (p.publish?.cover?.clipId === y.id) project = { ...project, publish: { ...p.publish, cover: { ...p.publish.cover, clipId: x.id } } };
+  if (p.overlays) {
+    const was = brollByWord(p, tm, [x.id, y.id]);
+    const is = brollByWord(project, createTimeMap(project), [x.id]);
+    // A frame or so of difference comes from padding, not from another picture.
+    const moved = was.size !== is.size || [...was].some(([id, w]) => { const n = is.get(id); return !n || n.assetId !== w.assetId || Math.abs(n.ms - w.ms) > 40; });
+    if (moved) return same(p, "broll_would_change");
+  }
+  assertValidProject(project);
+  return { project, changed: true };
 }

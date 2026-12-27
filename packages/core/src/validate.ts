@@ -6,6 +6,9 @@ import { sfxProblems } from "./sfx";
 import { speedProblem } from "./speed";
 import type { Project } from "./types";
 
+/** How far a clip's span may reach into the word next to it, to carry the padding of a cut (the time map's CUT_PADDING_MS). */
+const SPAN_REACH_MS = 40;
+
 /** Returns a list of problems; empty means the project is consistent. */
 export function validateProject(p: Project): string[] {
   const issues: string[] = [];
@@ -52,11 +55,19 @@ export function validateProject(p: Project): string[] {
         break;
       }
     }
-    // Session 12: the span may only reach into the silence next to the clip's own tokens.
+    // Session 12: the span may reach into the silence next to the clip's own tokens, and SPAN_REACH_MS into the word
+    // after that silence (the padding of a cut that a split keeps).
     const firstTok = p.tokens[a]!;
     const lastTok = p.tokens[b]!;
-    const before = a > 0 && p.tokens[a - 1]!.assetId === c.assetId ? p.tokens[a - 1]!.end : 0;
-    const after = b + 1 < p.tokens.length && p.tokens[b + 1]!.assetId === c.assetId ? p.tokens[b + 1]!.start : lastTok.end;
+    let before = 0;
+    for (let i = a - 1; i >= 0 && p.tokens[i]!.assetId === c.assetId; i--) {
+      if (p.tokens[i]!.kind === "word") { before = Math.max(0, p.tokens[i]!.end - SPAN_REACH_MS); break; }
+    }
+    let after = lastTok.end;
+    for (let i = b + 1; i < p.tokens.length && p.tokens[i]!.assetId === c.assetId; i++) {
+      if (p.tokens[i]!.kind === "word") { after = p.tokens[i]!.start + SPAN_REACH_MS; break; }
+      after = p.tokens[i]!.end;
+    }
     if (c.spanStart !== undefined && (!Number.isInteger(c.spanStart) || c.spanStart > firstTok.start || c.spanStart < before)) issues.push(`clip ${c.id}: spanStart is outside the silence before the clip`);
     if (c.spanEnd !== undefined && (!Number.isInteger(c.spanEnd) || c.spanEnd < lastTok.end || c.spanEnd > after)) issues.push(`clip ${c.id}: spanEnd is outside the silence after the clip`);
     if (c.speed !== undefined) {

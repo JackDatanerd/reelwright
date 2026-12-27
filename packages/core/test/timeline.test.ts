@@ -131,12 +131,11 @@ describe("splitClip", () => {
     expect(createTimeMap(r.project).duration).toBe(400);
   });
 
-  it("a split in front of a cut word that has a silence before it needs the other boundary, and is exact", () => {
+  it("a split in front of a cut word that has a silence before it is exact", () => {
     const q = createClip(projectFrom([["w", 0, 100], ["w", 150, 400], ["w", 400, 500]]), { id: "c0", firstTokenId: "t0", lastTokenId: "t2" });
     const p = removeTokens(q, "c0", ["t1"]);
     const r = splitClip(p, "c0", "t1", "c1");
     expect(r.note).toBeUndefined();
-    expect(r.project.sequence[1]!.spanStart).toBe(100);
     expect(createTimeMap(r.project).duration).toBe(createTimeMap(p).duration);
     expect(wordTimes(r.project)).toEqual(wordTimes(p));
   });
@@ -168,32 +167,23 @@ describe("splitClip", () => {
     expect(wordTimes(r.project)).toEqual(before);
   });
 
-  it("splits next to a cut word either exactly or not at all", () => {
-    // A cut keeps up to 40 ms of fade INSIDE the cut word. If the split falls right on the cut's edge with no
-    // silence to spare, that fade would belong to the other clip, so an exact split is impossible. Documented
-    // limit: it is refused (project unchanged), never done inexactly.
+  it("splits on either side of any cut word, exactly", () => {
+    // A cut can keep up to 40 ms inside the cut word. The half that owns the neighbouring word reaches that far.
     let done = 0;
-    let refused = 0;
     for (const cutIdx of [1, 2, 3, 5, 6, 7]) {
       const p0 = speech();
       const p = removeTokens(p0, "c0", [p0.tokens[cutIdx]!.id]);
       const before = wordTimes(p);
       for (const at of [cutIdx, cutIdx + 1]) {
         const r = splitClip(p, "c0", p.tokens[at]!.id, "c1");
-        if (r.changed) {
-          done++;
-          expect(wordTimes(r.project)).toEqual(before);
-          expect(createTimeMap(r.project).duration).toBe(createTimeMap(p).duration);
-          expect(validateProject(r.project)).toEqual([]);
-        } else {
-          refused++;
-          expect(r.note).toBe("timing_would_change");
-          expect(r.project).toBe(p);
-        }
+        expect(r.note).toBeUndefined();
+        done++;
+        expect(wordTimes(r.project)).toEqual(before);
+        expect(createTimeMap(r.project).duration).toBe(createTimeMap(p).duration);
+        expect(validateProject(r.project)).toEqual([]);
       }
     }
-    expect(done).toBeGreaterThan(3);
-    expect(refused).toBeGreaterThan(0);
+    expect(done).toBe(12);
   });
 
   it("splitting again and again, right to left and left to right, always succeeds and moves nothing", () => {
@@ -429,13 +419,13 @@ describe("clip span (spanStart / spanEnd)", () => {
     const c = { ...p, sequence: [{ ...p.sequence[0]!, spanStart: 200, spanEnd: 430 }] };
     expect(createTimeMap(c).duration).toBe(230);
   });
-  it("validation: spanStart may reach back to the previous token's end and no further, spanEnd forward to the next token's start", () => {
+  it("validation: a span reaches through the silence beside the clip and 40 ms into the next word, no further", () => {
     const p = base();
     const ok = (o: object) => validateProject({ ...p, sequence: [{ ...p.sequence[0]!, ...o }] });
-    expect(ok({ spanStart: 200, spanEnd: 430 })).toEqual([]);
-    expect(ok({ spanStart: 199 }).length).toBe(1);
+    expect(ok({ spanStart: 160, spanEnd: 470 })).toEqual([]);
+    expect(ok({ spanStart: 159 }).length).toBe(1);
     expect(ok({ spanStart: 261 }).length).toBe(1); // would trim into the word
-    expect(ok({ spanEnd: 431 }).length).toBe(1);
+    expect(ok({ spanEnd: 471 }).length).toBe(1);
     expect(ok({ spanEnd: 399 }).length).toBe(1); // would trim into the word
     expect(ok({ spanStart: 260.5 }).length).toBeGreaterThan(0);
   });

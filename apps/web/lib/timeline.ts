@@ -1,5 +1,5 @@
 // Session 12: timeline helpers that need no React, so they can be tested.
-import { TIMELINE_MESSAGE, trimClip, type Project, type TimelineResult } from "@reelwright/core";
+import { TIMELINE_MESSAGE, createTimeMap, trimClip, type Project, type TimelineResult } from "@reelwright/core";
 
 /** The smallest unused id of the form clip-N, so ids stay short and never collide. */
 export function newClipId(p: Project): string {
@@ -27,6 +27,21 @@ export function stepTrim(p: Project, clipId: string, edge: "start" | "end", dire
   const token = p.tokens[to];
   if (!token || token.assetId !== clip.assetId) return { project: p, changed: false, note: "no_change" };
   return trimClip(p, clipId, edge, token.id);
+}
+
+/** What letting go of a trim handle would do, in a few words: the word the clip would start or end on, and its new length. */
+export function trimPreview(p: Project, clipId: string, edge: "start" | "end", tokenId: string): string {
+  const r = trimClip(p, clipId, edge, tokenId);
+  if (!r.changed) return r.note ? TIMELINE_MESSAGE[r.note] : "";
+  const clip = r.project.sequence.find((c) => c.id === clipId)!;
+  const a = r.project.tokens.findIndex((t) => t.id === clip.firstTokenId);
+  const b = r.project.tokens.findIndex((t) => t.id === clip.lastTokenId);
+  const cut = new Set(clip.removed);
+  const words = r.project.tokens.slice(a, b + 1).filter((t) => t.kind === "word" && !cut.has(t.id));
+  const word = (edge === "start" ? words[0] : words[words.length - 1])?.text;
+  const tm = createTimeMap(r.project);
+  const length = `${((tm.clipEnd(clipId) - tm.clipStart(clipId)) / 1000).toFixed(1)}s`;
+  return word ? `${edge === "start" ? "Starts at" : "Ends on"} “${word}” · ${length}` : length;
 }
 
 export const timelineMessage = (r: TimelineResult): string => (r.note ? TIMELINE_MESSAGE[r.note] : "");

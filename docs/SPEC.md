@@ -48,7 +48,8 @@ estimated; audio unchanged. A word can be hidden from captions and stays in the 
 
 ## 6. Script cuts
 Deleting adds ids to clip.removed. Keep 40 ms around surviving words where the gap
-allows, never trim into one; 15 ms audio crossfade. Propose um, uh, er; ambiguous
+allows (from the silence first; from the cut word only what the silence lacks), never
+trim into one; 15 ms audio crossfade. Propose um, uh, er; ambiguous
 words only when clearly filler; Swahili fillers from real recordings. Silence removal
 shortens gaps to 250 ms, skips held gaps. Preview removals; one click restores.
 

@@ -2,7 +2,7 @@ import { restorePause, tightenPauses } from "./cleanup";
 import { CoreError } from "./errors";
 import { normWord } from "./lexicon";
 import { createTimeMap } from "./timemap";
-import { reorderClip, splitClip, type TimelineNote } from "./timeline";
+import { TIMELINE_MESSAGE, reorderClip, splitClip, type TimelineNote } from "./timeline";
 import type { Clip, Project, Token } from "./types";
 
 // Session 15: hook suggestions. A hook is the opening line. The suggestion is a RULE over the person's own words, not a model and
@@ -75,20 +75,12 @@ function freeId(p: Project, base: string): string {
 export interface HookResult { project: Project; changed: boolean; note?: TimelineNote | "already_first" | "unknown_line"; hookClipId?: string }
 
 export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
+  ...TIMELINE_MESSAGE,
   already_first: "That line is already the opening.",
   unknown_line: "That line is no longer in the project.",
-  unknown_clip: "That clip is not in the timeline.",
-  unknown_token: "That place is not in the transcript.",
-  clip_start: "The clip already starts here.",
-  other_asset: "A clip can only use one video.",
-  crosses_edge: "The start of a clip cannot pass its end.",
-  bad_speed: "Speed can be set from 0.5x to 2x.",
-  too_many_clips: "This project has as many lines as it can hold.",
-  too_many_keys: "This clip has as many framing keys as it can hold. Remove some first.",
-  no_change: "Nothing to change.",
   between_cuts: "This line sits next to a cut, so it cannot be moved cleanly. Bring the cut back first.",
   timing_would_change: "Moving this line would change how a cut fades, so it was not done.",
-  id_in_use: "That clip id is already used.",
+  too_many_keys: "This clip has as many framing keys as it can hold. Remove some first.",
   broll_full: "Using this line would make more pieces of B-roll than a project can hold. Remove one first.",
 };
 

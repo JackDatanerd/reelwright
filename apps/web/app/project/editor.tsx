@@ -4,7 +4,7 @@ import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
-  addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
+  joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
@@ -686,6 +686,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setClipPick(null);
     timelineEdit((p) => rippleDeleteClip(p, id), "Removed the clip and closed the gap. Undo brings it back.");
   }, [history, timelineEdit]);
+  const reuseLine = useCallback((id: string) => timelineEdit((p) => reuseClip(p, id, newClipId(p)), "Added the line again, right after. Move it where you want it. Undo takes it back."), [timelineEdit]);
+  const joinLine = useCallback((id: string) => timelineEdit((p) => joinClips(p, id), "Joined with the next line. Undo takes it back."), [timelineEdit]);
   const trimEdge = useCallback((id: string, edge: "start" | "end", tokenId: string) => timelineEdit((p) => trimClip(p, id, edge, tokenId), "Trimmed the clip. Undo brings back what was cut off."), [timelineEdit]);
   const stepEdge = useCallback((id: string, edge: "start" | "end", direction: "longer" | "shorter") => timelineEdit((p) => stepTrim(p, id, edge, direction), "Trimmed the clip by one word edge. Undo brings it back."), [timelineEdit]);
   const moveClip = useCallback((id: string, to: number) => {
@@ -983,7 +985,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       swap={() => { setClipPick(clipId); goSection("effects", "B-roll"); }}
       retime={() => { setClipPick(clipId); goSection("effects", "Clip speed"); }}
       step={(edge, direction) => { closeWords(); setClipPick(clipId); stepEdge(clipId, edge, direction); }}
-      split={() => { closeWords(); splitNow(); }} remove={() => { closeWords(); setTrimLine(null); removeClip(clipId); }} />
+      split={() => { closeWords(); splitNow(); }} remove={() => { closeWords(); setTrimLine(null); removeClip(clipId); }}
+      again={() => { closeWords(); setClipPick(clipId); reuseLine(clipId); }} join={() => { closeWords(); setClipPick(clipId); joinLine(clipId); }}
+      canJoin={at + 1 < (history?.present.sequence.length ?? 0)} />
   ));
   const brandHere = !!history && (phone ? phoneTab === "captions" : leftTab === "brand");
   const brandPanel = brandHere && history ? <BrandPanel project={history.present} disabled={!!raw || !!previewing} size={size} change={changeBrand} /> : null;
@@ -1276,6 +1280,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         <div className="tl-toolbar">
           <button className="secondary" disabled={!ready || !!raw || !derived.timeMap} onClick={() => splitNow()} title="S">Split clip at the playhead</button>
           <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => removeClip(selectedClip)} title="Delete, with a clip selected on the timeline">Remove the selected clip</button>
+          <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => selectedClip && reuseLine(selectedClip)}>Use the selected clip again</button>
+          <button className="secondary" disabled={!ready || !!raw || !selectedClip || history?.present.sequence.at(-1)?.id === selectedClip} onClick={() => selectedClip && joinLine(selectedClip)}>Join with the next clip</button>
           {beats && <label className="check"><input type="checkbox" checked={snapBeats} onChange={(e) => setSnapBeats(e.currentTarget.checked)} /> Snap to beats</label>}
           <span className="zoom">
             <label>Zoom <input type="range" aria-label="Timeline zoom" min={ZOOM_MIN} max={ZOOM_MAX} step={ZOOM_STEP} value={zoom} onChange={(e) => setZoom(clampZoom(Number(e.currentTarget.value)))} /></label>

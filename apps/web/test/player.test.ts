@@ -370,3 +370,55 @@ describe("Loop beat (Session 19)", () => {
     expect(p.loop).toBeNull();
   });
 });
+
+describe("PlayerController after an edit", () => {
+  /** The controller notices a change by getting a new list. */
+  function editable(first: Segment[]) {
+    let now = first;
+    const media = new FakeMedia();
+    const loads: string[] = [];
+    const p = new PlayerController({ media, segments: () => now, load: async (id) => { loads.push(id); media.currentTime = 0; }, onError: () => {} });
+    return { p, media, loads, set: (n: Segment[]) => { now = n; } };
+  }
+  const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+  it("follows the line being shown when it moves", async () => {
+    const { p, media, loads, set } = editable(SEGS);
+    await p.seek(200);
+    set([seg("c2", "B", 0, 800, 0), seg("c1", "A", 0, 1000, 800)]);
+    expect(p.tick()).toMatchObject({ clipId: "c1", timelineMs: 1000 });
+    expect(loads).toEqual(["A"]);
+    expect(media.currentTime).toBeCloseTo(0.2);
+  });
+
+  it("loads the video that is now at the playhead when the line being shown is gone", async () => {
+    const { p, media, loads, set } = editable(SEGS);
+    await p.seek(200);
+    set([seg("c2", "B", 0, 800, 0)]);
+    p.tick();
+    await settle();
+    expect(loads).toEqual(["A", "B"]);
+    expect(media.currentTime).toBeCloseTo(0.2);
+    expect(p.tick()).toMatchObject({ clipId: "c2", assetId: "B", timelineMs: 200 });
+  });
+
+  it("shows the same timeline time when the sound there is now a different part of the same video", async () => {
+    const { p, media, loads, set } = editable(SEGS);
+    await p.seek(200);
+    set([seg("c1", "A", 1500, 2000, 0)]);
+    p.tick();
+    await settle();
+    expect(loads).toEqual(["A"]);
+    expect(media.currentTime).toBeCloseTo(1.7);
+  });
+
+  it("leaves the media alone when the edit did not touch what is showing", async () => {
+    const { p, media, loads, set } = editable(SEGS);
+    await p.seek(200);
+    set([SEGS[0]!, SEGS[1]!]);
+    p.tick();
+    await settle();
+    expect(loads).toEqual(["A"]);
+    expect(media.currentTime).toBeCloseTo(0.2);
+  });
+});

@@ -15,7 +15,7 @@ import { LABEL_MAX, setLabels } from "./sections";
 import { addSfx, removeSfx } from "./sfx";
 import { SPEED } from "./speed";
 import { createTimeMap } from "./timemap";
-import { reorderClip, rippleDeleteClip, setClipSpeed } from "./timeline";
+import { reorderClip, TIMELINE_MESSAGE, rippleDeleteClip, setClipSpeed } from "./timeline";
 import type { Clip, Project, Token } from "./types";
 
 export const COMMAND_LIMITS = {
@@ -310,7 +310,10 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[]): { project
 
   switch (c.op) {
     case "cut_words": return { project: removeTokens(p, target!.clip.id, matched(c.text).map((t) => t.id)) };
-    case "delete_line": return { project: rippleDeleteClip(p, target!.clip.id).project };
+    case "delete_line": {
+      const r = rippleDeleteClip(p, target!.clip.id);
+      return r.changed ? { project: r.project } : none(TIMELINE_MESSAGE[r.note!]);
+    }
     case "move_line": return { project: reorderClip(p, target!.clip.id, Math.min(c.to - 1, p.sequence.length - 1)).project };
     case "start_with": {
       const want = new Set(matched(c.text).map((t) => t.id));

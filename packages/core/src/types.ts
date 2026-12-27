@@ -135,7 +135,9 @@ export interface Sfx {
 }
 
 /** Session 26: the frame chosen as the cover, as a moment of the SOURCE (see publish.ts). */
-export interface PublishCover { clipId: string; assetId: string; srcMs: number }
+export interface PublishCover { clipId: string; assetId: string; srcMs: number   /** The end card was chosen. The source moment above is used if there is no end card any more. */
+  card?: true;
+}
 
 /** Session 26: what is prepared for a post. It never changes the video. */
 export interface Publish {

@@ -240,3 +240,33 @@ describe("Auto-reframe", () => {
     expect(screen.queryAllByTestId("tl-key")).toHaveLength(0);
   });
 });
+
+describe("Auto-reframe again, every clip, and a fresh search", () => {
+  const status = () => screen.getByTestId("reframe-status").textContent ?? "";
+
+  it("a second run says nothing changed, not that the clip is gone", async () => {
+    faces.track = TRACK;
+    await load();
+    fireEvent.click(btn(/^Auto-reframe/));
+    await waitFor(() => expect(status()).toContain("now follows"));
+    fireEvent.click(btn(/^Auto-reframe/));
+    await waitFor(() => expect(status()).toContain("already follows"));
+  });
+
+  it("Reframe every clip frames the clips that have no crop, then finds nothing left to do", async () => {
+    faces.track = TRACK;
+    await load();
+    fireEvent.click(btn("Reframe every clip"));
+    await waitFor(() => expect(status()).toMatch(/Framed 1 of 1 clip /));
+    expect(screen.queryAllByTestId("tl-key").length).toBeGreaterThan(0);
+    fireEvent.click(btn("Reframe every clip"));
+    await waitFor(() => expect(status()).toContain("already has its own"));
+  });
+
+  it("Find faces again starts a new search although one was stored", async () => {
+    faces.track = TRACK;
+    await load();
+    fireEvent.click(btn("Find faces again"));
+    await waitFor(() => expect(faces.starts).toBe(1), { timeout: 8000 });
+  });
+});

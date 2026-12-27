@@ -203,7 +203,7 @@ describe("runQueue", () => {
 
 describe("hookList", () => {
   it("counts a sound effect in the first second as the sound hit", () => {
-    const sound = (firstEffectMs: number | undefined) => hookList({ captions: [], measured: { soundHitMs: null }, firstEffectMs, lastCutOffMs: undefined }).find((c) => c.id === "sound")!.status;
+    const sound = (firstEffectMs: number | undefined) => hookList({ captions: [], voiceStartMs: null, measured: { soundHitMs: null }, firstEffectMs, lastCutOffMs: undefined }).find((c) => c.id === "sound")!.status;
     expect([sound(undefined), sound(0), sound(2000)]).toEqual(["fail", "pass", "fail"]);
   });
 });

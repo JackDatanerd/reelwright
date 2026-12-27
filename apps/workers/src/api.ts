@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, legacyRenderKey, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -587,7 +587,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
       if (e.opening) return null;
       const row = await d.db.getExport(exportId);
       const parsed = row ? parseDocument(row.document) : null;
-      return parsed?.ok ? renderKey(parsed.project) || null : null;
+      return parsed?.ok ? renderKey(parsed.project, isRatio(e.ratio) ? e.ratio : "9:16") || null : null;
     };
     const [videoUrl, srtUrl, vttUrl, loudBytes, key] = await Promise.all([
       d.storage.presignGet(keys.exportVideo(prefix), ttl, `reelwright-export${shape}.mp4`),
@@ -645,6 +645,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const key = parsed?.ok ? renderKey(parsed.project) : "";
     if (!features || !key) return c.json({ error: "invalid_project" }, 422);
     if (shareWatched(entry.avgWatchMs, features) > RESULT_RULES.maxShare) return c.json({ error: "watch_time_too_long" }, 422);
+    // A result saved under the older fingerprint of this same video is renamed, so that it is updated, not doubled.
+    const older = parsed?.ok ? legacyRenderKey(parsed.project) : key;
+    if (older !== key) await d.db.rekeyPostResult(e.owner_id, e.project_id, entry.platform, older, key);
     const saved = await d.db.savePostResult({
       owner_id: e.owner_id, project_id: e.project_id, export_id: e.id, platform: entry.platform, render_key: key,
       posted_on: entry.postedOn, views: entry.views, avg_watch_ms: entry.avgWatchMs, features,

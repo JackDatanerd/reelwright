@@ -23,15 +23,19 @@ export interface ReframePanelProps {
   onGoKey: (t: number) => void;
   /** Session 17: the output shape being edited. */
   ratio?: Ratio;
-  /** 4:5 and 1:1 only: move the window up or down at the playhead. */
+  /** Move the window up or down at the playhead. */
   onSetHeight?: (pct: number) => void;
   /** 4:5 and 1:1 only: drop this shape's own framing. */
   onFollow?: () => void;
   /** Stop looking for faces. */
   onCancel?: () => void;
+  /** Auto-reframe every clip that has no crop here yet. */
+  onAutoAll?: () => void;
+  /** Throw away what was found and look for faces again. */
+  onRescan?: () => void;
 }
 
-export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit, onFill, onAuto, onSetPercent, onRemoveKey, onGoKey, ratio = "9:16", onSetHeight, onFollow, onCancel }: ReframePanelProps) {
+export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit, onFill, onAuto, onSetPercent, onRemoveKey, onGoKey, ratio = "9:16", onSetHeight, onFollow, onCancel, onAutoAll, onRescan }: ReframePanelProps) {
   const [drag, setDrag] = useState<number | null>(null);
   const [dragY, setDragY] = useState<number | null>(null);
   if (!clip) return <p className="muted">Select a clip, or move the playhead into one, to set its framing.</p>;
@@ -42,8 +46,8 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
   const here = fill && srcMs !== null ? percentOf(pathAt(keys, srcMs)) : 50;
   const shown = drag ?? here;
   const nothingToPan = fill && source !== null && shareOf(source.w, source.h, ratio) >= 0.98;
-  // Only 4:5 and 1:1 offer a height: there a tall video loses its top and bottom.
-  const canMoveDown = other && fill && source !== null && heightShareOf(source.w, source.h, ratio) < 0.98;
+  // A video taller than the output loses its top and bottom, at 9:16 too.
+  const canMoveDown = fill && source !== null && heightShareOf(source.w, source.h, ratio) < 0.98;
   const hereY = canMoveDown && srcMs !== null && hasY(keys) ? percentOf(pathYAt(keys, srcMs)) : 50;
   const shownY = dragY ?? hereY;
   const commitY = () => { if (dragY !== null) { onSetHeight?.(dragY); setDragY(null); } };
@@ -64,6 +68,8 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
       </div>
       <p className="muted">{fill ? (other ? REFRAME_TEXT.fillWindow : REFRAME_TEXT.fillHelp) : REFRAME_TEXT.fitHelp}</p>
       <button className="secondary" disabled={disabled || busy} onClick={onAuto} title="Finds the main face and keeps it in the frame">{busy ? "Looking for faces…" : "Auto-reframe (follows the main face)"}</button>
+      {onAutoAll && <button className="secondary" disabled={disabled || busy} onClick={onAutoAll} title="Only clips without crop positions of their own">Reframe every clip</button>}
+      {onRescan && <button className="secondary" disabled={disabled || busy} onClick={onRescan} title="Uses one of today's face searches">Find faces again</button>}
       {busy && onCancel && <button className="secondary" onClick={onCancel}>Stop looking</button>}
       <p className={auto.kind === "problem" ? "error" : "muted"} role={auto.kind === "problem" ? "alert" : "status"} data-testid="reframe-status">{auto.kind === "working" ? REFRAME_TEXT.working : auto.text}</p>
       {fill && (

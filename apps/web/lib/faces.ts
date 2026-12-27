@@ -24,7 +24,7 @@ export const FACES_GIVE_UP_MS = 25 * 60 * 1000;
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
 
-export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }): Promise<FacesOutcome> {
+export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false): Promise<FacesOutcome> {
   const read = async (): Promise<FacesOutcome> => {
     try {
       const raw = await d.fetchTrack(assetId);
@@ -33,7 +33,7 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
       return t.ok ? { ok: true, track: t.track } : { ok: false, text: facesError("bad_track") };
     } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
   };
-  try {
+  if (!again) try {
     const raw = await d.fetchTrack(assetId);
     const t = raw === null ? null : parseFaceTrack(raw);
     if (t?.ok) return { ok: true, track: t.track }; // already found once: no need to look again

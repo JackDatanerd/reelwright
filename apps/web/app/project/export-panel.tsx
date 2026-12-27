@@ -8,7 +8,7 @@ import { exportIsStale, type FinishedExport } from "../../lib/publish";
 interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }
 
 /** What the newest finished export measures, for the Checks panel. loudness null = that export has no report. */
-export interface ExportMeasured { exportId: string; docVersion: number; loudness: ExportLoudness | null; renderKey: string | null }
+export interface ExportMeasured { exportId: string; docVersion: number; loudness: ExportLoudness | null; renderKey: string | null; ratio?: Ratio }
 
 export interface ExportPanelProps {
   projectId: string;
@@ -24,7 +24,7 @@ export interface ExportPanelProps {
   /** Session 17: the shape chosen above the preview: what Export makes, and whose files are shown. */
   ratio?: Ratio;
   /** Session 26: the fingerprint of the project now, to tell whether a finished video is out of date. */
-  keyNow?: () => string;
+  keyNow?: (ratio?: Ratio) => string;
   /** Session 26: the finished export whose links are showing, or null when there is none. */
   onDone?: (e: FinishedExport | null) => void;
 }
@@ -69,7 +69,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   useEffect(() => { if (doneId && links?.id !== doneId) void fetchLinks(doneId); }, [doneId, links?.id, fetchLinks]);
   const measured = links && latest && links.id === latest.id ? parseExportLoudness(links.loudness ?? null) : null;
   const latestVersion = latest?.docVersion;
-  useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null }); }, [links, doneId, latestVersion, onMeasured]);
+  useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, ratio }); }, [links, doneId, latestVersion, ratio, onMeasured]);
   const durationMs = latest?.durationMs ?? null, videoBytes = latest?.videoBytes ?? null;
   useEffect(() => {
     if (!onDone) return;
@@ -101,7 +101,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   }
 
   const suffix = ratio === "9:16" ? "" : `-${ratio.replace(":", "x")}`;
-  const stale = latest?.status === "done" && exportIsStale({ docVersion: latest.docVersion, renderKey: links && links.id === latest.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
+  const stale = latest?.status === "done" && exportIsStale({ ratio, docVersion: latest.docVersion, renderKey: links && links.id === latest.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
   return (
     <section aria-label="Export" className="export">
       <h2>Export</h2>

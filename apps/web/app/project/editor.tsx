@@ -4,7 +4,7 @@ import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
-  joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
+  joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
@@ -458,17 +458,20 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     return () => { stop = true; clearTimeout(t); setMeasuring(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pieceKey]);
+  // Speech, not captions: a word hidden from the captions is still heard.
+  const voiceStartMs = useMemo(() => (shownProject && !raw && derived.timeMap ? firstVoiceMs(shownProject, derived.timeMap) : null), [shownProject, raw, derived.timeMap]);
   const lastCutOffMs = useMemo(() => (project && !raw && derived.timeMap ? lastCutOff(shownProject ?? project, derived.timeMap, beats) : undefined), [beats, project, shownProject, raw, derived.timeMap]);
   const shownMeasured = useMemo(() => visibleMeasured(measured, broll, segments.length ? segments[segments.length - 1]!.tlEnd : 0), [measured, broll, segments]);
-  const hookList = useMemo(() => buildHookList({ captions, measured: shownMeasured, firstEffectMs: sfx.placed[0]?.atMs, lastCutOffMs }), [captions, shownMeasured, lastCutOffMs, sfx]);
-  const pacing = useMemo(() => pacingReport(pacingPieces(segments.map((s) => { const r = reframeOf(s.clipId); return { clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: r && r.length ? pathAt(r, s.srcStart) : 5000 }; }), broll)), [segments, reframeOf, broll]);
+  const hookList = useMemo(() => buildHookList({ captions, voiceStartMs, measured: shownMeasured, firstEffectMs: sfx.placed[0]?.atMs, lastCutOffMs }), [captions, voiceStartMs, shownMeasured, lastCutOffMs, sfx]);
+  const pacing = useMemo(() => pacingReport(pacingPieces(segments.flatMap((s) => framingSteps(s, reframeOf(s.clipId) ?? [])), broll)), [segments, reframeOf, broll]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
     fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
     pausesLeft: cleanupLeft.filter((x) => x.kind === "pause").length,
     durationMs: segments.length ? segments[segments.length - 1]!.tlEnd + (project ? endCardMs(project) : 0) : 0,
     platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, boxNow, worstNow, baseTemplate) : null })),
-  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio, project?.brand]);
+    ...(project && !raw ? { title: project.publish?.title ?? "" } : {}),
+  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio, project?.brand, project?.publish?.title, raw]);
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
   const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
   // The picture at the playhead: which video, which moment, and how it is framed.
@@ -760,6 +763,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   useEffect(() => () => { autoStop.current.cancelled = true; }, []);
   // Which clip the last Auto-reframe message is about.
   const autoClip = useRef<string | null>(null);
+  const autoAsset = useRef("");
   const reframeEdit = useCallback((run: (p: Project) => ReframeResult, done: string) => {
     if (!history || raw || previewing) return;
     const r = run(history.present);
@@ -792,14 +796,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   }, [targetClip, exactSrcMs, reframeEdit, ratio]);
   const removeCropKey = useCallback((t: number) => { if (targetClip) reframeEdit((p) => removeReframeKey(p, targetClip.id, t, ratio), "Removed that crop position."); }, [targetClip, reframeEdit, ratio]);
   const goCropKey = useCallback((t: number) => { const tm = derived.timeMap; if (tm && targetClip) void player.seek(timelineOfSource(tm, targetClip.id, t)); }, [derived.timeMap, targetClip, player]);
-  const autoReframe = useCallback(async () => {
+  const autoReframe = useCallback(async (again = false) => {
     if (!targetClip || !history || raw || previewing || auto.kind === "working") return;
     const clipId = targetClip.id;
     const stop = { cancelled: false, abandon: false };
     autoStop.current = stop;
     autoClip.current = clipId;
+    autoAsset.current = targetClip.assetId;
     setAuto({ kind: "working", text: "" });
-    const r = await findFaces(targetClip.assetId, liveDeps, stop);
+    const r = await findFaces(targetClip.assetId, liveDeps, stop, again);
     if (stop.cancelled) return;
     setMeasureAgain((n) => n + 1); // the face check can run now
     if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
@@ -809,7 +814,45 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const h = histRef.current;
     const res = h ? applyReframePath(h.present, clipId, path, ratio) : null;
     if (h && res?.changed) setHistory(commit(h, res.project));
-    setAuto(res?.changed ? { kind: "done", text: "The crop now follows the main face. Adjust any position, or Undo to go back." } : { kind: "problem", text: "That clip is no longer in the timeline." });
+    if (res?.changed) setAuto({ kind: "done", text: "The crop now follows the main face. Adjust any position, or Undo to go back." });
+    else if (res?.note === "no_change") setAuto({ kind: "done", text: REFRAME_TEXT.unchanged });
+    else setAuto({ kind: "problem", text: res?.note === "unknown_clip" || !res?.note ? "That clip is no longer in the timeline." : REFRAME_MESSAGE[res.note] });
+  }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
+
+  // Every clip that has no crop of its own in this shape; a position set by hand is never overwritten. One undo step.
+  const autoReframeAll = useCallback(async () => {
+    if (!targetClip || !history || raw || previewing || auto.kind === "working") return;
+    const todo = history.present.sequence.filter((c) => !framingKeys(c, ratio));
+    if (!todo.length) { setAuto({ kind: "done", text: REFRAME_TEXT.allFramed }); return; }
+    const stop = { cancelled: false, abandon: false };
+    autoStop.current = stop;
+    autoClip.current = targetClip.id;
+    setAuto({ kind: "working", text: "" });
+    const paths = new Map<string, ReturnType<typeof planReframe>>();
+    let problem = "";
+    for (const assetId of new Set(todo.map((c) => c.assetId))) {
+      autoAsset.current = assetId;
+      const r = await findFaces(assetId, liveDeps, stop);
+      if (stop.cancelled) return;
+      if (!r.ok) { problem = r.text; continue; }
+      paths.set(assetId, planReframe(r.track, size.width, size.height));
+    }
+    setMeasureAgain((n) => n + 1);
+    const h = histRef.current;
+    if (!h) return;
+    let next = h.present;
+    let done = 0;
+    for (const c of todo) {
+      const path = paths.get(c.assetId);
+      const now = next.sequence.find((x) => x.id === c.id);
+      if (!path || !now || framingKeys(now, ratio)) continue; // gone, or framed by hand meanwhile
+      const res = applyReframePath(next, c.id, path, ratio);
+      if (res.changed) { next = res.project; done++; }
+    }
+    // One edit, one version step, however many clips it framed.
+    if (done) setHistory(commit(h, { ...next, version: h.present.version + 1 }));
+    const text = `${REFRAME_TEXT.allDone(done, todo.length)}${problem ? ` ${problem}` : ""}`;
+    setAuto({ kind: problem || !done ? "problem" : "done", text });
   }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
 
   const cancelAuto = useCallback(() => {
@@ -817,7 +860,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     autoStop.current.cancelled = true;
     autoStop.current.abandon = true; // if the job is only now being created, cancel it as soon as it exists
     setAuto({ kind: "done", text: REFRAME_TEXT.stopped });
-    if (clip) void liveDeps.cancel?.(clip.assetId).catch(() => setAuto({ kind: "problem", text: REFRAME_TEXT.stopFailed }));
+    const assetId = autoAsset.current || clip?.assetId;
+    if (assetId) void liveDeps.cancel?.(assetId).catch(() => setAuto({ kind: "problem", text: REFRAME_TEXT.stopFailed }));
   }, [project]);
 
   // The draft (Session 15): built once the transcript is in the project, as ONE commit, so one Undo takes all of it back.
@@ -880,7 +924,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const changePublish = useCallback((change: PublishChange) => setHistory((h) => h && commit(h, setPublish(h.present, change))), []);
   const changeBrand = useCallback((change: BrandChange) => setHistory((h) => h && commit(h, setBrand(h.present, change))), []);
   // Worked out only when something has to be compared with it.
-  const keyNow = useMemo(() => { let k: string | null = null; return () => (k ??= project ? renderKey(project) : ""); }, [project]);
+  const keyNow = useMemo(() => {
+    const known = new Map<Ratio, string>();
+    return (of: Ratio = "9:16") => { let k = known.get(of); if (k === undefined) { k = project ? renderKey(project, of) : ""; known.set(of, k); } return k; };
+  }, [project]);
 
   // The command bar (Session 25). Its changes are worked out first; applying them is one commit.
   const [commandOpen, setCommandOpen] = useState(false);
@@ -1273,7 +1320,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <section aria-label="Framing" data-tab="effects">
                 <h2>Framing</h2>
                 <ReframePanel onCancel={cancelAuto} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto.kind === "working" || autoClip.current === targetId ? auto : { kind: "idle", text: "" }} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
-                  onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
+                  onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onAutoAll={() => void autoReframeAll()} onRescan={() => void autoReframe(true)} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
               </section>
               <section aria-label="B-roll" data-tab="effects">
                 <h2>B-roll</h2>

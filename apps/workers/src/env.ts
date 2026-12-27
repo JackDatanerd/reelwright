@@ -160,6 +160,8 @@ export interface Db {
   /** Deletes the consent row, and with it every result (database cascade). */
   withdrawResultConsent(ownerId: string): Promise<void>;
   /** One row per project, app and video: entering it again replaces the numbers. "no_consent" if consent is gone. */
+  /** Move a saved result of one video from an older fingerprint to the present one. */
+  rekeyPostResult(ownerId: string, projectId: string, platform: string, from: string, to: string): Promise<void>;
   savePostResult(r: NewPostResult): Promise<"saved" | "no_consent">;
   deletePostResult(ownerId: string, id: string): Promise<void>;
 

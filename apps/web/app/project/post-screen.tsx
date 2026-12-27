@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, brandedStyle, coverAt, coverTime, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover } from "@reelwright/core";
+import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, brandedStyle, coverAt, coverTime, endCardMs, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover, type Ratio } from "@reelwright/core";
 import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { formatBytes } from "../../lib/exports";
 import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
@@ -13,7 +13,7 @@ export interface PostScreenProps {
   ready: boolean;
   whyNot: string;
   savedVersion: () => number | null;
-  keyNow: () => string;
+  keyNow: (ratio?: Ratio) => string;
   /** Goes up when a caption font becomes ready. */
   fontEpoch: number;
   onMeasured: (m: ExportMeasured) => void;
@@ -67,7 +67,7 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
   const readable = unreadable !== url;
   useEffect(() => { setFrameAt(null); setCoverProblem(""); }, [url]);
   const cover: PublishCover | undefined = project.publish?.cover;
-  const coverMs = cover && state === "current" ? coverTime(tm, cover) : null;
+  const coverMs = cover && state === "current" ? coverTime(tm, cover, endCardMs(project)) : null;
   const family = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16"))).font;
 
   // The cover's frame is read from a second, hidden copy of the finished video, so scrubbing the player does not move it.
@@ -94,7 +94,7 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
   const useThisFrame = () => {
     const v = video.current;
     if (!v) return;
-    const next = coverAt(tm, Math.round(v.currentTime * 1000));
+    const next = coverAt(tm, Math.round(v.currentTime * 1000), endCardMs(project));
     if (next) onChange({ ...typed, cover: next });
   };
   const download = () => {

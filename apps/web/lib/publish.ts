@@ -1,7 +1,7 @@
 // Session 26 and 26b: what the "Export for posting" screen works out. No React, so it can be tested alone.
 import {brandedStyle, endCardMs, 
   PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, suggestCleanup,
-  type Check, type ExportLoudness, type PostPlatform, type Project, type Publish,
+  type Check, type ExportLoudness, type Ratio, type PostPlatform, type Project, type Publish,
 } from "@reelwright/core";
 import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
@@ -19,8 +19,8 @@ export interface FinishedExport {
 }
 
 /** Has the picture or sound changed since this export? A Worker that sends no fingerprint leaves only the version. */
-export function exportIsStale(e: { renderKey?: string | null; docVersion: number }, keyNow: (() => string) | undefined, savedVersion: number | null): boolean {
-  if (e.renderKey && keyNow) return e.renderKey !== keyNow();
+export function exportIsStale(e: { renderKey?: string | null; docVersion: number; ratio?: Ratio | undefined }, keyNow: ((ratio?: Ratio) => string) | undefined, savedVersion: number | null): boolean {
+  if (e.renderKey && keyNow) return e.renderKey !== keyNow(e.ratio);
   return savedVersion !== null && e.docVersion < savedVersion;
 }
 

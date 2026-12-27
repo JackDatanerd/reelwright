@@ -1,4 +1,4 @@
-import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, pathAt, type ReframeKey } from "./reframe";
+import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, fitKeys, pathAt, type ReframeKey } from "./reframe";
 
 // Session 14: from faces found in a video to a list of crop keys.
 //
@@ -82,6 +82,18 @@ export const REFRAME_TUNING = {
 } as const;
 
 const area = (b: FaceBox) => b.w * b.h;
+const midX = (b: FaceBox) => b.x + b.w / 2;
+const midY = (b: FaceBox) => b.y + b.h / 2;
+/** Close enough to be the same person one sample later: within about a face of where they were. */
+const samePlace = (a: FaceBox, b: FaceBox) => Math.abs(midX(a) - midX(b)) <= Math.max(a.w, b.w) && Math.abs(midY(a) - midY(b)) <= Math.max(a.h, b.h);
+
+/** Whether the followed face is seen where it was again, within the time it may be missing. */
+function returnsWithin(track: FaceTrack, from: number, face: FaceBox, until: number): boolean {
+  for (let j = from + 1; j < track.frames.length && track.frames[j]!.t <= until; j++) {
+    if (track.frames[j]!.faces.some((b) => b.s >= REFRAME_TUNING.minScore && samePlace(b, face))) return true;
+  }
+  return false;
+}
 
 /** One face per analysed frame (or null), following a face rather than hopping between them. */
 export function pickMainFaces(track: FaceTrack): Array<FaceBox | null> {
@@ -89,18 +101,22 @@ export function pickMainFaces(track: FaceTrack): Array<FaceBox | null> {
   const out: Array<FaceBox | null> = [];
   let cur = null as FaceBox | null;
   let lastSeen = -Infinity;
-  for (const f of track.frames) {
+  for (let i = 0; i < track.frames.length; i++) {
+    const f = track.frames[i]!;
     const faces = f.faces.filter((b) => b.s >= T.minScore);
     let pick: FaceBox | null = null;
     if (faces.length > 0) {
       const biggest = faces.reduce((a, b) => (area(b) > area(a) ? b : a));
       if (cur === null || f.t - lastSeen > T.lostMs) pick = biggest;
       else {
-        // The face closest to the one followed (by centre) is the same person; keep it unless another is clearly larger.
         const followed: FaceBox = cur;
-        const cx: number = followed.x + followed.w / 2;
-        const near: FaceBox = faces.reduce((a: FaceBox, b: FaceBox) => (Math.abs(b.x + b.w / 2 - cx) < Math.abs(a.x + a.w / 2 - cx) ? b : a));
-        pick = area(biggest) > area(near) * T.switchRatio ? biggest : near;
+        const distance = (b: FaceBox) => (midX(b) - midX(followed)) ** 2 + (midY(b) - midY(followed)) ** 2;
+        const near: FaceBox = faces.reduce((a: FaceBox, b: FaceBox) => (distance(b) < distance(a) ? b : a));
+        if (samePlace(near, followed)) pick = area(biggest) > area(near) * T.switchRatio ? biggest : near;
+        else if (area(biggest) > area(followed) * T.switchRatio) pick = biggest;
+        // Every face here is someone else (or somewhere else). If the followed one is back in time, it was a detector
+        // miss: hold. If not, it has really moved or gone, and the nearest face is followed from now.
+        else pick = returnsWithin(track, i, followed, lastSeen + T.lostMs) ? null : near;
       }
     }
     if (pick) { cur = pick; lastSeen = f.t; }
@@ -160,15 +176,13 @@ export function planReframe(track: FaceTrack, outW = 1080, outH = 1920): Reframe
   const centres = (of: (b: FaceBox) => number) => track.frames.map((f, i) => ({ t: f.t, c: faces[i] ? of(faces[i]!) * (X_SCALE / 1000) : null }));
   const across = follow(centres((b) => b.x + b.w / 2), cropWidthShare(track.width, track.height, outW, outH), track.durationMs);
   const downShare = cropHeightShare(track.width, track.height, outW, outH);
-  // Only when the output is wider than the video (a tall video at 4:5 or 1:1) is anything cut top and bottom. 9:16 keys stay as before.
-  if (downShare >= 0.999 || (outW === 1080 && outH === 1920)) return across;
+  // Something is cut top and bottom only when the video is taller than the output (at 9:16: taller than 9:16).
+  if (downShare >= 0.999) return across;
   const down = follow(centres((b) => b.y + b.h / 2), downShare, track.durationMs);
   const times = [...new Set([...across, ...down].map((k) => k.t))].sort((a, b) => a - b);
   const merged = times.map((t) => ({ t, x: clampX(pathAt(across, t)), y: clampX(pathAt(down, t)) }));
-  // The two paths have their own corners; together they can pass the limit, so thin evenly if they do.
-  if (merged.length <= REFRAME_LIMITS.maxKeys) return merged;
-  const step = (merged.length - 1) / (REFRAME_LIMITS.maxKeys - 1);
-  return Array.from({ length: REFRAME_LIMITS.maxKeys }, (_, i) => merged[Math.round(i * step)]!);
+  // The two paths have their own corners; together they can pass the limit.
+  return fitKeys(merged);
 }
 
 /** The virtual camera in one direction. `share` is how much of the picture the crop shows that way. */

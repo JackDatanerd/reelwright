@@ -55,6 +55,11 @@ export function makeWorld() {
       consents.delete(owner);
       for (let i = postResults.length - 1; i >= 0; i--) if (postResults[i]!.owner_id === owner) postResults.splice(i, 1); // the cascade
     },
+    async rekeyPostResult(owner, projectId, platform, from, to) {
+      const same = (x: (typeof postResults)[number]) => x.owner_id === owner && x.project_id === projectId && x.platform === platform;
+      const old = postResults.find((x) => same(x) && x.render_key === from);
+      if (old && !postResults.some((x) => same(x) && x.render_key === to)) old.render_key = to;
+    },
     async savePostResult(r) {
       if (!consents.has(r.owner_id)) return "no_consent";
       const old = postResults.find((x) => x.project_id === r.project_id && x.platform === r.platform && x.render_key === r.render_key);

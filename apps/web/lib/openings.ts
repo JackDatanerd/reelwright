@@ -27,11 +27,11 @@ export function lastCutOff(project: Project, timeMap: TimeMap, beats: readonly n
 }
 
 /** The hook checklist. A sound effect that hits earlier than anything in the clip's own sound is the first hit. */
-export function hookList(i: { captions: readonly Caption[]; measured: Measured; firstEffectMs: number | undefined; lastCutOffMs: number | null | undefined }): Check[] {
+export function hookList(i: { captions: readonly Caption[]; /** When speech starts (core firstVoiceMs). */ voiceStartMs: number | null; measured: Measured; firstEffectMs: number | undefined; lastCutOffMs: number | null | undefined }): Check[] {
   const effect = i.firstEffectMs !== undefined && i.firstEffectMs <= HOOK_CHECK_LIMITS.soundByMs ? i.firstEffectMs : undefined;
   return hookChecks({
     captionStartMs: i.captions[0]?.start ?? null,
-    voiceStartMs: i.captions[0]?.words[0]?.start ?? null,
+    voiceStartMs: i.voiceStartMs,
     ...i.measured,
     ...(effect === undefined ? {} : { soundHitMs: Math.min(i.measured.soundHitMs ?? effect, effect) }),
     ...(i.lastCutOffMs === undefined ? {} : { lastCutOffMs: i.lastCutOffMs }),

@@ -5,7 +5,8 @@ import { cutUnits } from "./text";
 import { parseDocument, serializeDocument } from "./document";
 import type { TimeMap } from "./timemap";
 import { segmentSource } from "./timemap";
-import type { Project, Publish, PublishCover } from "./types";
+import { framingKeys, type Ratio } from "./ratio";
+import type { Clip, Project, Publish, PublishCover } from "./types";
 
 export const PUBLISH_LIMITS = {
   titleChars: 150,
@@ -95,16 +96,21 @@ export function setPublish(project: Project, change: PublishChange): Project {
   return out;
 }
 
-/** The cover as a source moment, so that edits move it with the words around it. null = `atMs` is outside the video. */
-export function coverAt(tm: TimeMap, atMs: number): PublishCover | null {
+/**
+ * The cover as a source moment, so that edits move it with the words around it. A frame of the end card (`endMs` long,
+ * after the video) is marked `card`, and keeps the video's last moment in case the end card is taken away.
+ * null = `atMs` is outside the video.
+ */
+export function coverAt(tm: TimeMap, atMs: number, endMs = 0): PublishCover | null {
   const s = tm.segments.find((x) => atMs >= x.tlStart && atMs < x.tlEnd) ?? (atMs >= tm.duration ? tm.segments[tm.segments.length - 1] : undefined);
   if (!s) return null;
   const srcMs = Math.round(segmentSource(s, Math.min(atMs, s.tlEnd)));
-  return { clipId: s.clipId, assetId: s.assetId, srcMs: Math.max(s.srcStart, Math.min(srcMs, s.srcEnd - 1)) };
+  return { clipId: s.clipId, assetId: s.assetId, srcMs: Math.max(s.srcStart, Math.min(srcMs, s.srcEnd - 1)), ...(endMs > 0 && atMs >= tm.duration ? { card: true as const } : {}) };
 }
 
 /** Where the chosen cover is in the video now; null = that moment has been cut. */
-export function coverTime(tm: TimeMap, cover: PublishCover): number | null {
+export function coverTime(tm: TimeMap, cover: PublishCover, endMs = 0): number | null {
+  if (cover.card && endMs > 0) return tm.duration + Math.min(500, endMs / 2); // well inside the card
   // The same line first; after a split the line has a new id, so any line that still shows that moment will do.
   const has = (s: TimeMap["segments"][number]) => s.assetId === cover.assetId && cover.srcMs >= s.srcStart && cover.srcMs < s.srcEnd;
   const s = tm.segments.find((x) => x.clipId === cover.clipId && has(x)) ?? tm.segments.find(has);
@@ -122,11 +128,22 @@ function stable(v: unknown): string {
 }
 
 /**
- * A fingerprint of everything in a project that can change the exported video: all of it except the autosave version
- * and the post details. Both sides go through the document parser first, so the Worker's saved snapshot and the
- * browser's project agree. "" = not a valid project.
+ * A fingerprint of everything in a project that can change the exported video of one shape: all of it except the
+ * autosave version, the post details, editing notes and the other shapes' framing. Both sides go through the document
+ * parser first, so the Worker's saved snapshot and the browser's project agree. "" = not a valid project.
  */
-export function renderKey(project: Project): string {
+export function renderKey(project: Project, ratio: Ratio = "9:16"): string {
+  return fingerprint(project, (c) => {
+    const keys = framingKeys(c, ratio);
+    const { reframe: _r, reframeAt: _a, ...clip } = c;
+    return keys ? { ...clip, reframe: { keys } } : clip;
+  });
+}
+
+/** The 9:16 fingerprint as it was before the other shapes' framing was left out; saved post results may carry it. */
+export const legacyRenderKey = (project: Project): string => fingerprint(project, (c) => c);
+
+function fingerprint(project: Project, shaped: (c: Clip) => Clip): string {
   const parsed = parseDocument(serializeDocument(project));
   if (!parsed.ok) return "";
   // Section names, "keep this pause" marks and the list of removed videos are notes for editing: none reaches the video.
@@ -134,7 +151,7 @@ export function renderKey(project: Project): string {
   const text = stable({
     ...rest,
     tokens: tokens.map(({ hold: _h, ...t }) => t),
-    sequence: sequence.map(({ label: _l, ...c }) => c),
+    sequence: sequence.map(({ label: _l, ...c }) => shaped(c)),
   });
   // FNV-1a, twice with different starts. Not for security: only to notice a change.
   let a = 0x811c9dc5, b = 0x01000193;

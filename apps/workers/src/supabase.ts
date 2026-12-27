@@ -209,6 +209,11 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = await fetchImpl(rest(`result_consent?owner_id=eq.${enc(ownerId)}`), { method: "DELETE", headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);
     },
+    async rekeyPostResult(ownerId, projectId, platform, from, to) {
+      const r = await fetchImpl(rest(`post_results?owner_id=eq.${enc(ownerId)}&project_id=eq.${enc(projectId)}&platform=eq.${enc(platform)}&render_key=eq.${enc(from)}`), { method: "PATCH", headers: svc, body: JSON.stringify({ render_key: to }) });
+      // 409 = a result under the new fingerprint exists already; the save that follows updates that one.
+      if (!r.ok && r.status !== 409) throw new Error(`db_${r.status}`);
+    },
     async savePostResult(row) {
       const r = await fetchImpl(rest("post_results?on_conflict=project_id,platform,render_key"), {
         method: "POST", headers: { ...svc, prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ ...row, updated_at: new Date().toISOString() }),

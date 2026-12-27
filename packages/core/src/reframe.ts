@@ -81,6 +81,27 @@ const keyOn = (keys: readonly ReframeKey[], t: number): ReframeKey => (hasY(keys
 
 const sameKey = (a: ReframeKey, b: ReframeKey): boolean => a.t === b.t && a.x === b.x && a.y === b.y;
 
+/**
+ * At most `max` keys. While there are too many, the one whose removal bends the path least goes (never the first or the
+ * last). Only a list at the limit loses anything, and only its least visible corner.
+ */
+export function fitKeys(keys: readonly ReframeKey[], max: number = REFRAME_LIMITS.maxKeys): ReframeKey[] {
+  const out = [...keys];
+  while (out.length > max && out.length > 2) {
+    let at = 1;
+    let least = Infinity;
+    for (let i = 1; i < out.length - 1; i++) {
+      const a = out[i - 1]!, k = out[i]!, b = out[i + 1]!;
+      const u = b.t === a.t ? 0 : (k.t - a.t) / (b.t - a.t);
+      const off = (p: number, q: number, r: number) => Math.abs(q - (p + (r - p) * u));
+      const bend = Math.max(off(a.x, k.x, b.x), off(a.y ?? X_SCALE / 2, k.y ?? X_SCALE / 2, b.y ?? X_SCALE / 2));
+      if (bend < least) { least = bend; at = i; }
+    }
+    out.splice(at, 1);
+  }
+  return out;
+}
+
 /** The keys that give the same path over [a, b]: a key at each end (on the path) and the keys between. */
 export function keysInRange(keys: readonly ReframeKey[], a: number, b: number): ReframeKey[] {
   const out: ReframeKey[] = [keyOn(keys, a)];
@@ -94,7 +115,7 @@ export function splitKeys(keys: readonly ReframeKey[], m: number): [ReframeKey[]
   const at = keyOn(keys, m);
   const first = [...keys.filter((k) => k.t < m), at];
   const second = [at, ...keys.filter((k) => k.t > m)];
-  return [first, second];
+  return [fitKeys(first), fitKeys(second)];
 }
 
 /** Join path pieces that touch (plan segments of one video that play straight on). Equal neighbours are dropped; a jump stays. */

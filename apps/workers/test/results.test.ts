@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { buildTokens, createClip, emptyProject, serializeDocument } from "@reelwright/core";
+import { buildTokens, createClip, emptyProject, legacyRenderKey, parseDocument, renderKey, serializeDocument } from "@reelwright/core";
 import { createApi } from "../src/api";
 import { P1, U1, U2, auth, makeWorld } from "./fakes";
 
@@ -69,5 +69,16 @@ describe("post results (Session 29)", () => {
     await consent(false);
     expect(await list()).toEqual({ consent: false, results: [] });
     expect(w.postResults).toHaveLength(0);
+  });
+  it("a result saved under the older fingerprint is updated, not doubled", async () => {
+    await consent(true);
+    const framed = (await w.deps.db.getExport(exportId))!;
+    (framed.document as { project: { sequence: Array<Record<string, unknown>> } }).project.sequence[0]!.reframeAt = { "1:1": "fit" };
+    await call("POST", "/api/results", U1, entry());
+    const parsed = parseDocument(framed.document);
+    w.postResults[0]!.render_key = parsed.ok ? legacyRenderKey(parsed.project) : "";
+    await call("POST", "/api/results", U1, entry({ views: 2000 }));
+    expect(w.postResults).toHaveLength(1);
+    expect(w.postResults[0]).toMatchObject({ views: 2000, render_key: parsed.ok ? renderKey(parsed.project) : "" });
   });
 });

@@ -186,7 +186,8 @@ function parsePublish(raw: unknown): Publish | string {
   const out: Publish = { title, caption, hashtags: parseHashtags((hashtags as string[]).join(" ")) };
   if (cover !== undefined) {
     if (!isRecord(cover) || !isId(cover.clipId) || !isId(cover.assetId) || !isMs(cover.srcMs)) return "publish.cover is invalid";
-    out.cover = { clipId: cover.clipId, assetId: cover.assetId, srcMs: cover.srcMs };
+    if (cover.card !== undefined && typeof cover.card !== "boolean") return "publish.cover is invalid";
+    out.cover = { clipId: cover.clipId, assetId: cover.assetId, srcMs: cover.srcMs, ...(cover.card ? { card: true as const } : {}) };
   }
   if (coverTitle !== undefined) {
     if (typeof coverTitle !== "boolean") return "publish.coverTitle is invalid";

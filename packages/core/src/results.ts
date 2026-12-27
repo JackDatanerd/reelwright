@@ -7,7 +7,7 @@ import { endCardMs } from "./brand";
 import { brollSpans } from "./broll";
 import { cutsOf } from "./beat-cuts";
 import { placeSfx } from "./sfx";
-import { createTimeMap } from "./timemap";
+import { createTimeMap, type TimeMap } from "./timemap";
 import { POST_PLATFORMS, type PostPlatform } from "./publish";
 import type { Project } from "./types";
 
@@ -63,19 +63,33 @@ export type FeatureName = (typeof FEATURE_NAMES)[number];
 export type VideoFeatures = Record<FeatureName, number>;
 
 /** Measured from the project alone, the same way for a saved export snapshot and for the project on screen. */
+/** When the first word that is still in the video is spoken, shown in captions or not. null = nobody speaks. */
+export function firstVoiceMs(project: Project, tm: TimeMap = createTimeMap(project)): number | null {
+  const index = new Map(project.tokens.map((t, i) => [t.id, i] as const));
+  for (const clip of project.sequence) {
+    const removed = new Set(clip.removed);
+    for (const t of project.tokens.slice(index.get(clip.firstTokenId)!, index.get(clip.lastTokenId)! + 1)) {
+      if (t.kind !== "word" || removed.has(t.id)) continue;
+      const at = tm.toTimeline(clip.id, t.start, "start") ?? tm.toTimeline(clip.id, t.end, "end");
+      if (at !== null) return at;
+    }
+  }
+  return null;
+}
+
 export function videoFeatures(project: Project): VideoFeatures | null {
   const tm = createTimeMap(project);
   if (!(tm.duration > 0)) return null;
   const videoMs = tm.duration + endCardMs(project);
   const index = new Map(project.tokens.map((t, i) => [t.id, i] as const));
-  let words = 0, voiceAt: number | null = null, fxMs = 0;
+  let words = 0, fxMs = 0;
+  const voiceAt = firstVoiceMs(project, tm);
   for (const clip of project.sequence) {
     if (clip.fx && Object.values(clip.fx).some(Boolean)) fxMs += tm.clipEnd(clip.id) - tm.clipStart(clip.id);
     const removed = new Set(clip.removed);
     for (const t of project.tokens.slice(index.get(clip.firstTokenId)!, index.get(clip.lastTokenId)! + 1)) {
       if (t.kind !== "word" || removed.has(t.id)) continue;
       words++;
-      voiceAt ??= tm.toTimeline(clip.id, t.start);
     }
   }
   const broll = brollSpans(project, tm).reduce((a, s) => a + (s.end - s.start), 0);

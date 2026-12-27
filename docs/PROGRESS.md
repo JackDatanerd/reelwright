@@ -1,3 +1,17 @@
+# Framing and publishing (audit of Section 13, round 1)
+
+No migration. Redeploy the API Worker, then the web app. The media-worker image too, as core changed.
+
+Fixed: a few missed face detections no longer hand the crop to another person; a second Auto-reframe no longer says the clip is gone; pacing sees a panning or vertically moving crop; "voice starts" reads speech, not captions; a path or split at the 400 crop-position limit is fitted instead of refused; another shape's framing no longer marks the 9:16 export out of date.
+
+Added: up and down framing for videos taller than 9:16; "Reframe every clip" (only clips with no crop of their own); "Find faces again"; the end card as cover; a title check in the editor's pre-flight.
+
+Changed: the export fingerprint of a project with 4:5 or 1:1 framing is different. A saved post result under the older one is renamed when it is entered again.
+
+Not verified: a real browser; the face following on real two-person footage.
+
+Your checks: (1) a two-person clip: Auto-reframe stays on the main speaker; (2) a 1080 x 2340 video at 9:16: the face is not cut; (3) choose the end card as cover on the Post screen.
+
 # Web playback (audit of Section 16, round 1)
 
 No migration. Redeploy the web app only.

@@ -273,15 +273,15 @@ export function overlayProblems(p: Project, index: ReadonlyMap<string, number>):
  * For the pacing rule: the voice's pieces with each stretch of B-roll set apart as a picture of its own, so B-roll
  * starting or ending counts as a new shot. `spans` in timeline order.
  */
-export function pacingPieces<T extends { clipId: string; tlStart: number; tlEnd: number; centre: number }>(pieces: readonly T[], spans: readonly BrollSpan[]): Array<{ clipId: string; tlStart: number; tlEnd: number; centre: number }> {
+export function pacingPieces<T extends { clipId: string; tlStart: number; tlEnd: number; centre: number }>(pieces: readonly T[], spans: readonly BrollSpan[]): Array<T | { clipId: string; tlStart: number; tlEnd: number; centre: number }> {
   if (!spans.length) return [...pieces];
-  const out: Array<{ clipId: string; tlStart: number; tlEnd: number; centre: number }> = [];
+  const out: Array<T | { clipId: string; tlStart: number; tlEnd: number; centre: number }> = [];
   for (const p of pieces) {
     let t = p.tlStart;
     while (t < p.tlEnd) {
       const on = brollAt(spans, t);
       const until = Math.min(p.tlEnd, on ? on.end : (spans.find((s) => s.start > t)?.start ?? p.tlEnd));
-      out.push(on ? { clipId: `broll:${on.assetId}:${on.start}`, tlStart: t, tlEnd: until, centre: 5000 } : { clipId: p.clipId, tlStart: t, tlEnd: until, centre: p.centre });
+      out.push(on ? { clipId: `broll:${on.assetId}:${on.start}`, tlStart: t, tlEnd: until, centre: 5000 } : { ...p, tlStart: t, tlEnd: until });
       t = until;
     }
   }

@@ -1,11 +1,11 @@
 import { framingKeys, type OtherRatio, type Ratio } from "./ratio";
-import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
+import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, fitKeys, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
 import type { Clip, Project } from "./types";
 
 // Session 14: edits to a clip's reframe keys. Pure, like every edit: a new Project with version + 1, or the SAME project
 // object and a reason when nothing happens. One call is one undo step.
 
-export type ReframeNote = "unknown_clip" | "bad_keys" | "no_change" | "no_keys" | "unknown_key";
+export type ReframeNote = "unknown_clip" | "bad_keys" | "no_change" | "no_keys" | "unknown_key" | "too_many";
 export interface ReframeResult { project: Project; changed: boolean; note?: ReframeNote }
 
 export const REFRAME_MESSAGE: Record<ReframeNote, string> = {
@@ -14,6 +14,7 @@ export const REFRAME_MESSAGE: Record<ReframeNote, string> = {
   no_change: "Nothing to change.",
   no_keys: "There are no crop positions to change.",
   unknown_key: "There is no crop position at that time.",
+  too_many: `A clip can hold ${REFRAME_LIMITS.maxKeys} crop positions. Remove one, or split the clip.`,
 };
 
 const same = (project: Project, note: ReframeNote): ReframeResult => ({ project, changed: false, note });
@@ -81,7 +82,7 @@ export function setReframeKey(p: Project, clipId: string, t: number, x: number, 
   const keys = base.filter((k) => k.t !== when);
   keys.push({ t: when, x: clampX(x), ...(height === undefined ? {} : { y: height }) });
   keys.sort((a, b) => a.t - b.t);
-  if (keys.length > REFRAME_LIMITS.maxKeys) return same(p, "bad_keys");
+  if (keys.length > REFRAME_LIMITS.maxKeys) return same(p, "too_many");
   return commit(p, clipId, keys, ratio);
 }
 
@@ -102,7 +103,7 @@ export function applyReframePath(p: Project, clipId: string, path: readonly Refr
   if (!clip) return same(p, "unknown_clip");
   const range = clipSourceRange(p, clip);
   if (!range || path.length === 0) return same(p, "bad_keys");
-  return commit(p, clipId, keysInRange(path, range.start, range.end), ratio);
+  return commit(p, clipId, fitKeys(keysInRange(path, range.start, range.end)), ratio);
 }
 
 /** The centre of the picture, used when someone switches to Fill without Auto-reframe. */

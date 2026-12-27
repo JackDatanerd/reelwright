@@ -1,3 +1,5 @@
+import { X_SCALE, pathAt, pathYAt, type ReframeKey } from "./reframe";
+import { segmentSource, type Segment } from "./timemap";
 // Session 16 (SPEC 13.2): the checks. Every one is a RULE with a number written down here, shown as a rule, and none
 // is a score or a prediction of how a video will do. Pure: whatever has to be measured from a picture, the sound or the
 // faces is measured elsewhere and handed in; a missing measurement is "unknown", never a guess.
@@ -141,25 +143,60 @@ export function summarize(checks: readonly Check[]): { pass: number; fail: numbe
 
 // ---- pacing ---------------------------------------------------------------------------------------------------
 
-export interface PacingSegment { clipId: string; tlStart: number; tlEnd: number; /** Where the crop is during this piece, 0..10000 (5000 = the middle; no framing = 5000). */ centre: number }
+export interface PacingSegment { clipId: string; tlStart: number; tlEnd: number; /** Where the crop is during this piece, 0..10000 (5000 = the middle; no framing = 5000). */ centre: number;
+  /** The same, up and down. Absent = the middle. */
+  centreY?: number;
+  /** The crop is gliding here from the piece before: the same shot, though the framing moves. */
+  gliding?: boolean }
 export interface LongShot { startMs: number; endMs: number; lengthMs: number }
 export interface PacingReport { shots: number; meanShotMs: number; longShots: LongShot[]; totalMs: number }
 
+const STEP_MS = 100;
+/** More movement than this in one step is a jump, not a glide (the planner's fastest pan is 5 % per step). */
+const JUMP = 800;
+
+/** One timeline segment in steps of its framing, so that a pan inside it is seen. No crop keys = one piece. */
+export function framingSteps(s: Segment, keys: readonly ReframeKey[]): PacingSegment[] {
+  if (!keys.length) return [{ clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: X_SCALE / 2 }];
+  const out: PacingSegment[] = [];
+  for (let t = s.tlStart; t < s.tlEnd; t += STEP_MS) {
+    const src = segmentSource(s, t);
+    const centre = pathAt(keys, src), centreY = pathYAt(keys, src);
+    const prev = out[out.length - 1];
+    const gliding = !!prev && Math.abs(centre - prev.centre) <= JUMP && Math.abs(centreY - prev.centreY!) <= JUMP;
+    out.push({ clipId: s.clipId, tlStart: t, tlEnd: Math.min(s.tlEnd, t + STEP_MS), centre, centreY, ...(gliding ? { gliding } : {}) });
+  }
+  return out;
+}
+
 /**
- * A SHOT here is a stretch of the timeline with the same framing: pieces of one clip whose crop does not move more than
- * `centreTolerance` (3 % of the width) from where the shot began. A cut inside it (a jump cut) does not start a new shot.
- * This is a rule, labelled as one: it cannot tell whether a still shot is boring.
+ * A SHOT is a stretch of one clip with no jump in framing: a new one starts at another clip, or where the crop jumps
+ * more than `centreTolerance` (3 % of the picture). A cut inside it (a jump cut) or a glide does not start one.
+ * "SAME FRAMING" is stricter: it also ends once a glide has carried the crop that far from where it was. These are
+ * rules, labelled as rules: they cannot tell whether a still shot is boring.
  */
 export function pacingReport(segments: readonly PacingSegment[]): PacingReport {
   const shots: LongShot[] = [];
-  let cur: { clipId: string; centre: number; start: number; end: number } | null = null;
+  const stills: LongShot[] = [];
+  const y = (s: PacingSegment) => s.centreY ?? X_SCALE / 2;
+  const far = (a: PacingSegment, b: PacingSegment) => Math.abs(a.centre - b.centre) > PACING_LIMITS.centreTolerance || Math.abs(y(a) - y(b)) > PACING_LIMITS.centreTolerance;
+  const span = (from: number, to: number): LongShot => ({ startMs: from, endMs: to, lengthMs: to - from });
+  // `anchor` is what a jump is measured from, `held` what "same framing" is measured from.
+  let cur: { anchor: PacingSegment; held: PacingSegment; start: number; still: number; end: number } | null = null;
   for (const s of segments) {
-    if (cur && cur.clipId === s.clipId && Math.abs(s.centre - cur.centre) <= PACING_LIMITS.centreTolerance && Math.abs(s.tlStart - cur.end) <= 1) cur.end = s.tlEnd;
-    else { if (cur) shots.push({ startMs: cur.start, endMs: cur.end, lengthMs: cur.end - cur.start }); cur = { clipId: s.clipId, centre: s.centre, start: s.tlStart, end: s.tlEnd }; }
+    const joins = cur !== null && cur.anchor.clipId === s.clipId && Math.abs(s.tlStart - cur.end) <= 1;
+    if (cur && joins && (s.gliding || !far(s, cur.anchor))) {
+      if (s.gliding) cur.anchor = s;
+      if (far(s, cur.held)) { stills.push(span(cur.still, s.tlStart)); cur.held = s; cur.still = s.tlStart; }
+      cur.end = s.tlEnd;
+    } else {
+      if (cur) { shots.push(span(cur.start, cur.end)); stills.push(span(cur.still, cur.end)); }
+      cur = { anchor: s, held: s, start: s.tlStart, still: s.tlStart, end: s.tlEnd };
+    }
   }
-  if (cur) shots.push({ startMs: cur.start, endMs: cur.end, lengthMs: cur.end - cur.start });
+  if (cur) { shots.push(span(cur.start, cur.end)); stills.push(span(cur.still, cur.end)); }
   const totalMs = shots.reduce((a, x) => a + x.lengthMs, 0);
-  return { shots: shots.length, meanShotMs: shots.length ? totalMs / shots.length : 0, longShots: shots.filter((x) => x.lengthMs > PACING_LIMITS.sameFramingMs), totalMs };
+  return { shots: shots.length, meanShotMs: shots.length ? totalMs / shots.length : 0, longShots: stills.filter((x) => x.lengthMs > PACING_LIMITS.sameFramingMs), totalMs };
 }
 
 // ---- before export ----------------------------------------------------------------------------------------------
@@ -170,6 +207,8 @@ export interface PreflightInput {
   durationMs: number;
   /** One entry per platform: its label, its longest video in seconds, and whether the biggest caption touches what it covers. */
   platforms: ReadonlyArray<{ id: string; label: string; maxSeconds: number | null; captionsTouch: boolean | null }>;
+  /** The title prepared for posting. Left out = not asked about (the posting screen has its own check). */
+  title?: string;
 }
 
 export function preflight(i: PreflightInput): Check[] {
@@ -188,6 +227,11 @@ export function preflight(i: PreflightInput): Check[] {
     if (p.maxSeconds === null) continue;
     const over = i.durationMs / 1000 - p.maxSeconds;
     out.push({ id: `length-${p.id}`, label: `Length for ${p.label}`, status: over > 0 ? "fail" : "pass", detail: over > 0 ? `${sec(i.durationMs)} is ${over.toFixed(1)} s over the ${p.maxSeconds} s limit.` : `${sec(i.durationMs)}, within the ${p.maxSeconds} s limit.` });
+  }
+  if (i.title !== undefined) {
+    out.push(i.title.trim()
+      ? { id: "title", label: "Title", status: "pass", detail: "A title is ready for posting." }
+      : { id: "title", label: "Title", status: "fail", detail: "No title yet (YouTube Shorts needs one). Add it on the Post screen." });
   }
   return out;
 }

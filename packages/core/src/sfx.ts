@@ -10,6 +10,8 @@ export const SFX_RATE = 48_000;
 export const MAX_SFX = 100;
 /** An uploaded sound effect is short; a longer file is music. */
 export const SFX_MAX_MS = 10_000;
+/** The longest FILE accepted as an effect: an encoder's padding can add some milliseconds to a ten second sound. */
+export const SFX_MAX_FILE_MS = SFX_MAX_MS + 100;
 export const SFX_GAIN_DB = [-30, 6] as const;
 export const SFX_DEFAULT_GAIN_DB = -6;
 export const LICENCE_MAX = 200;

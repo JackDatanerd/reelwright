@@ -73,7 +73,10 @@ describe.skipIf(!hasFfmpeg)("processMedia with real ffmpeg", () => {
     ]);
     // Flag the stored frames as rotated (what a phone does): remux with a display matrix, no re-encode.
     const rotated = join(root, prefix, "phone.mov");
-    execFileSync("ffmpeg", ["-v", "error", "-y", "-display_rotation:v:0", "-90", "-i", join(root, prefix, "phone-flat.mov"), "-c", "copy", rotated]);
+    // The option to set a rotation arrived in FFmpeg 6.0; 5.1 (what the image ships) does it through a stream tag.
+    const flat = join(root, prefix, "phone-flat.mov");
+    const has6 = spawnSync("ffmpeg", ["-v", "error", "-display_rotation", "0", "-f", "lavfi", "-i", "nullsrc=d=0.1", "-f", "null", "-"]).status === 0;
+    execFileSync("ffmpeg", ["-v", "error", "-y", ...(has6 ? ["-display_rotation:v:0", "-90", "-i", flat] : ["-i", flat, "-metadata:s:v:0", "rotate=90"]), "-c", "copy", rotated]);
     const key = `${prefix}phone.mov`;
     const before = parseProbe(probeOut(join(root, key)));
     expect(before.ok && before.info.rotation).toBeTruthy(); // really rotated in the source

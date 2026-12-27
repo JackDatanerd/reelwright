@@ -1,17 +1,21 @@
 import { spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, writeSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
+import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_FILE_MS, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, pcmArgs, plainKey, sfxMixArgs, stretch,
-  type ExportRequest, type ExportRunResult, type HdrTransfer, type ExportSegmentInput, type MixInput, type SegmentFx,
+  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch,
+  type ExportRequest, type ExportRunResult, type HdrTransfer, type ExportSegmentInput, type Loudness, type MixInput, type SegmentFx, type SourceMatrix,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
 import { run } from "./exec";
 import type { Storage } from "./storage";
+
+/** The app's check passes a peak this far above the target (core's loudnessCheck). */
+const PEAK_SLACK_DB = 0.1;
+const PEAK_RETRIES = 3;
 
 const fail = (error: Extract<ExportRunResult, { ok: false }>["error"]): ExportRunResult => ({ ok: false, error });
 
@@ -98,15 +102,19 @@ async function stretchSound(input: string, inputStartMs: number, output: string,
 }
 
 /** Session 23: each effect's samples (built in, or decoded from the upload) and the sample its mark falls on. */
-async function sfxVoices(plan: ExportPlan, schedule: FrameSchedule, paths: ReadonlyMap<string, string>, dir: string, deadline: number, log: (m: string) => void): Promise<SfxVoice[] | { code: Code }> {
+async function sfxVoices(plan: ExportPlan, schedule: FrameSchedule, paths: ReadonlyMap<string, string>, dir: string, deadline: number, log: (m: string) => void): Promise<SfxVoice[] | { code: Code | "too_long" }> {
   const decoded = new Map<string, Float32Array>();
   let n = 0;
+  // The length is measured by decoding: an mp3's header can guess several times too long (or short).
+  const bytesOf = (ms: number): number => Math.round((ms * SFX_RATE) / 1000) * 8;
   for (const [id, path] of paths) {
     const pcm = join(dir, `sfx-in-${n++}.f32`);
-    const r = await ffmpeg(pcmArgs(path, pcm, { startMs: 0, durationMs: SFX_MAX_MS }), deadline, log);
+    const r = await ffmpeg(pcmArgs(path, pcm, { startMs: 0, durationMs: SFX_MAX_FILE_MS + 500 }), deadline, log);
     if (r.code !== 0) return { code: r.code };
     const b = await readFile(pcm);
-    decoded.set(id, new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length - (b.length % 8))));
+    if (b.length > bytesOf(SFX_MAX_FILE_MS)) return { code: "too_long" };
+    const bytes = Math.min(b.length - (b.length % 8), bytesOf(SFX_MAX_MS));
+    decoded.set(id, new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + bytes)));
   }
   return (plan.sfx ?? []).map((s) => ({
     samples: s.builtin ? builtinSound(s.builtin) : decoded.get(s.assetId!)!,
@@ -131,18 +139,18 @@ function writeSfxTrack(output: string, voices: readonly SfxVoice[], total: numbe
 }
 
 /**
- * How far the picture of a file goes, from its packets (ms from the start of the file). A header's duration cannot be
- * used: a browser recording has none, and it can be wrong.
+ * When each frame of a file's picture appears, from its packets (ms from the start of the file, rising). A header's
+ * duration cannot say how far the picture goes (a browser recording has none, and it can be wrong), and a variable-rate
+ * picture can only be cut correctly knowing where its frames are.
  */
-async function pictureEndMs(path: string): Promise<number | null> {
-  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", "v:0", "-show_entries", "packet=pts_time:format=start_time", "-of", "json", path], { timeoutMs: 60_000, maxStdout: 16 * 1024 * 1024 });
+async function pictureTimes(path: string): Promise<Float64Array | null> {
+  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", "v:0", "-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", path], { timeoutMs: 120_000, maxStdout: 32 * 1024 * 1024 });
   if (r.timedOut || r.code !== 0) return null;
   try {
     const j = JSON.parse(r.stdout.toString("utf8")) as { packets?: Array<{ pts_time?: string }>; format?: { start_time?: string } };
-    let last = -Infinity;
-    for (const p of j.packets ?? []) { const t = Number(p.pts_time); if (t > last) last = t; }
     const from = Number(j.format?.start_time ?? 0) || 0;
-    return Number.isFinite(last) ? Math.round((last - from) * 1000) + 1 : null;
+    const times = Float64Array.from((j.packets ?? []).map((p) => (Number(p.pts_time) - from) * 1000).filter(Number.isFinite));
+    return times.length ? times.sort() : null;
   } catch { return null; }
 }
 
@@ -172,9 +180,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean; hdr: HdrTransfer | null }>();
-    const brollIds = new Set((plan.broll ?? []).map((b) => b.assetId));
-    const brollEnds = new Map<string, number>(); // how far each B-roll picture really goes (ms)
+    const local = new Map<string, { path: string; hasAudio: boolean; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array }>();
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
@@ -194,21 +200,14 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
         const sound = parseAudioProbe(json);
         if (!sound.ok) return fail("input_failed");
         if (id === musicId) musicPath = path;
-        if (sfxIds.has(id)) {
-          // A little slack: an encoder's padding can add some milliseconds to a ten second file.
-          if (sound.info.durationMs > SFX_MAX_MS + 100) return fail("input_failed");
-          sfxPaths.set(id, path);
-        }
+        if (sfxIds.has(id)) sfxPaths.set(id, path);
         continue;
       }
       const info = parseProbe(json);
       if (!info.ok) return fail("input_failed");
-      local.set(id, { path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null });
-      if (brollIds.has(id)) {
-        const end = await pictureEndMs(path);
-        if (end === null) return fail("input_failed");
-        brollEnds.set(id, end);
-      }
+      const times = await pictureTimes(path);
+      if (times === null) return fail("input_failed");
+      local.set(id, { path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
     }
 
     await progress(10);
@@ -228,9 +227,11 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       }
       // Session 21: B-roll on this segment's frames. Past the end of its video there is nothing to lay over.
       const broll = brollRuns(plan.broll ?? [], frames, (k) => schedule.planTimeMs(schedule.segmentFirstFrame[i]! + k))
-        .filter((r) => r.srcStart < brollEnds.get(r.assetId)!)
-        .map((r) => { const b = local.get(r.assetId)!; return { path: b.path, from: r.from, to: r.to, srcStartMs: r.srcStart, ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}) }; });
-      return { ...(l.hdr ? { hdr: l.hdr } : {}), path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
+        .filter((r) => { const t = local.get(r.assetId)!.times; return r.srcStart <= t[t.length - 1]!; })
+        .map((r) => { const b = local.get(r.assetId)!; return { path: b.path, from: r.from, to: r.to, srcStartMs: r.srcStart, preMs: holdFrame(b.times, r.srcStart), ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}), ...(b.matrix ? { matrix: b.matrix } : {}) }; });
+      // The input already opens `lead` early; only a frame that began before that needs an earlier opening.
+      const preMs = Math.max(0, holdFrame(l.times, s.srcStart) - (s.speed ? 0 : s.lead));
+      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -321,7 +322,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     // Session 23: sound effects go on top of voice and music (never ducked), also BEFORE loudness.
     if (plan.sfx?.length) {
       const voices = await sfxVoices(plan, schedule, sfxPaths, dir, deadline, log);
-      if (!Array.isArray(voices)) return failed(voices.code);
+      if (!Array.isArray(voices)) return voices.code === "too_long" ? fail("input_failed") : failed(voices.code);
       const track = join(dir, "sfx.f32");
       writeSfxTrack(track, voices, msToSample(totalMs));
       const out = join(dir, "mix-sfx.wav");
@@ -329,7 +330,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       if (withSfx.code !== 0) return failed(withSfx.code);
       final = out;
     }
-    let loudness = null;
+    let loudness: Loudness | null = null;
     if (plan.audio?.loudness === true) {
       const measured = await ffmpeg(loudnessMeasureArgs(final), deadline, log);
       if (measured.code !== 0) return failed(measured.code);
@@ -337,8 +338,19 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     }
     const list = join(dir, "videos.txt");
     await writeFile(list, videos.map((v) => `file '${v}'\n`).join(""));
-    const muxed = await ffmpeg(muxArgs(list, final, output, { totalMs, loudness }), deadline, log);
-    if (muxed.code !== 0) return failed(muxed.code);
+    // loudnorm aims its peak at the target, but encoding to AAC can push it back over. So the FINISHED file is measured,
+    // and while it peaks above the limit the sound is encoded again under a lower ceiling (the picture is only copied).
+    let ceilingDb: number | undefined;
+    let measuredOutput: Loudness | null = null;
+    for (let attempt = 0; ; attempt++) {
+      const muxed = await ffmpeg(muxArgs(list, final, output, { totalMs, loudness, ...(ceilingDb === undefined ? {} : { ceilingDb }) }), deadline, log);
+      if (muxed.code !== 0) return failed(muxed.code);
+      const m = await ffmpeg(loudnessMeasureArgs(output), deadline, log);
+      measuredOutput = m.code === 0 ? parseLoudness(m.stderr) : null;
+      const over = loudness && measuredOutput ? measuredOutput.tp - TARGET_PEAK_DB : 0;
+      if (over <= PEAK_SLACK_DB || attempt === PEAK_RETRIES) break;
+      ceilingDb = (ceilingDb ?? TARGET_PEAK_DB) - over - 0.3;
+    }
 
     await progress(95);
     // 6) Upload the video.
@@ -347,11 +359,10 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (bytes === 0) return fail("ffmpeg_failed");
     const videoKey = keys.exportVideo(req.prefix);
     try { await storage.upload(videoKey, output, "video/mp4"); } catch (e) { log(`upload error ${(e as Error).message}`); return fail("output_failed"); }
-    // Session 16: measure the FINISHED file (not the mix before it) and keep the numbers next to it. Information only:
-    // if this cannot be measured or stored the export is still good, so it never fails the export.
+    // Session 16: keep the FINISHED file's numbers (not the mix before it) next to it. Information only: if they cannot
+    // be stored the export is still good, so it never fails the export.
     try {
-      const m = await ffmpeg(loudnessMeasureArgs(output), deadline, log);
-      const l = m.code === 0 ? parseLoudness(m.stderr) : null;
+      const l = measuredOutput;
       const report = l === null
         ? { v: 1, silent: true }
         : { v: 1, silent: false, integratedLufs: l.i, truePeakDb: l.tp, lra: l.lra, targetLufs: TARGET_LUFS, targetPeakDb: TARGET_PEAK_DB };
@@ -382,6 +393,50 @@ export async function exportSelfTest(fontDir: string): Promise<{ ok: true } | { 
   if (!/libx264/.test(text) || !/\baac\b/.test(text)) return { ok: false, reason: "ffmpeg lacks libx264 or aac" };
   const flt = await run("ffmpeg", ["-hide_banner", "-filters"], { timeoutMs: 20_000, maxStdout: 1 << 20 });
   const ft = flt.stdout.toString("utf8");
-  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "amix", "amultiply", "pan", "perspective", "gblur", "eq", "setpts", "zscale", "tonemap"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
-  return { ok: true };
+  for (const f of ["overlay", "concat", "scale", "pad", "fps", "tpad", "aresample", "anullsrc", "acrossfade", "afftdn", "loudnorm", "alimiter", "colormatrix", "amix", "amultiply", "pan", "perspective", "gblur", "eq", "setpts", "zscale", "tonemap"]) if (!new RegExp(`\\b${f}\\b`).test(ft)) return { ok: false, reason: `ffmpeg lacks the ${f} filter` };
+  return renderSelfTest(fontDir);
+}
+
+/**
+ * A real, tiny export through the real exporter. Having a filter is not the same as the graphs working: FFmpeg 5.1 had
+ * every filter and still failed exports at the last step. An HDR and a BT.601 source, a caption, an effect, noise
+ * reduction and loudness on a steady tone (which sends loudnorm into the mode that failed).
+ */
+async function renderSelfTest(fontDir: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "rw-selftest-"));
+  try {
+    const sources = [["sdr", "setparams=colorspace=smpte170m"], ["hdr", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"]] as const;
+    const files = new Map<string, string>();
+    for (const [id, tags] of sources) {
+      const file = join(dir, `${id}.mp4`);
+      const made = await run("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=1", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-vf", `${tags},format=yuv420p`, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", file], { timeoutMs: 30_000 });
+      if (made.code !== 0) return { ok: false, reason: "ffmpeg could not make a test source" };
+      files.set(id, file);
+    }
+    const exportId = "00000000-0000-4000-8000-000000000000";
+    const prefix = `u/${exportId}/p/${exportId}/exports/${exportId}/`;
+    const plan: ExportPlan = {
+      planVersion: 1, width: 1080, height: 1920, fps: 30, durationMs: 1600,
+      segments: sources.map(([id]) => ({ assetId: id, srcStart: 100, srcEnd: 900, lead: 0, tail: 0 })),
+      captions: [{ start: 0, end: 1600, words: [{ text: "Self", start: 0, end: 800 }, { text: "test", start: 800, end: 1600 }] }],
+      captionStyle: {}, audio: { loudness: true, denoise: true }, fx: [{ start: 0, end: 800, punch: true }],
+    };
+    let video = 0;
+    const storage: Storage = {
+      async download(key, dest) {
+        if (key === keys.exportPlan(prefix)) await writeFile(dest, JSON.stringify(plan));
+        else await copyFile(files.get(key.slice(prefix.length))!, dest);
+      },
+      async upload(_key, src) { video = (await stat(src)).size; },
+      async uploadBytes() {},
+    };
+    let last = "";
+    const out = await exportVideo({ exportId, prefix, planKey: keys.exportPlan(prefix), inputs: sources.map(([id]) => ({ assetId: id, key: `${prefix}${id}` })) }, storage, { fontDir, log: (m) => { last = m; } });
+    if (!out.ok) return { ok: false, reason: `test export failed: ${out.error} ${last.slice(-300)}` };
+    return video > 0 ? { ok: true } : { ok: false, reason: "test export produced no video" };
+  } catch (e) {
+    return { ok: false, reason: `test export: ${(e as Error).message}` };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }

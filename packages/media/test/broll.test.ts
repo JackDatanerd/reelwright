@@ -15,7 +15,7 @@ describe("B-roll in the FFmpeg command", () => {
     const inputs = args.flatMap((a, i) => (a === "-i" ? [args[i + 1]] : []));
     expect(inputs).toEqual(["a.mp4", "a.mp4", "a.mp4", "b0.mp4", "b15.mp4", "b5.mp4", "pipe:0"]);
     const graph = chunkFilterGraph(segs, shape);
-    expect(graph).toContain("[vc][6:v]overlay");
+    expect(graph).toContain("[6:v]scale=out_color_matrix=bt709");
     expect(graph).not.toMatch(/\[[345]:a/);
   });
   it("counts B-roll against the inputs of one run, and never splits a segment", () => {

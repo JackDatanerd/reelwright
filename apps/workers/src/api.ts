@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -502,7 +502,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
       if (!a || a.project_id !== projectId || a.owner_id !== project.owner_id || a.status !== "ready") return c.json({ error: "asset_not_ready" }, 409);
       const sfx = planSfxAssetIds(built.plan).includes(id);
       if ((a.kind ?? "video") !== (sfx || id === built.plan.music?.assetId ? "audio" : "video")) return c.json({ error: "asset_not_ready" }, 409);
-      if (sfx && (a.duration_ms ?? 0) > SFX_MAX_MS) return c.json({ error: "sfx_too_long" }, 409);
+      if (sfx && (a.duration_ms ?? 0) > SFX_MAX_FILE_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
     const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);

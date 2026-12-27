@@ -1166,3 +1166,15 @@ Changed: silence with no word left beside it now moves with the line and is shor
 restore it). "Object first" says when it replaces B-roll already on the line.
 Also: a template-switching property test failed now and then (it expected a useless automatic pin to come back); test only.
 NOT checked in a browser or against real services. The media-worker's ffmpeg render tests were not all run.
+
+## Section 7 (export rendering) audit, round 1
+No migration. Redeploy the media-worker image, the API Worker and the web app.
+Fixed: on the image's FFmpeg 5.1, every export whose loudness pass ran in dynamic mode (ordinary speech) failed at the
+last step, and so did one with more than 100 separate flashes or shakes in a stretch; captions changed colour; exports
+peaked above the loudness check's limit; a variable-rate source showed the next frame at a cut; a valid mp3 effect could
+fail the export; sounds of 10.0 to 10.1 s were accepted and then refused.
+Added: /selftest renders a real export; CI runs the media tests on Debian bookworm.
+An untagged standard-definition video is now read as BT.601.
+NOT checked: against Cloudflare, or with Debian's own FFmpeg package (tested on upstream 5.1.9 and 6.1); the new CI job
+has not run yet. Still to audit: long-timeline memory and time limits, preview against export for effects and reframing,
+and the section against SPEC line by line.

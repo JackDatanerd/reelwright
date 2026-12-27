@@ -7,7 +7,7 @@ import {
   RATIOS, RATIO_SIZE, brollAt, buildExportPlan, buildTokens, createClip, emptyProject, frameSchedule, loudnessCheck, parseExportLoudness, removeTokens, setReframeKeys, createTimeMap, segmentSource, setClipSpeed, type ExportPlan, type Project,
   setBrand,
 } from "@reelwright/core";
-import { assetPrefix, exportPrefix, handleExportGate, keys, ffprobeArgs, type BucketLike, type ExportRequest } from "@reelwright/media";
+import { assetPrefix, balancedSum, exportPrefix, handleExportGate, keys, ffprobeArgs, type BucketLike, type ExportRequest } from "@reelwright/media";
 import { captionOptionsOf, resolveTemplate, styleForRatio, TEMPLATES } from "@reelwright/templates";
 import { drawFrame, endCardFrame } from "@reelwright/renderer/node";
 import { createCanvas } from "@napi-rs/canvas";
@@ -90,7 +90,7 @@ const assetKey = (which: "a" | "b") => `${assetPrefix(U, P, which === "a" ? A : 
 /** Decode the given frame numbers of a video to RGBA (1080x1920). */
 function frames(video: string, ns: number[], h: number = H): Map<number, Uint8Array> {
   const sorted = [...new Set(ns)].sort((a, b) => a - b);
-  const sel = sorted.map((n) => `eq(n\\,${n})`).join("+");
+  const sel = balancedSum(sorted.map((n) => `eq(n\\,${n})`));
   const r = spawnSync("ffmpeg", ["-v", "error", "-i", video, "-vf", `select='${sel}'`, "-vsync", "0", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { maxBuffer: 1 << 30 });
   if (r.status !== 0) throw new Error(`decode failed: ${r.stderr.toString()}`);
   const size = W * h * 4;
@@ -132,13 +132,16 @@ function psnr(a: Uint8Array, b: Uint8Array, box: Box | null): number {
   return se === 0 ? 99 : 10 * Math.log10((255 * 255) / (se / n));
 }
 
+// The sources say what their colours are, as camera files do (an untagged one is read by its size).
+const TAGGED = ["-vf", "setparams=colorspace=bt709"];
+
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "rw-golden-"));
   if (!hasFfmpeg) return;
   const ff = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
   // Detailed, moving, deterministic pictures (testsrc2), high quality so the originals themselves are clean.
-  ff(["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=4", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", fileOf("a.mp4")]);
-  ff(["-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=24:duration=2", "-an", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", fileOf("b.mp4")]);
+  ff(["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=4", ...TAGGED, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", fileOf("a.mp4")]);
+  ff(["-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=24:duration=2", "-an", ...TAGGED, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", fileOf("b.mp4")]);
 });
 afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
 
@@ -450,8 +453,8 @@ describe.skipIf(!hasFfmpeg)("export with B-roll (real FFmpeg)", () => {
   const S = "88888888-8888-4888-8888-888888888888"; // 0.5 s: shorter than the words it is put on
   beforeAll(() => {
     const ff = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
-    ff(["-f", "lavfi", "-i", "testsrc2=size=960x960:rate=30:duration=3,negate", "-f", "lavfi", "-i", "sine=frequency=1500:duration=3", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", fileOf("c.mp4")]);
-    ff(["-f", "lavfi", "-i", "testsrc2=size=960x960:rate=30:duration=0.5,negate", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", fileOf("s.mp4")]);
+    ff(["-f", "lavfi", "-i", "testsrc2=size=960x960:rate=30:duration=3,negate", "-f", "lavfi", "-i", "sine=frequency=1500:duration=3", ...TAGGED, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", fileOf("c.mp4")]);
+    ff(["-f", "lavfi", "-i", "testsrc2=size=960x960:rate=30:duration=0.5,negate", ...TAGGED, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", fileOf("s.mp4")]);
   });
   const sources = () => ({ a: fileOf("a.mp4"), b: fileOf("b.mp4") });
   const extra = () => [{ assetId: C, path: fileOf("c.mp4") }, { assetId: S, path: fileOf("s.mp4") }];
@@ -568,7 +571,7 @@ describe.skipIf(!hasFfmpeg)("export with clip speed (real FFmpeg)", () => {
   beforeAll(() => {
     execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4",
       "-f", "lavfi", "-i", "aevalsrc=exprs='0.8*sin(2*PI*1000*t)*lt(mod(t+0.25,0.5),0.02)':s=48000:d=4",
-      "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "mov", fileOf("k.mp4")]);
+      ...TAGGED, "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "mov", fileOf("k.mp4")]);
   });
 
   const sped = (a: [number, number], b: [number, number]) => {

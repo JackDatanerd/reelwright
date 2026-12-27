@@ -1,6 +1,6 @@
 import { AUDIO_LIMITS, LIMITS } from "./limits";
 import type { JobError, MediaInfo } from "./jobs";
-import type { HdrTransfer } from "./ffmpeg";
+import type { HdrTransfer, SourceMatrix } from "./ffmpeg";
 
 interface Stream {
   codec_type?: string;
@@ -91,6 +91,21 @@ export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok:
       hdr: hdrOf(v),
     },
   };
+}
+
+/**
+ * What the picture's colours need to become BT.709. A file that does not say is read the way players read it: BT.601 when
+ * it is standard definition (up to 576 on the short side and under 1280 on the long one), BT.709 otherwise.
+ */
+export function sourceMatrix(json: unknown): SourceMatrix | null {
+  const streams = (json as { streams?: Array<{ codec_type?: string; color_space?: string; pix_fmt?: string; width?: number; height?: number; disposition?: { attached_pic?: number } }> } | null)?.streams;
+  const v = Array.isArray(streams) ? streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic) : undefined;
+  if (!v) return null;
+  if (v.color_space === "gbr" || /^(rgb|bgr|gbr|argb|abgr|0rgb|0bgr|pal8)/.test(v.pix_fmt ?? "")) return "rgb";
+  if (v.color_space === "bt470bg" || v.color_space === "smpte170m") return "bt601";
+  if (v.color_space !== undefined && v.color_space !== "unknown") return null;
+  const short = Math.min(v.width ?? 0, v.height ?? 0);
+  return short > 0 && short <= 576 && Math.max(v.width ?? 0, v.height ?? 0) < 1280 ? "bt601" : null;
 }
 
 const ALLOWED_AUDIO_DEMUXERS = ["mp3", "mov", "mp4", "m4a", "wav", "ogg"];

@@ -1,4 +1,4 @@
-import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, SFX_MAX_MS, toSrt, toVtt, type Project, type Ratio, type TextOf } from "@reelwright/core";
+import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type TextOf } from "@reelwright/core";
 import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps } from "./env";
@@ -63,7 +63,7 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
       // Clips are video, music and sound effects are audio: the container probes each as what it is supposed to be.
       const sfx = planSfxAssetIds(plan).includes(id);
       if ((a.kind ?? "video") !== (sfx || id === plan.music?.assetId ? "audio" : "video")) throw new Stop("asset_not_ready");
-      if (sfx && (a.duration_ms ?? 0) > SFX_MAX_MS) throw new Stop("asset_not_ready");
+      if (sfx && (a.duration_ms ?? 0) > SFX_MAX_FILE_MS) throw new Stop("asset_not_ready");
       const key = keys.original(assetPrefix(a.owner_id, a.project_id, a.id), a.ext);
       // The very file that was accepted, not one put there afterwards with the same upload link.
       if (a.source_etag && (await d.storage.head(key))?.etag !== a.source_etag) throw new Stop("asset_not_ready");

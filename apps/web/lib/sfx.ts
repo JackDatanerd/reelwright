@@ -1,10 +1,10 @@
 // Session 23: the parts of the sound-effects feature that need no React and no audio device, so they can be tested.
-import { SFX_MAX_MS, type BuiltinSfx } from "@reelwright/core";
+import { SFX_MAX_FILE_MS, type BuiltinSfx } from "@reelwright/core";
 
 export interface SoundFile { id: string; filename: string; status: string; durationMs: number | null }
 
 /** Uploaded audio that is short enough to be a sound effect (an encoder's padding gets some slack, as in the exporter). */
-export const isShort = (f: SoundFile): boolean => f.status === "ready" && f.durationMs !== null && f.durationMs <= SFX_MAX_MS + 100;
+export const isShort = (f: SoundFile): boolean => f.status === "ready" && f.durationMs !== null && f.durationMs <= SFX_MAX_FILE_MS;
 
 export const SFX_NAME: Record<BuiltinSfx, string> = { riser: "Riser", hit: "Hit", whoosh: "Whoosh" };
 

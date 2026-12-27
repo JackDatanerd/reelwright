@@ -126,6 +126,9 @@ export function waveformFile(peaks: number[], durationMs: number): WaveformFile 
 
 // ---- Session 8: export ----
 
+/** A source whose colours are not already BT.709: tagged BT.601, or stored as RGB. */
+export type SourceMatrix = "bt601" | "rgb";
+
 export interface ExportSegmentInput {
   /** Local file of the original this segment reads. */
   path: string;
@@ -153,6 +156,10 @@ export interface ExportSegmentInput {
   broll?: readonly SegmentBroll[];
   /** The original is HDR: its picture is tone-mapped to SDR. */
   hdr?: HdrTransfer;
+  /** Colours to convert to the output's BT.709 (probe.ts `sourceMatrix`). */
+  matrix?: SourceMatrix;
+  /** How far before the input's usual opening point it is opened, to reach the frame on screen at the cut (`holdFrame`). */
+  preMs?: number;
 }
 export interface SegmentBroll {
   /** Local file of the B-roll video. */
@@ -165,6 +172,8 @@ export interface SegmentBroll {
   /** The whole picture with black bars; absent = fill the frame (centre crop). */
   fit?: boolean;
   hdr?: HdrTransfer;
+  matrix?: SourceMatrix;
+  preMs?: number;
 }
 
 const num = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""));
@@ -255,7 +264,18 @@ function byFrame(rows: ReadonlyArray<{ frame: number; value: string }>, v: strin
   return tree(0, runs.length - 1);
 }
 
-/** `between(n,a,b)+...` over the listed frames. */
+/**
+ * A sum FFmpeg can parse however many terms it has. Its evaluator refuses a tree deeper than 100, and `a+b+c+...` is one
+ * level per term: on FFmpeg 5.1 an export with more than 100 separate bursts in one stretch (flashes or shakes on the
+ * beat) failed. Grouped in halves the depth is about log2 of the count.
+ */
+export function balancedSum(terms: readonly string[]): string {
+  if (terms.length <= 2) return terms.join("+");
+  const half = terms.length >> 1;
+  return `(${balancedSum(terms.slice(0, half))})+(${balancedSum(terms.slice(half))})`;
+}
+
+/** Non-zero on the listed frames (`between(n,a,b)` summed over their runs). */
 function onFrames(frames: readonly number[]): string {
   const ranges: Array<[number, number]> = [];
   for (const f of frames) {
@@ -263,7 +283,7 @@ function onFrames(frames: readonly number[]): string {
     if (last && f === last[1] + 1) last[1] = f;
     else ranges.push([f, f]);
   }
-  return ranges.map(([a, b]) => `between(n,${a},${b})`).join("+");
+  return balancedSum(ranges.map(([a, b]) => `between(n,${a},${b})`));
 }
 
 /**
@@ -315,11 +335,35 @@ export interface ExportShape { width: number; height: number; fps: number }
 const sec = (ms: number): string => (ms / 1000).toFixed(3);
 
 /**
- * Restart timestamps at zero for a cut that began at `fromSec`. Normally the first frame IS the start. When the source
- * has no picture there (a video stream that starts after the sound), the gap is kept, so picture and sound stay
- * together; `fps=...:start_time=0` then holds the first frame over it.
+ * Put the cut at time zero. The input is opened `preMs` before the cut, on the frame that is already on screen there
+ * (`holdFrame`), and that frame is moved UP TO zero rather than dropped: a variable-rate picture (a screen recording,
+ * a phone in low light) shows at a cut what it shows in the preview, not the next frame it happens to have. A picture
+ * that starts after the cut keeps its offset, so it stays with its sound; `fps=...:start_time=0` holds the first
+ * frame over the gap.
  */
-const restart = (fromSec: string): string => `setpts='if(gt(STARTPTS*TB-${fromSec},0.05),PTS-${fromSec}/TB,PTS-STARTPTS)'`;
+const fromCut = (atMs: number): string => `setpts='max(0,PTS-${sec(atMs)}/TB)'`;
+
+/**
+ * How long before `cutMs` the picture on screen at `cutMs` began (whole ms, 0 when it starts there or nothing is on
+ * screen yet). `frameMs` are the picture's frame times from the start of the file, rising.
+ */
+export function holdFrame(frameMs: ArrayLike<number>, cutMs: number): number {
+  let lo = 0;
+  let hi = frameMs.length - 1;
+  let at = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (frameMs[mid]! <= cutMs) { at = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return at < 0 ? 0 : Math.max(0, cutMs - Math.floor(frameMs[at]!));
+}
+
+/** A source's colours brought to the output's matrix (BT.709). "" when they already are. */
+const toBt709 = (matrix: SourceMatrix | undefined): string => (matrix === "bt601" ? ",colormatrix=bt601:bt709" : "");
+/** RGB (the caption layer, the end card) to YUV with the matrix the file is tagged with, not FFmpeg's default BT.601. */
+const RGB_TO_709 = "scale=out_color_matrix=bt709:out_range=tv";
+const TAG_709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+const TAG_709_ARGS = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"];
 
 /** Segments rendered by one FFmpeg run. Each is its own decoder, so this bounds memory however many cuts there are. */
 export const EXPORT_BATCH_SEGMENTS = 40;
@@ -359,12 +403,14 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const fit = `${SQUARE},scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic${tone},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1`;
     const rate = `fps=fps=${fps}:start_time=0`;
     // Session 22: a sped piece is cropped on its SOURCE frames (the path is in source time), then retimed, then sampled.
-    const picture = s.speed
-      ? `${restart("0")},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
-      : `trim=start=${sec(s.leadMs)},${restart(sec(s.leadMs))},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`);
+    const pre = s.preMs ?? 0;
+    const rgb = s.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
+    const picture = rgb + (s.speed
+      ? `${fromCut(pre)},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
+      : `${fromCut(pre + s.leadMs)},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`));
     const voice =
       `[${i}:v:0]` + picture +
-      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p`;
+      `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p${toBt709(s.matrix)}`;
     const effects = s.fx?.length ? fxFilters(s.fx, W) : "";
     if (!s.broll?.length) parts.push(`${voice}${effects ? `,${effects}` : ""}[v${i}]`);
     else {
@@ -378,7 +424,8 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
         const shape = SQUARE + "," + (b.fit
           ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic${tonemap},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
           : `scale=${W}:${H}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=bicubic,crop=${W}:${H}${tonemap}`);
-        parts.push(`[${brollInput++}:v:0]${restart("0")},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p,settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
+        const bRgb = b.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
+        parts.push(`[${brollInput++}:v:0]${bRgb}${fromCut(b.preMs ?? 0)},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p${toBt709(b.matrix)},settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
         const out = `u${i}_${k}`;
         parts.push(`[${under}][b${i}_${k}]overlay=0:0:eof_action=pass:format=yuv420[${out}]`);
         under = out;
@@ -388,7 +435,9 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
     const source = s.speed?.sound !== undefined ? `[${soundInput++}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,`
       : s.hasAudio && !s.speed ? `[${i}:a:0]${audioFromZero(AUDIO_RATE)},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
-    parts.push(`${source}atrim=end_sample=${len},asetpts=PTS-STARTPTS[a${i}]`);
+    // The file's own sound was opened `pre` early along with the picture; those samples are not part of the piece.
+    const skip = s.hasAudio && !s.speed ? samples(pre) : 0;
+    parts.push(`${source}atrim=${skip ? `start_sample=${skip}:end_sample=${skip + len}` : `end_sample=${len}`},asetpts=PTS-STARTPTS[a${i}]`);
     videoIn.push(`[v${i}]`);
   });
   // Picture: hard cuts. The overlay matches frames by timestamp. Put the picture on exact whole-frame timestamps (the caption
@@ -400,7 +449,8 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     acc = `x${i}`;
   }
   parts.push(`[${acc}]anull[a]`);
-  parts.push(`[vc][${soundInput}:v]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]`);
+  parts.push(`[${soundInput}:v]${RGB_TO_709},format=yuva420p[cap]`);
+  parts.push(`[vc][cap]overlay=0:0:format=yuv420:eof_action=pass,format=yuv420p,${TAG_709}[v]`);
   return parts.join(";\n");
 }
 
@@ -413,11 +463,12 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
   for (const s of segs) {
     // A little extra so the cut to whole frames is made by the graph, not by running out of input.
     // A sped piece needs only its picture from the video, and as much source as it covers.
-    if (s.speed) inputs.push("-ss", sec(s.srcStartMs), "-t", sec(s.speed.srcEndMs - s.srcStartMs + 1000), ...SOURCE(s.path));
-    else inputs.push("-ss", sec(s.srcStartMs - s.leadMs), "-t", sec((s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...SOURCE(s.path));
+    const pre = s.preMs ?? 0;
+    if (s.speed) inputs.push("-ss", sec(s.srcStartMs - pre), "-t", sec(pre + s.speed.srcEndMs - s.srcStartMs + 1000), ...SOURCE(s.path));
+    else inputs.push("-ss", sec(s.srcStartMs - s.leadMs - pre), "-t", sec(pre + (s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...SOURCE(s.path));
   }
   for (const s of segs) {
-    for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs), "-t", sec(((b.to - b.from) * 1000) / o.fps + 500), ...SOURCE(b.path));
+    for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs - (b.preMs ?? 0)), "-t", sec((b.preMs ?? 0) + ((b.to - b.from) * 1000) / o.fps + 500), ...SOURCE(b.path));
   }
   for (const s of segs) if (s.speed?.sound !== undefined) inputs.push("-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", s.speed.sound);
   inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");
@@ -427,7 +478,7 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
     "-filter_complex_script", graphPath,
     "-map", "[v]", "-frames:v", String(o.frames),
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
-    "-r", String(o.fps), "-g", String(o.fps * 2), "-map_metadata", "-1", video,
+    ...TAG_709_ARGS, "-r", String(o.fps), "-g", String(o.fps * 2), "-map_metadata", "-1", video,
     "-map", "[a]", "-c:a", "pcm_s24le", audio,
   ];
 }
@@ -440,9 +491,9 @@ export function endCardArgs(video: string, o: ExportShape & { frames: number }):
   return [
     "-hide_banner", "-loglevel", "error", "-y",
     "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0",
-    "-vf", `loop=loop=-1:size=1:start=0,setpts=N/${o.fps}/TB,format=yuv420p`, "-frames:v", String(o.frames),
+    "-vf", `${RGB_TO_709},format=yuv420p,loop=loop=-1:size=1:start=0,setpts=N/${o.fps}/TB,${TAG_709}`, "-frames:v", String(o.frames),
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p",
-    "-r", String(o.fps), "-g", String(o.fps * 2), "-map_metadata", "-1", video,
+    ...TAG_709_ARGS, "-r", String(o.fps), "-g", String(o.fps * 2), "-map_metadata", "-1", video,
   ];
 }
 
@@ -515,11 +566,16 @@ export function parseLoudness(stderr: string): Loudness | null {
 }
 
 /** Put the batches' pictures together without re-encoding and add the finished sound. `list` is a concat-demuxer file. */
-export function muxArgs(list: string, audio: string, output: string, o: { totalMs: number; loudness: Loudness | null }): string[] {
+export function muxArgs(list: string, audio: string, output: string, o: { totalMs: number; loudness: Loudness | null; ceilingDb?: number }): string[] {
   const l = o.loudness;
   const af = [
     ...(l ? [`${loudnorm}:measured_I=${l.i}:measured_TP=${l.tp}:measured_LRA=${l.lra}:measured_thresh=${l.thresh}:offset=${l.offset}:linear=true`] : []),
-    `aresample=${AUDIO_RATE}`, "apad", `atrim=end_sample=${samples(o.totalMs)}`,
+    // The layout must be said here: FFmpeg 5.1 (what the image ships) cannot work it out after a two-pass loudnorm that
+    // fell back to its dynamic mode, and the export failed. 6.1 can, which is why tests on 6.1 never saw it.
+    `aresample=${AUDIO_RATE}`, "aformat=channel_layouts=stereo",
+    // A lower ceiling, used when the encoded file still peaked too high (see the exporter). `latency` keeps it in step.
+    ...(o.ceilingDb === undefined ? [] : [`alimiter=limit=${Math.max(0.0625, Math.pow(10, o.ceilingDb / 20)).toFixed(6)}:level=false:latency=true`]),
+    "apad", `atrim=end_sample=${samples(o.totalMs)}`,
   ].join(",");
   return [
     ...COMMON,

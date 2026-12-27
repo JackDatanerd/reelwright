@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RATIO_SIZE, buildExportPlan, buildTokens, clipSourceRange, createClip, cropOrigin, emptyProject, pathAt, pathYAt, setReframeKeys, splitClip, type ExportPlan, type Project, type ReframeKey } from "@reelwright/core";
-import { assetPrefix, cropCentreExpr, exportPrefix, handleExportGate, keys, type BucketLike, type ExportRequest } from "@reelwright/media";
+import { assetPrefix, balancedSum, cropCentreExpr, exportPrefix, handleExportGate, keys, type BucketLike, type ExportRequest } from "@reelwright/media";
 import { captionOptionsOf, resolveTemplate } from "@reelwright/templates";
 import { exportVideo } from "../src/export";
 import { GateStorage } from "../src/storage";
@@ -68,7 +68,7 @@ function planOf(p: Project): ExportPlan {
 /** Gray frames (1080x1920) of the given output frame numbers. */
 function grayFrames(video: string, ns: number[], h: number = H): Map<number, Uint8Array> {
   const sorted = [...new Set(ns)].sort((a, b) => a - b);
-  const sel = sorted.map((n) => `eq(n\\,${n})`).join("+");
+  const sel = balancedSum(sorted.map((n) => `eq(n\\,${n})`));
   const r = spawnSync("ffmpeg", ["-v", "error", "-i", video, "-vf", `select='${sel}'`, "-vsync", "0", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { maxBuffer: 1 << 30 });
   if (r.status !== 0) throw new Error(`decode failed: ${r.stderr.toString()}`);
   const buf = new Uint8Array(r.stdout);

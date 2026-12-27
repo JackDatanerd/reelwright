@@ -41,6 +41,17 @@ jobs:
           NEXT_PUBLIC_API_URL: https://api.example.workers.dev
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # The image ships Debian bookworm's FFmpeg, which is older than the runner's. The real-FFmpeg tests run on it too:
+  # an export graph that worked on the newer one has failed on this one.
+  media-on-image-ffmpeg:
+    runs-on: ubuntu-latest
+    container: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends ffmpeg && ffmpeg -version | head -1
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter @reelwright/media test && pnpm --filter @reelwright/media-worker test
+
   # The Dockerfile cannot be built in the chat sandbox, so CI is where it is checked.
   container-image:
     runs-on: ubuntu-latest

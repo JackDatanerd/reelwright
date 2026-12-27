@@ -22,6 +22,26 @@ export function frameRect(box: CaptionBox, h: number): Rect {
   return { x: box.cx - box.w / 2, y: box.cy - h / 2, w: box.w, h };
 }
 
+/** The widest a box can be: the renderer never draws past the template's side margins, so a wider box changes nothing. */
+export const widestBox = (safe: Template["safeZone"]): number => Math.max(BOX_MIN_W, r4(1 - 2 * Math.max(safe.left, safe.right)));
+
+/**
+ * The box kept where the captions can really go, so that the frame and the text agree and every press moves something.
+ * `block` is the widest and tallest caption as shares of the picture; the renderer holds it inside the template's safe
+ * zone, so a centre beyond that only adds distance that has to be pressed back without anything moving.
+ */
+export function holdBox(box: CaptionBox, safe: Template["safeZone"], block: { width: number; height: number } | null): CaptionBox {
+  const w = Math.min(box.w, widestBox(safe));
+  const bw = Math.min(block?.width ?? 0, w);
+  const bh = block?.height ?? 0;
+  const lox = safe.left + bw / 2, loy = safe.top + bh / 2;
+  return {
+    cx: r4(clamp(box.cx, lox, Math.max(lox, 1 - safe.right - bw / 2))),
+    cy: r4(clamp(box.cy, loy, Math.max(loy, 1 - safe.bottom - bh / 2))),
+    w: r4(w),
+  };
+}
+
 /** Dragging the whole frame by (dx, dy) shares of the picture. The centre stays inside the picture. */
 export function moveBox(start: CaptionBox, dx: number, dy: number): CaptionBox {
   return { cx: r4(clamp(start.cx + dx, 0, 1)), cy: r4(clamp(start.cy + dy, 0, 1)), w: start.w };
@@ -33,8 +53,8 @@ export function resizeBox(start: CaptionBox, edge: "left" | "right", dx: number)
   const right = start.cx + start.w / 2;
   let nl = edge === "left" ? left + dx : left;
   let nr = edge === "right" ? right + dx : right;
-  nl = Math.max(0, nl);
-  nr = Math.min(1, nr);
+  // Only the edge being dragged is held to the picture: the other one stays exactly where it is.
+  if (edge === "left") nl = Math.max(0, nl); else nr = Math.min(1, nr);
   let w = clamp(nr - nl, BOX_MIN_W, BOX_MAX_W);
   // If the limit stopped the width, keep the edge that does not move where it is.
   if (edge === "left") nl = nr - w; else nr = nl + w;

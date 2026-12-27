@@ -13,7 +13,7 @@ import { api, ApiError } from "../../lib/api";
 import { explainExport, isLive, statusText, type ExportView } from "../../lib/exports";
 import { grabFrames } from "../../lib/frame-source";
 import { liveMeasureDeps } from "../../lib/measure-live";
-import { measureHook } from "../../lib/measure";
+import { hookPieces, measureHook } from "../../lib/measure";
 import { hookList, lastCutOff, visibleMeasured, type Measured, type QueueUpdate } from "../../lib/openings";
 import { stageFraming } from "../../lib/reframe";
 import { useOpeningExports } from "../../lib/use-opening-exports";
@@ -63,17 +63,22 @@ interface Variant {
   key: string;
 }
 
-function variantOf(project: Project, captionsOptions: ReturnType<typeof captionOptionsOf>): Variant | null {
+function variantOf(project: Project, captionsOptions: ReturnType<typeof captionOptionsOf>, ratio: Ratio): Variant | null {
   try {
-    const s = createTimeMap(project).segments;
-    const first = s[0], last = s[s.length - 1];
-    if (!first || !last) return null;
-    return { project, captions: deriveCaptions(project, captionsOptions), key: `${first.assetId}:${first.srcStart}:${first.srcEnd}:${last.assetId}:${last.srcEnd}:${JSON.stringify([first.speed ?? null, last.speed ?? null])}` };
+    const at = piecesOf(project, ratio);
+    if (!at) return null;
+    return { project, captions: deriveCaptions(project, captionsOptions), key: `${ratio}:${at.key}` };
   } catch { return null; }
 }
 
-/** Measure the first and last piece of each variant, one at a time, keeping what was already measured. */
-function useMeasured(variants: ReadonlyArray<Variant | null>): ReadonlyMap<string, Measured> {
+/** The opening and last pieces of a variant, framed as the shape being looked at shows them. */
+const piecesOf = (project: Project, ratio: Ratio) => hookPieces(createTimeMap(project).segments, (clipId) => {
+  const clip = project.sequence.find((c) => c.id === clipId);
+  return { keys: clip ? framingKeys(clip, ratio) : null, punch: !!clip?.fx?.punch };
+});
+
+/** Measure the opening and last piece of each variant, one at a time, keeping what was already measured. */
+function useMeasured(variants: ReadonlyArray<Variant | null>, ratio: Ratio): ReadonlyMap<string, Measured> {
   const [done, setDone] = useState<ReadonlyMap<string, Measured>>(new Map());
   const cache = useRef(new Map<string, Measured>());
   const wanted = variants.flatMap((v) => (v ? [v.key] : [])).join("|");
@@ -82,9 +87,8 @@ function useMeasured(variants: ReadonlyArray<Variant | null>): ReadonlyMap<strin
     void (async () => {
       for (const v of variants) {
         if (!v || cache.current.has(v.key)) continue;
-        const s = createTimeMap(v.project).segments;
-        const piece = (x: (typeof s)[number]) => ({ assetId: x.assetId, srcStart: x.srcStart, srcEnd: x.srcEnd, ...(x.speed ? { speed: x.speed } : {}) });
-        const m = await measureHook(piece(s[0]!), piece(s[s.length - 1]!), liveMeasureDeps).catch((): Measured => ({ why: {} }));
+        const at = piecesOf(v.project, ratio)!;
+        const m = await measureHook(at.opening, at.last, liveMeasureDeps, RATIO_SIZE[ratio]).catch((): Measured => ({ why: {} }));
         if (stop) return;
         cache.current.set(v.key, m);
         setDone(new Map(cache.current));
@@ -210,7 +214,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
   const options = useMemo(() => captionOptionsOf(template), [template]);
   const lines = useMemo(() => openingLines(project), [project]);
   const suggested = useMemo(() => suggestOpenings(project), [project]);
-  const current = useMemo(() => variantOf(project, options), [project, options]);
+  const current = useMemo(() => variantOf(project, options, ratio), [project, options, ratio]);
 
   const cards = useMemo(() => OPENING_KINDS.map((kind) => {
     const pick = picks[kind] ?? {};
@@ -224,12 +228,12 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
     } : null;
     let result: OpeningResult | null = null;
     try { result = choice ? buildOpening(project, choice) : null; } catch { result = { ok: false, reason: "This opening could not be built." }; }
-    const variant = result?.ok ? variantOf(result.project, options) : null;
+    const variant = result?.ok ? variantOf(result.project, options, ratio) : null;
     const why = chosen && chosen.firstTokenId !== suggestion?.line.firstTokenId ? "You chose this line." : suggestion?.why ?? NOT_FOUND[kind];
     return { kind, pick, line, choice, result, variant, why };
-  }), [project, options, lines, suggested, picks, videos]);
+  }), [project, options, lines, suggested, picks, videos, ratio]);
 
-  const measured = useMeasured([current, ...cards.map((c) => c.variant)]);
+  const measured = useMeasured([current, ...cards.map((c) => c.variant)], ratio);
   const checksOf = (v: Variant): Check[] => {
     const tm = createTimeMap(v.project);
     return hookList({

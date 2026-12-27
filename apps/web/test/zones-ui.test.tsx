@@ -190,7 +190,7 @@ describe("the caption box (a style, never a transcript edit)", () => {
     await ready();
     const key = () => document.querySelector("canvas")!.dataset.caption;
     const before = clears;
-    nudge("Wider");
+    nudge("Narrower");
     await waitFor(() => expect(clears).toBeGreaterThan(before));
     expect(key()).toBe("one two three four five six");
   });
@@ -201,7 +201,12 @@ describe("the caption box (a style, never a transcript edit)", () => {
     fireEvent.keyDown(frame(), { key: "ArrowDown" });
     expect(boxOf()[1]).toBeCloseTo(start[1] + 0.01, 6);
     fireEvent.keyDown(frame(), { key: "ArrowRight", shiftKey: true });
-    expect(boxOf()[0]).toBeCloseTo(0.55, 6);
+    // this long caption can only go a little way right: the box stops where the text does
+    expect(boxOf()[0]).toBeGreaterThan(0.5);
+    expect(boxOf()[0]).toBeLessThan(0.55);
+    const edge = boxOf();
+    fireEvent.keyDown(frame(), { key: "ArrowRight" });
+    expect(boxOf()).toEqual(edge);
   });
 
   it("'Template's own place' brings the box back, and is off while nothing was moved", async () => {
@@ -239,7 +244,8 @@ describe("the caption box (a style, never a transcript edit)", () => {
     expect(hist()).toBe(true);
     fireEvent.pointerUp(f, { clientX: 140, clientY: 80, pointerId: 1 });
     const end = boxOf();
-    expect(end[0]).toBeCloseTo(start[0] + 40 / 270, 3);
+    expect(end[0]).toBeGreaterThan(start[0]);
+    expect(end[0]).toBeLessThan(start[0] + 40 / 270); // held where the text is drawn
     expect(end[1]).toBeCloseTo(start[1] - 20 / 480, 3);
     undo();
     expect(boxOf()).toEqual(start);

@@ -27,9 +27,11 @@ export interface ReframePanelProps {
   onSetHeight?: (pct: number) => void;
   /** 4:5 and 1:1 only: drop this shape's own framing. */
   onFollow?: () => void;
+  /** Stop looking for faces. */
+  onCancel?: () => void;
 }
 
-export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit, onFill, onAuto, onSetPercent, onRemoveKey, onGoKey, ratio = "9:16", onSetHeight, onFollow }: ReframePanelProps) {
+export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit, onFill, onAuto, onSetPercent, onRemoveKey, onGoKey, ratio = "9:16", onSetHeight, onFollow, onCancel }: ReframePanelProps) {
   const [drag, setDrag] = useState<number | null>(null);
   const [dragY, setDragY] = useState<number | null>(null);
   if (!clip) return <p className="muted">Select a clip, or move the playhead into one, to set its framing.</p>;
@@ -62,6 +64,7 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
       </div>
       <p className="muted">{fill ? (other ? REFRAME_TEXT.fillWindow : REFRAME_TEXT.fillHelp) : REFRAME_TEXT.fitHelp}</p>
       <button className="secondary" disabled={disabled || busy} onClick={onAuto} title="Finds the main face and keeps it in the frame">{busy ? "Looking for faces…" : "Auto-reframe (follows the main face)"}</button>
+      {busy && onCancel && <button className="secondary" onClick={onCancel}>Stop looking</button>}
       <p className={auto.kind === "problem" ? "error" : "muted"} role={auto.kind === "problem" ? "alert" : "status"} data-testid="reframe-status">{auto.kind === "working" ? REFRAME_TEXT.working : auto.text}</p>
       {fill && (
         <>

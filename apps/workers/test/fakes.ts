@@ -110,6 +110,7 @@ export function makeWorld() {
       jobs.push(j); return j;
     },
     async getJob(jid) { return jobs.find((j) => j.id === jid) ?? null; },
+    async liveJob(aid, kind) { const j = jobs.find((x) => x.asset_id === aid && x.kind === kind && (x.status === "queued" || x.status === "running")); return j ? { ...j } : null; },
     async updateJob(jid, patch) { Object.assign(jobs.find((j) => j.id === jid)!, patch); },
 
     // Stand-ins for row-level security: the user token decides which rows exist.

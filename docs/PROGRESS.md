@@ -1,3 +1,15 @@
+# Web picture tools (audit of Section 17, round 1)
+
+No migration. Deploy the API Worker BEFORE the web app (the web app calls a new route, `POST /api/assets/:id/faces/cancel`). The media-worker needs no redeploy.
+
+Fixed: hook checks count only footage that is in the video, follow speed ramps, and read pictures as framed and punched in; the face check updates after faces are found; scopes follow the playhead; the caption box cannot go where captions cannot, and resizing keeps the other edge still; a fully cut line has no thumbnail and one bad seek no longer loses a video's thumbnails; only a blocked request is reported as a CORS problem; a corrupt face file is found again; the font can be retried.
+
+Added: "Stop looking" for Auto-reframe, "Measure again" in Checks, "My brand" kept per account in the browser.
+
+SPEC 13.3 now says what the app does: templates keep their own margins; the profile grid is 3:4 (current third-party guides; no official Meta figure found).
+
+Checked in real Chromium on an invented video: framed picture reading, and the CORS versus load message. NOT checked: against R2 (pictures, thumbnails, scopes), or on a real phone (iPhone Safari may not load a hidden video).
+
 # Timeline and cuts (audit of Section 9, round 1)
 
 No migration. Redeploy the media-worker image, then the API Worker, then the web app, in that order: a split can now store a

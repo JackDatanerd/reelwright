@@ -83,9 +83,11 @@ export interface ChecksPanelProps {
   scopes: ScopesState;
   readScopes: () => void;
   canReadScopes: boolean;
+  /** Measure the video again (after a network problem, say). */
+  onRemeasure?: (() => void) | undefined;
 }
 
-export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, onPunch, preflight, loudness, scopes, readScopes, canReadScopes }: ChecksPanelProps) {
+export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, onPunch, preflight, loudness, scopes, readScopes, canReadScopes, onRemeasure }: ChecksPanelProps) {
   const h = summarize(hook);
   const p = summarize(preflight);
   const sound = loudnessCheck(loudness?.loudness ?? null);
@@ -97,6 +99,7 @@ export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, onP
       <h3>Hook: the first 3 seconds</h3>
       <p role="status" data-testid="hook-summary">{h.pass} of {h.total} pass{h.fail > 0 ? `, ${h.fail} to fix` : ""}{h.unknown > 0 ? `, ${h.unknown} not measured` : ""}{measuring ? " (measuring…)" : ""}</p>
       <CheckList checks={hook} testId="hook-checks" />
+      {onRemeasure && <div className="row"><button className="secondary" disabled={measuring} onClick={onRemeasure}>Measure again</button></div>}
 
       <h3>Pacing</h3>
       {pacing && pacing.shots > 0 ? (
@@ -115,7 +118,7 @@ export function ChecksPanel({ hook, measuring, measuredDone, pacing, onGoTo, onP
               ))}
             </ul>
           )}
-          <p className="muted">This is a rule: a shot is a stretch with the same framing, and one over 5 s is flagged. It cannot tell whether a still shot is dull. “Punch in from there” splits the shot at the word 5 s in and changes how close the second part is; Undo takes it back. You can also cut in a different clip or move the crop in Framing. B-roll arrives in a later session.</p>
+          <p className="muted">This is a rule: a shot is a stretch with the same framing, and one over 5 s is flagged. It cannot tell whether a still shot is dull. “Punch in from there” splits the shot at the word 5 s in and changes how close the second part is; Undo takes it back. You can also cut in a different clip or move the crop in Framing. B-roll over a shot changes the picture too.</p>
         </div>
       ) : <p className="muted">Nothing on the timeline yet.</p>}
 

@@ -41,6 +41,8 @@ interface FrameProps {
   /** Top of the block, as a share of the picture (from the last drawing); null = centred on box.cy. */
   top: number | null;
   disabled: boolean;
+  /** Keeps a box where captions can go (see holdBox). */
+  hold?: (b: CaptionBox) => CaptionBox;
   /** Live while dragging: nothing is saved. */
   onDraft: (b: CaptionBox | null) => void;
   /** Once, when the drag ends or a key is pressed: one undo step. */
@@ -48,7 +50,7 @@ interface FrameProps {
 }
 
 /** The caption's frame: drag it to move, drag its left or right edge to change how wide the text may be. */
-export function CaptionFrame({ box, height, top, disabled, onDraft, onCommit }: FrameProps) {
+export function CaptionFrame({ box, height, top, disabled, hold = (b) => b, onDraft, onCommit }: FrameProps) {
   const drag = useRef<{ mode: "move" | "left" | "right"; x: number; y: number; start: CaptionBox; last: CaptionBox; stage: DOMRect } | null>(null);
   const r = frameRect(box, height);
   const y = top ?? r.y;
@@ -66,7 +68,7 @@ export function CaptionFrame({ box, height, top, disabled, onDraft, onCommit }: 
     const d = drag.current;
     if (!d) return;
     const { dx, dy } = toShares(e.clientX - d.x, e.clientY - d.y, d.stage);
-    d.last = d.mode === "move" ? moveBox(d.start, dx, dy) : resizeBox(d.start, d.mode, dx);
+    d.last = hold(d.mode === "move" ? moveBox(d.start, dx, dy) : resizeBox(d.start, d.mode, dx));
     onDraft(d.last);
   };
   const end = () => {
@@ -82,7 +84,8 @@ export function CaptionFrame({ box, height, top, disabled, onDraft, onCommit }: 
     if (!dir || disabled || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     e.stopPropagation();
-    onCommit(nudgeBox(box, dir, e.shiftKey ? 0.05 : 0.01));
+    const next = hold(nudgeBox(box, dir, e.shiftKey ? 0.05 : 0.01));
+    if (next.cx !== box.cx || next.cy !== box.cy || next.w !== box.w) onCommit(next);
   };
 
   return (

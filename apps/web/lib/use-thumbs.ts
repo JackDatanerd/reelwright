@@ -1,21 +1,49 @@
 "use client";
 // Session 18: one small picture per script line, read from the video in the browser and never stored.
-// A line without one (no CORS header, or a browser that cannot seek) keeps its number.
-import { useEffect, useRef, useState } from "react";
+// A line without one (every word cut, no CORS header, or a browser that cannot seek) keeps its number.
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "@reelwright/core";
-import { grabFrames } from "./frame-source";
+import { grabFrames, type Grab } from "./frame-source";
 import { liveMeasureDeps } from "./measure-live";
 
-export function useThumbs(project: Project | null): ReadonlyMap<string, string> {
-  // The first word still spoken in each line.
-  const wants = (project?.sequence ?? []).flatMap((c) => {
-    const from = project!.tokens.findIndex((t) => t.id === c.firstTokenId);
+export interface Want { clipId: string; assetId: string; ms: number; key: string }
+
+/** The first word still spoken in each line, looking only inside that line. */
+export function thumbWants(project: Pick<Project, "sequence" | "tokens"> | null): Want[] {
+  if (!project) return [];
+  const index = new Map(project.tokens.map((t, i) => [t.id, i]));
+  return project.sequence.flatMap((c) => {
+    const from = index.get(c.firstTokenId), to = index.get(c.lastTokenId);
+    if (from === undefined || to === undefined) return [];
     const cut = new Set(c.removed);
-    const first = project!.tokens.slice(Math.max(0, from)).find((t) => t.kind === "word" && !cut.has(t.id));
-    return first ? [{ clipId: c.id, assetId: c.assetId, ms: first.start + 100, key: `${c.assetId}:${first.start}` }] : [];
+    for (let i = from; i <= to; i++) {
+      const t = project.tokens[i]!;
+      if (t.kind === "word" && t.assetId === c.assetId && !cut.has(t.id)) return [{ clipId: c.id, assetId: c.assetId, ms: t.start + 100, key: `${c.assetId}:${t.start}` }];
+    }
+    return [];
   });
+}
+
+/**
+ * Read the pictures of one video. One that cannot be sought to is skipped and the rest are still read; a video that
+ * cannot be read at all ends it. `keep` gets each picture as soon as it exists.
+ */
+export async function readThumbs(url: string, wants: readonly Want[], grab: Grab, keep: (w: Want, frame: { width: number; height: number; data: Uint8ClampedArray }) => void): Promise<void> {
+  let todo = wants;
+  while (todo.length) {
+    const got = await grab(url, todo.map((w) => w.ms / 1000), { w: 54 });
+    const frames = got.frames ?? [];
+    frames.forEach((f, i) => keep(todo[i]!, f));
+    if (got.ok || got.reason !== "seek") return;
+    todo = todo.slice(frames.length + 1);
+  }
+}
+
+export function useThumbs(project: Project | null): ReadonlyMap<string, string> {
+  const wants = useMemo(() => thumbWants(project), [project?.sequence, project?.tokens]); // eslint-disable-line react-hooks/exhaustive-deps
   const cache = useRef(new Map<string, string>());
-  const [, setDone] = useState(0);
+  const busy = useRef(new Set<string>());
+  const [done, setDone] = useState(0);
   const signature = wants.map((w) => w.key).sort().join();
 
   useEffect(() => {
@@ -24,26 +52,27 @@ export function useThumbs(project: Project | null): ReadonlyMap<string, string> 
     let stop = false;
     void (async () => {
       for (const assetId of new Set(wants.map((w) => w.assetId))) {
-        const todo = wants.filter((w) => w.assetId === assetId && !cache.current.has(w.key));
+        if (stop) return; // a newer run has the newer list
+        const todo = [...new Map(wants.filter((w) => w.assetId === assetId && !cache.current.has(w.key) && !busy.current.has(w.key)).map((w) => [w.key, w])).values()];
         if (!todo.length) continue;
+        for (const w of todo) busy.current.add(w.key);
         try {
           const url = (await liveMeasureDeps.playback(assetId)).videoUrl;
-          const got = await grabFrames(url, todo.map((w) => w.ms / 1000), { w: 54 });
-          if (!got.ok || stop) continue;
-          got.frames.forEach((f, i) => {
+          await readThumbs(url, todo, grabFrames, (w, f) => {
             const canvas = document.createElement("canvas");
             canvas.width = f.width;
             canvas.height = f.height;
             canvas.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(f.data), f.width, f.height), 0, 0);
-            cache.current.set(todo[i]!.key, canvas.toDataURL());
+            cache.current.set(w.key, canvas.toDataURL());
           });
           setDone((n) => n + 1);
-        } catch { /* the numbers stay */ }
+        } catch { /* the numbers stay */ } finally { for (const w of todo) busy.current.delete(w.key); }
       }
     })();
     return () => { stop = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
 
-  return new Map(wants.flatMap((w) => { const src = cache.current.get(w.key); return src ? [[w.clipId, src] as const] : []; }));
+  // `done` changes when pictures arrive.
+  return useMemo(() => new Map(wants.flatMap((w) => { const src = cache.current.get(w.key); return src ? [[w.clipId, src] as const] : []; })), [wants, done]);
 }

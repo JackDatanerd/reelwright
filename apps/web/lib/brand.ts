@@ -2,6 +2,8 @@
 import { BRAND_LIMITS, isBrandLogo, parseBrand, type Brand } from "@reelwright/core";
 
 const KEY = "reelwright.brand";
+/** Kept per account, so two people using one browser do not get each other's logo. "" = not signed in. */
+const keyFor = (owner: string): string => (owner ? `${KEY}:${owner}` : KEY);
 /** A logo file bigger than this is refused before it is decoded. */
 const MAX_FILE = 5 * 1024 * 1024;
 
@@ -25,13 +27,16 @@ export async function logoFromFile(file: File): Promise<string | null> {
 }
 
 /** The brand kept on this device, or null. Storage is read as untrusted. */
-export function savedBrand(): Brand | null {
+export function savedBrand(owner = ""): Brand | null {
   try {
-    const parsed = parseBrand(JSON.parse(localStorage.getItem(KEY) ?? "null"));
+    // A brand saved before accounts had their own place moves to the first account that reads it.
+    const old = owner ? localStorage.getItem(KEY) : null;
+    if (old !== null && localStorage.getItem(keyFor(owner)) === null) { localStorage.setItem(keyFor(owner), old); localStorage.removeItem(KEY); }
+    const parsed = parseBrand(JSON.parse(localStorage.getItem(keyFor(owner)) ?? "null"));
     return typeof parsed === "string" || Object.keys(parsed).length === 0 ? null : parsed;
   } catch { return null; }
 }
 
-export function saveBrand(brand: Brand): boolean {
-  try { localStorage.setItem(KEY, JSON.stringify(brand)); return true; } catch { return false; }
+export function saveBrand(brand: Brand, owner = ""): boolean {
+  try { localStorage.setItem(keyFor(owner), JSON.stringify(brand)); return true; } catch { return false; }
 }

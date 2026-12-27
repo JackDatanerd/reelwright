@@ -15,6 +15,8 @@ export interface FacesDeps {
   jobState(assetId: string): Promise<{ status: string; error: string | null } | null>;
   sleep(ms: number): Promise<void>;
   now(): number;
+  /** Stop the running job. */
+  cancel?(assetId: string): Promise<void>;
 }
 
 export const FACES_POLL_MS = 2500;
@@ -22,7 +24,7 @@ export const FACES_GIVE_UP_MS = 25 * 60 * 1000;
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
 
-export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean } = { cancelled: false }): Promise<FacesOutcome> {
+export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }): Promise<FacesOutcome> {
   const read = async (): Promise<FacesOutcome> => {
     try {
       const raw = await d.fetchTrack(assetId);
@@ -32,9 +34,15 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
     } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
   };
   try {
-    if ((await d.fetchTrack(assetId)) !== null) return read(); // already found once: no need to look again
-  } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
+    const raw = await d.fetchTrack(assetId);
+    const t = raw === null ? null : parseFaceTrack(raw);
+    if (t?.ok) return { ok: true, track: t.track }; // already found once: no need to look again
+  } catch (e) {
+    if (codeOf(e) !== "bad_track") return { ok: false, text: facesError(codeOf(e)) };
+  }
+  // None yet, or the stored one cannot be read: look (again).
   try { await d.start(assetId); } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
+  if (stop.abandon) await d.cancel?.(assetId).catch(() => {});
   const t0 = d.now();
   while (!stop.cancelled) {
     await d.sleep(FACES_POLL_MS);
@@ -58,6 +66,10 @@ export const liveDeps: FacesDeps = {
     const r = await supabase().from("jobs").select("status,error").eq("asset_id", assetId).eq("kind", "faces").order("created_at", { ascending: false }).limit(1);
     const row = (r.data ?? [])[0] as { status: string; error: string | null } | undefined;
     return row ?? null;
+  },
+  async cancel(assetId) {
+    // 409 = nothing is running (it finished first, or the job does not exist yet): there is nothing left to stop.
+    try { await api(`/api/assets/${assetId}/faces/cancel`, { method: "POST" }); } catch (e) { if (!(e instanceof ApiError && e.status === 409)) throw e; }
   },
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => Date.now(),

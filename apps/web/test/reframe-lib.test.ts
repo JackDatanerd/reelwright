@@ -98,9 +98,10 @@ describe("findFaces", () => {
     const deps = { ...f.deps, sleep: async () => { stop.cancelled = true; } };
     expect(await findFaces("A", deps, stop)).toEqual({ ok: false, text: "" });
   });
-  it("a damaged track is refused, never passed to the planner", async () => {
-    const f = fakeDeps(); f.setTrack({ v: 1, frames: "x" });
+  it("a damaged track is looked for again, and is never passed to the planner if it stays damaged", async () => {
+    const f = fakeDeps({ fetchTrack: async () => ({ v: 1, frames: "x" }) });
     expect(await findFaces("A", f.deps)).toEqual({ ok: false, text: FACES_ERROR_TEXT.bad_track });
+    expect(f.log.starts).toBe(1);
   });
   it("an unreachable network on the first look is a message, not a crash", async () => {
     const f = fakeDeps({ fetchTrack: async () => { throw new TypeError("offline"); } });

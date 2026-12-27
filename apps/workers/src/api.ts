@@ -243,6 +243,26 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     return c.json({ status: "queued", jobId: job.id }, 202);
   });
 
+  // Stop looking for faces. The day's allowance is not given back: the container may already have done the work.
+  app.post("/api/assets/:assetId/faces/cancel", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const patch = { status: "failed", error: "cancelled", finished_at: new Date(d.now()).toISOString() };
+    // The row can move (queued -> running) between reading and writing, so look again rather than guess.
+    for (let i = 0; i < 3; i++) {
+      const job = await d.db.liveJob(asset.id, "faces");
+      if (!job) break;
+      if (await d.db.updateIfUnchanged("jobs", job, patch)) {
+        await stopContainer(d, job.id);
+        return c.json({ status: "cancelled" }, 200);
+      }
+    }
+    return c.json({ error: "not_running" }, 409);
+  });
+
   // The faces found, if a job has finished. The file is re-checked here: the browser never receives anything that is not a valid track.
   app.get("/api/assets/:assetId/faces", async (c) => {
     const d = getDeps();

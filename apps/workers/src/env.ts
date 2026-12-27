@@ -143,6 +143,8 @@ export interface Db {
   updateAsset(id: string, patch: Partial<Omit<AssetRow, "id">>): Promise<void>;
   createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams): Promise<JobRow | null>; // null when a live job of that kind already exists
   getJob(id: string): Promise<JobRow | null>;
+  /** The queued or running job of this kind for a file, if there is one. */
+  liveJob(assetId: string, kind: JobRow["kind"]): Promise<JobRow | null>;
   updateJob(id: string, patch: Record<string, unknown>): Promise<void>;
 
   // Session 25. Service role.

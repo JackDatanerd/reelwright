@@ -98,6 +98,9 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async getJob(id) {
       return one<JobRow>(await fetchImpl(rest(`jobs?id=eq.${enc(id)}&select=*`), { headers: svc }));
     },
+    async liveJob(assetId, kind) {
+      return one<JobRow>(await fetchImpl(rest(`jobs?asset_id=eq.${enc(assetId)}&kind=eq.${kind}&status=in.(queued,running)&select=*&limit=1`), { headers: svc }));
+    },
     async updateJob(id, patch) {
       const r = await fetchImpl(rest(`jobs?id=eq.${enc(id)}`), { method: "PATCH", headers: svc, body: JSON.stringify(patch) });
       if (!r.ok) throw new Error(`db_${r.status}`);

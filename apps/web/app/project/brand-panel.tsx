@@ -4,6 +4,7 @@ import { BRAND_LIMITS, endCardSpec, type Brand, type BrandChange, type BrandColo
 import { FONT_FILES, resolveTemplate, type FontFamilyId } from "@reelwright/templates";
 import { drawEndCard, type EndCardCtx } from "@reelwright/renderer";
 import { logoFromFile, saveBrand, savedBrand } from "../../lib/brand";
+import { supabase } from "../../lib/supabase";
 import { ensureTemplateFont } from "../../lib/fonts";
 
 const COLORS: ReadonlyArray<{ key: keyof BrandColors; label: string; start: string }> = [
@@ -66,7 +67,16 @@ export function BrandPanel({ project, disabled, size, change }: BrandPanelProps)
   const [problem, setProblem] = useState("");
   const [said, setSaid] = useState("");
   const [kept, setKept] = useState<Brand | null>(null);
-  useEffect(() => setKept(savedBrand()), []);
+  const [owner, setOwner] = useState("");
+  useEffect(() => {
+    let live = true;
+    setKept(savedBrand());
+    void supabase().auth.getSession().then(({ data }) => {
+      const id = data.session?.user.id;
+      if (live && id) { setOwner(id); setKept(savedBrand(id)); }
+    }, () => {});
+    return () => { live = false; };
+  }, []);
   const card = brand.endCard;
   const setColor = (key: keyof BrandColors, value: string | undefined) => {
     const colors: BrandColors = { ...brand.colors };
@@ -143,8 +153,8 @@ export function BrandPanel({ project, disabled, size, change }: BrandPanelProps)
 
       <div className="row">
         <button className="secondary" disabled={!project.brand} onClick={() => {
-          const ok = saveBrand(brand);
-          setKept(savedBrand());
+          const ok = saveBrand(brand, owner);
+          setKept(savedBrand(owner));
           setSaid(ok ? "Saved in this browser." : "This browser would not save it.");
         }}>Save as my brand</button>
         <button className="secondary" disabled={disabled || !kept} onClick={() => { if (kept) change({ colors: kept.colors, font: kept.font, logo: kept.logo, endCard: kept.endCard }); }}>Apply my brand</button>

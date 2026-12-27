@@ -33,7 +33,7 @@ import { PastePanel, type PasteTarget } from "./paste-panel";
 import { SCRIPT_VIDEOS_TEXT, ScriptVideos } from "./script-videos";
 import { useThumbs } from "../../lib/use-thumbs";
 import { liveMeasureDeps } from "../../lib/measure-live";
-import { measureHook, MEASURE_TEXT } from "../../lib/measure";
+import { hookPieces, measureHook, viewOf, MEASURE_TEXT } from "../../lib/measure";
 import { grabFrames } from "../../lib/frame-source";
 import { AudioPanel, CleanupPanel } from "./cleanup-panel";
 import { MusicPanel } from "./music-panel";
@@ -53,7 +53,7 @@ import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useTemplateFont } from "../../lib/use-template-font";
-import { BOX_TEXT, fixForZone, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
+import { BOX_TEXT, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
 import { BeatPanel } from "./beat-panel";
 import { BrollPanel } from "./broll-panel";
@@ -85,7 +85,7 @@ const START_TEXT: Record<StartReason, string> = {
 const PLAYER_TEXT = { load_failed: "The video could not be loaded. Click a word or press Play to try again.", play_blocked: "The browser did not allow playback. Press Play again." };
 const CASE_LABEL: Record<CaseMode, string> = { as_typed: "As typed", upper: "UPPER CASE", lower: "lower case", title: "Capitalised" };
 const PUNCT_LABEL: Record<PunctuationMode, string> = { keep: "Keep", strip: "Remove all", trim_end: "Remove at the end" };
-const FONT_TEXT = "The caption font could not be loaded, so captions use a standard font for now. Choose the template again to retry.";
+const FONT_TEXT = "The caption font could not be loaded, so captions use a standard font for now.";
 const code = (e: unknown) => explain(e instanceof ApiError ? e.code : "network");
 
 export interface PlayRequest { assetId: string; n: number }
@@ -414,12 +414,19 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // Session 16: caption box and safe zones. The box is a STYLE override (one undo step); zones are only a view.
   // The zone figures are measured on 9:16 screens, so they are offered for that shape only.
   const zone = zoneId && ratio === "9:16" ? zoneById(zoneId) ?? null : null;
-  const boxNow = useMemo(() => ownBox(baseTemplate), [baseTemplate]);
   const slowCaptions = useDeferredValue(captions);
   const worstNow = useMemo(() => worstBlock(makeMeasure(baseTemplate), slowCaptions, size, baseTemplate), [slowCaptions, baseTemplate, font.epoch, size]);
+  const boxNow = useMemo(() => ownBox(baseTemplate), [baseTemplate]);
   const boxIsSet = (ratio === "9:16" ? normalizeCaptionStyle(project?.captionStyle).box : normalizeCaptionStyle(project?.captionStyle).boxes?.[ratio]) !== undefined;
   const commitBox = useCallback((b: CaptionBox) => chooseStyle(withBox(history?.present.captionStyle, b, ratio)), [chooseStyle, history, ratio]);
-  const nudgeCaption = useCallback((d: Dir) => commitBox(nudgeBox(boxNow, d)), [commitBox, boxNow]);
+  // The frame and every move of it start from where the caption on screen really is, so each press is seen.
+  const screenBlock = player.block ? { width: (player.block.right - player.block.left) / size.width, height: (player.block.bottom - player.block.top) / size.height } : null;
+  const holdCaption = (b: CaptionBox) => holdBox(b, baseTemplate.safeZone, screenBlock);
+  const boxShown = holdCaption(boxNow);
+  const nudgeCaption = (d: Dir) => {
+    const next = holdCaption(nudgeBox(boxShown, d));
+    if (next.cx !== boxShown.cx || next.cy !== boxShown.cy || next.w !== boxShown.w) commitBox(next);
+  };
   const resetBox = useCallback(() => chooseStyle(withBox(history?.present.captionStyle, null, ratio)), [chooseStyle, history, ratio]);
   const keepInside = useCallback(() => {
     if (!zone) return;
@@ -437,18 +444,18 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [measured, setMeasured] = useState<Measured>({ why: {} });
   const [measuring, setMeasuring] = useState(false);
   const [measuredFor, setMeasuredFor] = useState("");
-  const firstSeg = segments[0], lastSeg = segments[segments.length - 1];
-  const pieceKey = firstSeg && lastSeg && !raw && !previewing ? `${firstSeg.assetId}:${firstSeg.srcStart}:${lastSeg.assetId}:${lastSeg.srcEnd}:${JSON.stringify([firstSeg.speed ?? null, lastSeg.speed ?? null])}` : "";
+  // Bumped to measure again: after faces are found, or when asked.
+  const [measureAgain, setMeasureAgain] = useState(0);
+  const hookAt = useMemo(() => (raw || previewing ? null : hookPieces(segments, (clipId) => ({ keys: reframeOf(clipId), punch: !!shownProject?.sequence.find((c) => c.id === clipId)?.fx?.punch }))), [segments, reframeOf, shownProject, raw, previewing]);
+  const pieceKey = hookAt ? `${ratio}:${measureAgain}:${hookAt.key}` : "";
   useEffect(() => {
-    if (!pieceKey || !firstSeg || !lastSeg) return;
+    if (!hookAt) return;
     let stop = false;
-    const first = { assetId: firstSeg.assetId, srcStart: firstSeg.srcStart, srcEnd: firstSeg.srcEnd, ...(firstSeg.speed ? { speed: firstSeg.speed } : {}) };
-    const last = { assetId: lastSeg.assetId, srcStart: lastSeg.srcStart, srcEnd: lastSeg.srcEnd, ...(lastSeg.speed ? { speed: lastSeg.speed } : {}) };
     const t = setTimeout(() => {
       setMeasuring(true);
-      measureHook(first, last, liveMeasureDeps).catch(() => ({ why: {} }) as Measured).then((m) => { if (!stop) { setMeasured(m); setMeasuring(false); setMeasuredFor(pieceKey); } });
+      measureHook(hookAt.opening, hookAt.last, liveMeasureDeps, size).catch(() => ({ why: {} }) as Measured).then((m) => { if (!stop) { setMeasured(m); setMeasuring(false); setMeasuredFor(pieceKey); } });
     }, 800);
-    return () => { stop = true; clearTimeout(t); };
+    return () => { stop = true; clearTimeout(t); setMeasuring(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pieceKey]);
   const lastCutOffMs = useMemo(() => (project && !raw && derived.timeMap ? lastCutOff(shownProject ?? project, derived.timeMap, beats) : undefined), [beats, project, shownProject, raw, derived.timeMap]);
@@ -464,28 +471,50 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio, project?.brand]);
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
   const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
+  // The picture at the playhead: which video, which moment, and how it is framed.
   const headSource = useMemo(() => {
+    if (raw) return null;
     const over = brollAt(broll, player.timelineMs);
-    if (over) return { assetId: over.assetId, srcMs: Math.round(over.srcStart + player.timelineMs - over.start) };
+    if (over) {
+      const srcMs = Math.round(over.srcStart + player.timelineMs - over.start);
+      return { assetId: over.assetId, srcMs, view: viewOf(over.fit ? {} : { keys: [{ t: 0, x: X_SCALE / 2 }] }, srcMs, size) };
+    }
     const s = segments.find((x) => player.timelineMs >= x.tlStart && player.timelineMs < x.tlEnd) ?? segments[segments.length - 1];
-    return s && !raw ? { assetId: s.assetId, srcMs: Math.round(segmentSource(s, Math.min(player.timelineMs, s.tlEnd))) } : null;
-  }, [segments, player.timelineMs, raw, broll]);
+    if (!s) return null;
+    const srcMs = Math.round(segmentSource(s, Math.min(player.timelineMs, s.tlEnd)));
+    const punch = !!shownProject?.sequence.find((c) => c.id === s.clipId)?.fx?.punch;
+    return { assetId: s.assetId, srcMs, view: viewOf({ keys: reframeOf(s.clipId) ?? undefined, punch }, srcMs, size) };
+  }, [segments, player.timelineMs, raw, broll, reframeOf, shownProject, size]);
+  const headKey = headSource ? JSON.stringify(headSource) : "";
+  const headRef = useRef(headSource);
+  headRef.current = headSource;
+  // Only the newest reading is shown: an older one that finishes late is dropped.
+  const scopeRead = useRef(0);
+  const scopesSeen = useRef("");
+  const [scopesOn, setScopesOn] = useState(false);
   const readScopes = useCallback(async () => {
-    if (!headSource) return;
+    const head = headRef.current;
+    if (!head) return;
+    const mine = ++scopeRead.current;
+    scopesSeen.current = JSON.stringify(head);
+    setScopesOn(true);
     setScopes((o) => ({ ...o, state: "reading" }));
+    let next: ScopesState;
     try {
-      const url = (await liveMeasureDeps.playback(headSource.assetId)).videoUrl;
-      const g = await grabFrames(url, [headSource.srcMs / 1000], { w: 160 });
-      setScopes(g.ok ? { state: "ok", frame: g.frames[0]!, why: "" } : { state: "unavailable", frame: null, why: g.reason === "cors" ? MEASURE_TEXT.cors : MEASURE_TEXT.noPicture });
-    } catch { setScopes({ state: "unavailable", frame: null, why: MEASURE_TEXT.noPicture }); }
-  }, [headSource]);
-  // Once the scopes have been read, they follow the playhead when it is parked (not while playing).
+      const url = (await liveMeasureDeps.playback(head.assetId)).videoUrl;
+      const g = await grabFrames(url, [head.srcMs / 1000], { w: 160 }, [head.view]);
+      next = g.ok ? { state: "ok", frame: g.frames[0]!, why: "" } : { state: "unavailable", frame: null, why: g.reason === "cors" ? MEASURE_TEXT.cors : MEASURE_TEXT.noPicture };
+    } catch { next = { state: "unavailable", frame: null, why: MEASURE_TEXT.noPicture }; }
+    if (mine !== scopeRead.current) return;
+    setScopes(next);
+    if (next.state !== "ok") setScopesOn(false); // stop following a picture that cannot be read
+  }, []);
+  // Once the scopes have been asked for, they follow the playhead when it is parked (not while playing).
   useEffect(() => {
-    if (scopes.state !== "ok" || player.playing) return;
+    if (!scopesOn || player.playing || scopesSeen.current === headKey) return;
     const t = setTimeout(() => void readScopes(), 400);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [headSource?.assetId, headSource?.srcMs, player.playing]);
+  }, [scopesOn, headKey, player.playing, readScopes]);
 
   const picked = useMemo(() => {
     if (!pick) return new Set<string>();
@@ -727,8 +756,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const targetClip = project?.sequence.find((c) => c.id === targetId) ?? null;
   const targetSrcMs = atHead && atHead.clipId === targetId ? atHead.srcMs : null;
   const [auto, setAuto] = useState<AutoState>({ kind: "idle", text: "" });
-  const autoStop = useRef({ cancelled: false });
+  const autoStop = useRef<{ cancelled: boolean; abandon?: boolean }>({ cancelled: false });
   useEffect(() => () => { autoStop.current.cancelled = true; }, []);
+  // Which clip the last Auto-reframe message is about.
+  const autoClip = useRef<string | null>(null);
   const reframeEdit = useCallback((run: (p: Project) => ReframeResult, done: string) => {
     if (!history || raw || previewing) return;
     const r = run(history.present);
@@ -764,10 +795,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const autoReframe = useCallback(async () => {
     if (!targetClip || !history || raw || previewing || auto.kind === "working") return;
     const clipId = targetClip.id;
-    autoStop.current = { cancelled: false };
+    const stop = { cancelled: false, abandon: false };
+    autoStop.current = stop;
+    autoClip.current = clipId;
     setAuto({ kind: "working", text: "" });
-    const r = await findFaces(targetClip.assetId, liveDeps, autoStop.current);
-    if (autoStop.current.cancelled) return;
+    const r = await findFaces(targetClip.assetId, liveDeps, stop);
+    if (stop.cancelled) return;
+    setMeasureAgain((n) => n + 1); // the face check can run now
     if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
     const path = planReframe(r.track, size.width, size.height);
     if (!path) { setAuto({ kind: "problem", text: REFRAME_TEXT.noFace }); return; }
@@ -777,6 +811,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (h && res?.changed) setHistory(commit(h, res.project));
     setAuto(res?.changed ? { kind: "done", text: "The crop now follows the main face. Adjust any position, or Undo to go back." } : { kind: "problem", text: "That clip is no longer in the timeline." });
   }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
+
+  const cancelAuto = useCallback(() => {
+    const clip = project?.sequence.find((c) => c.id === autoClip.current);
+    autoStop.current.cancelled = true;
+    autoStop.current.abandon = true; // if the job is only now being created, cancel it as soon as it exists
+    setAuto({ kind: "done", text: REFRAME_TEXT.stopped });
+    if (clip) void liveDeps.cancel?.(clip.assetId).catch(() => setAuto({ kind: "problem", text: REFRAME_TEXT.stopFailed }));
+  }, [project]);
 
   // The draft (Session 15): built once the transcript is in the project, as ONE commit, so one Undo takes all of it back.
   const [draftInfo, setDraftInfo] = useState<{ report: DraftReport; note: string; result: Project | null; rejected: ReadonlySet<string>; problem: NonNullable<HookResult["note"]> | null } | null>(null);
@@ -792,12 +834,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     }
     if (!history.present.tokens.some((t) => t.assetId === draft.assetId)) return; // the transcript is still being merged: runs again when it is
     draftDone.current = draft.n;
+    setMeasureAgain((n) => n + 1);
     const r = applyDraft(history.present, draft.assetId, draft.faces);
     if (r.changed) setHistory(commit(history, r.project));
     setDraftInfo({ report: r.report, note: draft.note, result: r.changed ? r.project : null, rejected: new Set(), problem: null });
     setLeftTab("script");
     setPhoneTab("script");
-  }, [draft, history, addScript]);
+  }, [draft, history, addScript]); // setters are stable
   const hook = useMemo(() => (project && draftInfo ? suggestHooks(project, draftInfo.rejected, 1)[0] ?? null : null), [project, draftInfo]);
   const rejectHook = useCallback((c: HookCandidate) => setDraftInfo((d) => d && { ...d, rejected: new Set([...d.rejected, c.id]), problem: null }), []);
   const useHook = useCallback((c: HookCandidate) => {
@@ -1157,8 +1200,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <canvas ref={player.canvas} width={player.size.width} height={player.size.height} aria-hidden="true" data-testid="captions" />
               {zone && <ZoneOverlay zone={zone} />}
               {ready && !raw && (
-                <CaptionFrame box={dragBox ?? boxNow} height={player.block ? (player.block.bottom - player.block.top) / size.height : 0.08}
-                  top={player.block && !dragBox ? player.block.top / size.height : null} disabled={!!previewing}
+                <CaptionFrame box={dragBox ?? boxShown} height={player.block ? (player.block.bottom - player.block.top) / size.height : 0.08}
+                  top={player.block && !dragBox ? player.block.top / size.height : null} disabled={!!previewing} hold={holdCaption}
                   onDraft={setDragBox} onCommit={commitBox} />
               )}
             </div>
@@ -1177,7 +1220,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               {ratio === "9:16" ? <ZoneSwitch zone={zoneId} onChange={setZoneId} /> : <span className="muted zones">Safe zones are for 9:16.</span>}
             </div>
           )}
-          {shown && <p className="error status-line" role="alert">{shown}</p>}
+          {shown && <p className="error status-line" role="alert">{shown}{shown === FONT_TEXT && <> <button className="secondary" onClick={font.retry}>Try the font again</button></>}</p>}
           {note && <p className="muted status-line" role="status">{note}</p>}
         </section>
 
@@ -1211,7 +1254,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <p className="muted">Drag the frame on the preview, or use the buttons. This is a style only: your words and breaks do not change.</p>
                 <div className="nudges" role="group" aria-label="Move the caption box">
                   {([["up", "Up"], ["down", "Down"], ["left", "Left"], ["right", "Right"], ["narrower", "Narrower"], ["wider", "Wider"]] as const).map(([d, label]) => (
-                    <button key={d} className="secondary" disabled={!!previewing} onClick={() => nudgeCaption(d)}>{label}</button>
+                    <button key={d} className="secondary" disabled={!!previewing || (d === "wider" && boxShown.w >= widestBox(baseTemplate.safeZone))} onClick={() => nudgeCaption(d)}>{label}</button>
                   ))}
                 </div>
                 <div className="row">
@@ -1223,12 +1266,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 {zone && <p className="muted">{zone.label} figures: {zone.basis} Checked on {zone.checkedOn}.</p>}
               </section>
               {brandHere && phone && <div data-tab="captions" className="tabwrap">{brandPanel}</div>}
-              <div data-tab="checks" className="tabwrap"><ChecksPanel hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} onPunch={raw || previewing ? undefined : punchFrom} preflight={preflightList}
+              <div data-tab="checks" className="tabwrap"><ChecksPanel onRemeasure={pieceKey ? () => setMeasureAgain((n) => n + 1) : undefined} hook={hookList} measuring={measuring} measuredDone={!!pieceKey && measuredFor === pieceKey} pacing={pacing} onGoTo={(ms) => player.seek(ms)} onPunch={raw || previewing ? undefined : punchFrom} preflight={preflightList}
                 loudness={lastExport ? { loudness: lastExport.loudness, stale: exportIsStale(lastExport, keyNow, history.present.version) } : null}
                 scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} /></div>
               <section aria-label="Framing" data-tab="effects">
                 <h2>Framing</h2>
-                <ReframePanel clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
+                <ReframePanel onCancel={cancelAuto} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto.kind === "working" || autoClip.current === targetId ? auto : { kind: "idle", text: "" }} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
                   onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
               </section>
               <section aria-label="B-roll" data-tab="effects">

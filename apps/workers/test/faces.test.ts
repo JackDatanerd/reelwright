@@ -120,3 +120,23 @@ describe("reading the faces back", () => {
     expect(JSON.stringify(await r.json())).not.toContain("evil");
   });
 });
+
+describe("stopping a face job", () => {
+  beforeEach(() => setup());
+  const cancel = (uid = U1) => app().request(`/api/assets/${assetId}/faces/cancel`, { method: "POST", headers: auth(uid) });
+  it("fails the live job, which then does not run", async () => {
+    await post();
+    const j = w.jobs.find((x) => x.kind === "faces")! as JobWithError;
+    expect((await cancel()).status).toBe(200);
+    expect(j.status).toBe("failed");
+    expect(j.error).toBe("cancelled");
+    expect(await handleJob({ jobId: j.id }, w.deps)).toBe("ack");
+    expect(w.faceRuns).toHaveLength(0);
+  });
+  it("is refused when nothing is running and for another person's clip", async () => {
+    expect((await cancel()).status).toBe(409);
+    await post();
+    expect((await cancel(U2)).status).toBe(404);
+    expect(w.jobs.find((x) => x.kind === "faces")!.status).toBe("queued");
+  });
+});

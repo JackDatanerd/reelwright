@@ -47,7 +47,7 @@ vi.mock("../lib/api", async () => {
       const m = /^\/api\/assets\/(\w+)\/playback$/.exec(path);
       if (m) return { videoUrl: `https://r2.example/${m[1]}.mp4`, waveformUrl: `https://w.example/${m[1]}.json` };
       if (path === "/api/assets/A/faces") {
-        if (world.face === "none") throw new Error("not found");
+        if (world.face === "none") throw new actual.ApiError(404, "not_found");
         return { v: 1, width: 640, height: 360, durationMs: 2400, sampleMs: 200, detector: "t", frames: Array.from({ length: 12 }, (_, i) => ({ t: i * 200, faces: i * 200 >= (world.face as number) ? [{ x: 400, y: 300, w: 200, h: 300, s: 0.9 }] : [] })) };
       }
       if (path === "/api/projects/p/exports") return { exports: world.exports };

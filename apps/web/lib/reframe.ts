@@ -39,6 +39,8 @@ export const REFRAME_TEXT = {
   follows: (ratio: string) => `${ratio} is using the 9:16 framing. Anything you change here applies to ${ratio} only.`,
   ownFraming: (ratio: string) => `${ratio} has its own framing.`,
   working: "Looking for faces. This takes a few minutes for a long clip. You can keep editing.",
+  stopped: "Stopped looking. Nothing was changed.",
+  stopFailed: "Stopped waiting, but the search could not be cancelled and may finish in the background.",
   noFace: "No face was found in this clip, so nothing was changed. You can still set the position yourself.",
   slow: "Finding faces is taking longer than expected. Try again in a few minutes.",
 } as const;
@@ -56,6 +58,7 @@ export const FACES_ERROR_TEXT: Record<string, string> = {
   storage_failed: "Storage did not respond. Try again.",
   output_failed: "Finding faces failed. Try again.",
   bad_track: "The faces found could not be read. Try again.",
+  cancelled: "Finding faces was stopped. Press Auto-reframe to try again.",
   network: "Network error. Check your connection and try again.",
 };
 export const facesError = (code: string): string => FACES_ERROR_TEXT[code] ?? "Something went wrong finding faces. Try again.";

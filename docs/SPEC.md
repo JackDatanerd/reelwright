@@ -127,9 +127,11 @@ mean shot length; same framing for over 5 s is flagged with a fix (a rule, label
 as one). Pre-flight before export: fillers and silences left, late cuts, safe zones,
 length per platform, missing titles. Scopes: waveform and histogram of the preview
 frame, computed in the browser.
-13.3 Safe zones [M]. Reels, TikTok, Shorts and the 4:5 profile-grid crop from one dated
+13.3 Safe zones [M]. Reels, TikTok, Shorts and the 3:4 profile-grid crop from one dated
 table in packages/templates (source and "checked on" date; platform screens change).
-Caption templates read the same table, and a moved caption box is held inside it.
+Caption templates have their own fixed margins, and a moved caption box is held inside
+those. The platform areas are shown over the preview and checked, and "Keep inside"
+moves the box out of them.
 13.4 Other ratios [M]. 4:5 and 1:1 from the same project, captions laid out again.
 13.5 Script lines. Labelled sections (Hook, Setup, Proof, Payoff, CTA, own labels;
 suggested by position, always editable), a thumbnail per line, moving a line moves

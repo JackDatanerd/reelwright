@@ -2,7 +2,8 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
-import { ApiError, api, explain, putFile } from "../../lib/api";
+import { ApiError, api, explain } from "../../lib/api";
+import { UploadStopped, uploadFile } from "../../lib/upload";
 import { Editor, type DraftRequest, type PlayRequest } from "./editor";
 import { DRAFT_TEXT, liveDraftDeps, prepareDraft, type DraftStage } from "../../lib/draft";
 import { contentTypeFor, explainMusic, type MusicFile } from "../../lib/music";
@@ -17,22 +18,16 @@ export default function ProjectPage() {
 /** Failures that were not the file's fault (TRANSIENT_JOB_ERRORS on the server). */
 const RETRYABLE = new Set(["ffmpeg_failed", "storage_failed", "output_failed", "timeout"]);
 
-/** Repeats a call that did not get through (no connection, or the server failed). */
-async function retrying<T>(call: () => Promise<T>, tries = 3): Promise<T> {
-  for (let n = 1; ; n++) {
-    try { return await call(); } catch (e) {
-      if (n >= tries || (e instanceof ApiError && e.status < 500)) throw e;
-      await new Promise((r) => setTimeout(r, 1000 * n));
-    }
-  }
-}
-
 function Inner() {
   const id = useSearchParams().get("id") ?? "";
   const [name, setName] = useState<string | null>(null);
   const [assets, setAssets] = useState<Asset[]>([]);
   const [msg, setMsg] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
+  const [sending, setSending] = useState<string | null>(null); // the file record this tab is uploading to
+  const uploadStop = useRef<AbortController | null>(null);
+  // Set when the last read did not work: what was already on screen stays, and it is read again.
+  const [loadProblem, setLoadProblem] = useState<"" | "network" | "signed_out" | "gone">("");
   const [request, setRequest] = useState<PlayRequest | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const musicInput = useRef<HTMLInputElement>(null);
@@ -51,22 +46,47 @@ function Inner() {
 
   const load = useCallback(async () => {
     const sb = supabase();
+    // Signed out, row-level security answers "no rows" rather than an error: that is not a missing project.
+    const session = await sb.auth.getSession();
+    if (!session.data.session) { setLoadProblem("signed_out"); return; }
     const p = await sb.from("projects").select("name").eq("id", id).maybeSingle();
-    if (!p.data) { setName(null); setMsg("Project not found."); return; }
+    if (p.error) { setLoadProblem("network"); return; }
+    // Deleted elsewhere: say so, but never take down an editor that may hold unsaved work.
+    if (!p.data) { setLoadProblem("gone"); return; }
     setName(p.data.name as string);
     const a = await sb.from("assets").select("id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind").eq("project_id", id).order("created_at", { ascending: false });
+    if (a.error) { setLoadProblem("network"); return; }
     const ids = ((a.data ?? []) as Asset[]).map((x) => x.id);
     const [j, t] = await Promise.all([
       sb.from("jobs").select("asset_id,status,error").eq("kind", "transcribe").in("asset_id", ids).order("created_at", { ascending: false }),
       sb.from("transcripts").select("asset_id,warnings").eq("project_id", id).order("created_at"),
     ]);
-    setJobs((j.data ?? []) as Job[]);
-    const done = (t.data ?? []) as { asset_id: string; warnings: string[] | null }[];
-    setTranscribed(done.map((x) => x.asset_id));
-    setWarnings(Object.fromEntries(done.map((x) => [x.asset_id, x.warnings ?? []])));
+    if (!j.error) setJobs((j.data ?? []) as Job[]);
+    if (!t.error) {
+      const done = (t.data ?? []) as { asset_id: string; warnings: string[] | null }[];
+      setTranscribed(done.map((x) => x.asset_id));
+      setWarnings(Object.fromEntries(done.map((x) => [x.asset_id, x.warnings ?? []])));
+    }
     setAssets((a.data ?? []) as Asset[]);
+    setLoadProblem(j.error || t.error ? "network" : "");
   }, [id]);
   useEffect(() => { void load(); }, [load]);
+  // A read that failed is tried again, and at once when the connection or the tab comes back.
+  useEffect(() => {
+    if (!loadProblem) return;
+    const again = () => void load();
+    const t = setInterval(again, 5000);
+    window.addEventListener("online", again);
+    return () => { clearInterval(t); window.removeEventListener("online", again); };
+  }, [loadProblem, load]);
+  // Leaving now would stop the upload: ask first.
+  const uploading = progress !== null;
+  useEffect(() => {
+    if (!uploading) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [uploading]);
   // Poll while anything is still being prepared.
   useEffect(() => {
     if (!assets.some((a) => ["uploading", "uploaded", "processing"].includes(a.status)) && !jobs.some((j) => ["queued", "running"].includes(j.status))) return;
@@ -76,24 +96,17 @@ function Inner() {
 
   async function upload(f: File, music = false) {
     setMsg(""); setProgress(0);
-    let pending: string | null = null; // the asset whose file has not arrived yet
+    const stop = new AbortController();
+    uploadStop.current = stop;
     try {
-      const u = await api<{ assetId: string; uploadUrl: string; headers: Record<string, string> }>(`/api/projects/${id}/uploads`, {
-        method: "POST", body: { filename: f.name, contentType: contentTypeFor(f), size: f.size },
-      });
-      pending = u.assetId;
-      await putFile(u.uploadUrl, f, u.headers, setProgress);
-      pending = null;
-      // The file is up. A lost answer here must not strand it, and the call is safe to repeat.
-      await retrying(() => api(`/api/assets/${u.assetId}/complete`, { method: "POST" }));
+      await uploadFile(id, f, contentTypeFor(f), { onProgress: setProgress, onAsset: (a) => { setSending(a); void load(); }, signal: stop.signal });
       await load();
     } catch (e) {
-      // A file that did not arrive must not keep its space. (If this fails too, it is cleared after a day.)
-      if (pending) await api(`/api/assets/${pending}`, { method: "DELETE" }).catch(() => {});
       await load().catch(() => {});
       const c = e instanceof ApiError ? e.code : "network";
-      setMsg(music ? explainMusic(c, explain) : explain(c));
-    } finally { setProgress(null); if (file.current) file.current.value = ""; if (musicInput.current) musicInput.current.value = ""; }
+      const why = music ? explainMusic(c, explain) : explain(c);
+      setMsg(c === "cancelled" ? "" : e instanceof UploadStopped ? `${why} What was sent is kept: choose the same file again to continue.` : why);
+    } finally { setProgress(null); setSending(null); if (file.current) file.current.value = ""; if (musicInput.current) musicInput.current.value = ""; }
   }
 
   // One player for everything (Session 6): the clip's Play button asks the editor to play it.
@@ -110,6 +123,8 @@ function Inner() {
   async function remove(a: Asset) {
     if (!window.confirm(`Delete “${a.filename}”? Its file and transcript are removed for good.`)) return;
     setMsg("");
+    // The one being sent from here: stopping the upload also removes it.
+    if (a.id === sending) { uploadStop.current?.abort(); return; }
     try {
       await api(`/api/assets/${a.id}`, { method: "DELETE" });
       // The editor may still hold its words, or bring it back with Undo: start it again from what is saved.
@@ -155,6 +170,13 @@ function Inner() {
     );
   }
 
+  const waiting = (a: Asset) => a.status !== "uploading" ? "Preparing…" : a.id === sending ? "Uploading…" : "Upload not finished. If it stopped, choose the same file again to continue.";
+  const problem = loadProblem && (
+    <p className="error" role="alert">
+      {loadProblem === "signed_out" ? <>You are signed out. <a href="/" target="_blank" rel="noopener">Sign in in a new tab</a>, then come back here.</>
+        : loadProblem === "gone" ? "This project was not found. It may have been deleted." : "The project could not be loaded. Trying again…"}
+    </p>
+  );
   // Rows from before the migration have no kind: they are clips.
   const clips = assets.filter((a) => a.kind !== "audio");
   const videos = clips.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms }));
@@ -175,8 +197,9 @@ function Inner() {
         <input ref={file} type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" disabled={progress !== null}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); }} aria-label="Choose a clip" />
       </div>
-      {progress !== null && <p><progress value={progress} max={1} /> {Math.round(progress * 100)}%</p>}
+      {progress !== null && <p><progress value={progress} max={1} /> {Math.round(progress * 100)}% <button className="secondary" onClick={() => uploadStop.current?.abort()}>Cancel upload</button></p>}
       {msg && <p className="error" role="alert">{msg}</p>}
+      {problem}
       <h2>Music</h2>
       <p className="muted">Sound effects of your own (10 seconds or less) are uploaded here too.</p>
       <div className="row">
@@ -189,7 +212,7 @@ function Inner() {
             <span>{a.filename}</span>
             <span>{a.status === "ready" ? <span className="muted">Ready. Choose it under Music in the inspector.</span>
               : a.status === "failed" ? <><span className="error">{explainMusic(a.error ?? "", explain)}</span>{retryButton(a)}</>
-              : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>} {deleteButton(a)}</span>
+              : <span className="muted">{waiting(a)}</span>} {deleteButton(a)}</span>
           </li>
         ))}
       </ul>
@@ -209,7 +232,7 @@ function Inner() {
                   : <button disabled={!!drafting || a.has_audio === false || pasted(a.id)} title={pasted(a.id) ? "This clip's script came from an SRT. A draft needs a transcription." : a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
                 <button onClick={() => play(a.id)}>Play</button></span>
                 : a.status === "failed" ? <><span className="error">{explain(a.error ?? "")}</span>{retryButton(a)}</>
-                : <span className="muted">{a.status === "uploading" ? "Uploading…" : "Preparing…"}</span>}
+                : <span className="muted">{waiting(a)}</span>}
               {" "}{deleteButton(a)}
             </span>
           </li>
@@ -218,7 +241,7 @@ function Inner() {
       {clips.length === 0 && <p className="muted">No clips yet. Choose a phone clip above.</p>}
     </>
   );
-  if (!name) return <main className="page"><p><a href="/">← Projects</a></p><h1>Project</h1>{msg && <p className="error" role="alert">{msg}</p>}</main>;
+  if (!name) return <main className="page"><p><a href="/">← Projects</a></p><h1>Project</h1>{msg && <p className="error" role="alert">{msg}</p>}{problem || <p className="muted">Loading…</p>}</main>;
   return <Editor key={id} projectId={id} name={name} media={media} transcribed={transcribed} durations={durations} request={request} music={musicFiles} videos={videos} draft={draftReq} pasteTargets={pasteTargets} onScript={setInScript} />;
 }
 

@@ -1,5 +1,5 @@
 import { AwsClient } from "aws4fetch";
-import type { ObjectStore } from "./env";
+import type { ObjectStore, UploadedPart } from "./env";
 
 export function createStore(opts: { accountId: string; bucketName: string; accessKeyId: string; secretAccessKey: string; bucket: R2Bucket }): ObjectStore {
   const aws = new AwsClient({ accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey, service: "s3", region: "auto" });
@@ -9,7 +9,58 @@ export function createStore(opts: { accountId: string; bucketName: string; acces
     u.searchParams.set("X-Amz-Expires", String(ttl));
     return u;
   };
+  const xmlText = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const tag = (xml: string, name: string) => { const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml); return m ? xmlText(m[1]!) : null; };
+  const multipartUrl = (key: string, params: Record<string, string>, ttl = 60) => {
+    const u = url(key, ttl);
+    u.searchParams.delete("X-Amz-Expires"); // signed in the headers, not in the query
+    for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+    return u.toString();
+  };
   return {
+    async createMultipart(key, contentType) {
+      const r = await aws.fetch(multipartUrl(key, { uploads: "" }), { method: "POST", headers: { "content-type": contentType } });
+      const id = r.ok ? tag(await r.text(), "UploadId") : null;
+      if (!id) throw new Error(`multipart_create_${r.status}`);
+      return id;
+    },
+    async presignPart(key, uploadId, partNumber, size, ttl) {
+      const u = url(key, ttl);
+      u.searchParams.set("partNumber", String(partNumber));
+      u.searchParams.set("uploadId", uploadId);
+      // content-length is signed, so a part can only be the size that was declared.
+      const s = await aws.sign(u.toString(), { method: "PUT", headers: { "content-length": String(size) }, aws: { signQuery: true, allHeaders: true } });
+      return s.url;
+    },
+    async listParts(key, uploadId) {
+      const parts: UploadedPart[] = [];
+      let marker = "";
+      for (;;) {
+        const r = await aws.fetch(multipartUrl(key, { uploadId, ...(marker ? { "part-number-marker": marker } : {}) }));
+        if (r.status === 404) return null;
+        if (!r.ok) throw new Error(`multipart_list_${r.status}`);
+        const xml = await r.text();
+        for (const m of xml.matchAll(/<Part>([\s\S]*?)<\/Part>/g)) {
+          const number = Number(tag(m[1]!, "PartNumber")), size = Number(tag(m[1]!, "Size")), etag = tag(m[1]!, "ETag");
+          if (number > 0 && etag) parts.push({ number, size, etag });
+        }
+        const next = tag(xml, "NextPartNumberMarker");
+        if (tag(xml, "IsTruncated") !== "true" || !next || next === marker) return parts;
+        marker = next;
+      }
+    },
+    async completeMultipart(key, uploadId, parts) {
+      const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const body = `<CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.number}</PartNumber><ETag>${esc(p.etag)}</ETag></Part>`).join("")}</CompleteMultipartUpload>`;
+      const r = await aws.fetch(multipartUrl(key, { uploadId }), { method: "POST", headers: { "content-type": "application/xml" }, body });
+      // S3 can answer 200 and still report a failure in the body.
+      const xml = await r.text();
+      if (!r.ok || xml.includes("<Error>")) throw new Error(`multipart_complete_${r.status}`);
+    },
+    async abortMultipart(key, uploadId) {
+      const r = await aws.fetch(multipartUrl(key, { uploadId }), { method: "DELETE" });
+      if (!r.ok && r.status !== 404) throw new Error(`multipart_abort_${r.status}`);
+    },
     async head(key) {
       const o = await opts.bucket.head(key);
       return o ? { size: o.size, etag: o.etag } : null;

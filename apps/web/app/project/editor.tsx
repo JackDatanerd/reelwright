@@ -19,6 +19,7 @@ import {
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
+import { keepRecovery, readRecovery, type Recovery } from "../../lib/recovery";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { PostScreen } from "./post-screen";
 import { exportIsStale } from "../../lib/publish";
@@ -69,8 +70,9 @@ import { useOpeningExports } from "../../lib/use-opening-exports";
 
 const SAVE_TEXT: Record<SaveState, string> = {
   saved: "All changes saved", unsaved: "Unsaved changes", saving: "Saving…", offline: "Can't save. Retrying…",
-  conflict: "This project changed in another tab. Reload to continue. Edits since then are not saved.",
-  rejected: "This change could not be saved. Reload the page.",
+  signedout: "You are signed out, so nothing is being saved.",
+  conflict: "This project changed in another tab. Reload to continue: your unsaved edits are offered back.",
+  rejected: "This change could not be saved. Reload the page: your unsaved edits are offered back.",
 };
 /** A refused document can be put right and saved, so say how. By the API's error code. */
 const REFUSED_TEXT: Record<string, string> = {
@@ -87,6 +89,9 @@ const CASE_LABEL: Record<CaseMode, string> = { as_typed: "As typed", upper: "UPP
 const PUNCT_LABEL: Record<PunctuationMode, string> = { keep: "Keep", strip: "Remove all", trim_end: "Remove at the end" };
 const FONT_TEXT = "The caption font could not be loaded, so captions use a standard font for now.";
 const code = (e: unknown) => explain(e instanceof ApiError ? e.code : "network");
+/** Autosave gives up on an unanswered request sooner than other calls, to try again. */
+const SAVE_TIMEOUT_MS = 30_000;
+const TRANSCRIPT_WAITS_MS = [2000, 5000, 15_000];
 
 export interface PlayRequest { assetId: string; n: number }
 /** Session 15: a draft to build, once the transcript of `assetId` is in the project. `n` makes each request apply once. */
@@ -165,41 +170,79 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const saver = useRef<ReturnType<typeof createSaver> | null>(null);
   const path = `/api/projects/${projectId}/document`;
 
+  // Edits this browser kept because the server never got them, offered until restored or discarded.
+  const [recovery, setRecovery] = useState<Recovery | null>(null);
+  const recoveryOpen = useRef(false);
+  recoveryOpen.current = recovery !== null;
   useEffect(() => {
     let live = true;
     api<{ version: number | null; document: unknown }>(path).then((r) => {
       if (!live) return;
       const d = readDocument(r);
-      saver.current = createSaver(d.saved, (body) => api(path, { method: "PUT", body }), setSave);
+      const found = readRecovery(projectId, d.project);
+      recoveryOpen.current = found !== null;
+      setRecovery(found);
+      saver.current = createSaver(d.saved, (body) => api(path, { method: "PUT", body, timeoutMs: SAVE_TIMEOUT_MS }), setSave, undefined, undefined,
+        // While an offer is on screen, a later save that succeeds must not throw the offered copy away.
+        (unsaved, base) => { if (unsaved || !recoveryOpen.current) keepRecovery(projectId, unsaved, base); });
       setHistory(createHistory(d.project));
-    }).catch(() => live && setMsg("Could not load the script. Reload the page."));
-    const warn = (e: BeforeUnloadEvent) => { if (saver.current?.dirty()) { void saver.current.flush(); e.preventDefault(); } };
+    }).catch((e) => live && setMsg(e instanceof ApiError && e.status === 401 ? explain(e.code) : "Could not load the script. Reload the page."));
+    const warn = (e: BeforeUnloadEvent) => { if (saver.current?.dirty()) { saver.current.stash(); void saver.current.flush(); e.preventDefault(); } };
+    // A phone may drop a hidden page without any further word: save, and keep a copy, as soon as it is hidden.
+    const hidden = () => { if (document.visibilityState === "hidden") { saver.current?.stash(); void saver.current?.flush(); } else void saver.current?.flush(); };
+    const leaving = () => saver.current?.stash();
+    const back = () => void saver.current?.flush();
     window.addEventListener("beforeunload", warn);
-    return () => { live = false; window.removeEventListener("beforeunload", warn); saver.current?.dispose(); };
-  }, [path]);
+    window.addEventListener("pagehide", leaving);
+    window.addEventListener("online", back);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      live = false;
+      window.removeEventListener("beforeunload", warn); window.removeEventListener("pagehide", leaving);
+      window.removeEventListener("online", back); document.removeEventListener("visibilitychange", hidden);
+      saver.current?.dispose();
+    };
+  }, [path, projectId]);
 
   const loaded = history !== null;
   const wanted = transcribed.join(",");
+  // A transcript that could not be fetched is tried again by itself for a while, then on request.
+  const [transcriptTry, setTranscriptTry] = useState(0);
+  const [transcriptProblem, setTranscriptProblem] = useState("");
   useEffect(() => {
     if (!loaded) return;
+    let live = true;
     void (async () => {
+      let failed = "";
       // One at a time, so clips always join the sequence in the order they were transcribed.
       for (const id of wanted.split(",").filter(Boolean)) {
-        if (history.present.excluded?.includes(id) || history.present.tokens.some((t) => t.assetId === id)) continue;
-        try {
-          const r = await api<{ tokens: Token[] }>(`/api/assets/${id}/transcript`);
-          setHistory((h) => {
-            if (!h) return h;
-            const next = mergeTranscript(h, id, r.tokens);
-            if (next === h && r.tokens.length > 0 && !h.present.tokens.some((t) => t.assetId === id)) setMsg(SCRIPT_FULL);
-            return next;
-          });
-        } catch (e) { setMsg(code(e)); }
+        const now = histRef.current?.present;
+        if (now && (now.excluded?.includes(id) || now.tokens.some((t) => t.assetId === id))) continue;
+        for (let n = 0; live; n++) {
+          try {
+            const r = await api<{ tokens: Token[] }>(`/api/assets/${id}/transcript`);
+            if (!live) return;
+            setHistory((h) => {
+              if (!h) return h;
+              const next = mergeTranscript(h, id, r.tokens);
+              if (next === h && r.tokens.length > 0 && !h.present.tokens.some((t) => t.assetId === id)) setMsg(SCRIPT_FULL);
+              return next;
+            });
+            break;
+          } catch (e) {
+            const wait = TRANSCRIPT_WAITS_MS[n];
+            if (wait === undefined) { failed = code(e); break; }
+            await new Promise((r) => setTimeout(r, wait));
+          }
+        }
+        if (failed || !live) break; // the later ones wait too, or they would join the sequence first
       }
+      if (live) setTranscriptProblem(failed);
     })();
+    return () => { live = false; };
     // Only when the set of transcripts changes, not on every edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, wanted]);
+  }, [loaded, wanted, transcriptTry]);
 
   const project = history?.present;
   useEffect(() => { if (project) saver.current?.schedule(project); }, [project]);
@@ -397,6 +440,17 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       commitNext(h, r.project);
     } catch (e) { setMsg(code(e)); }
   }, [commitNext]);
+
+  /** The kept copy becomes one ordinary edit on top of what the server has: Undo takes it back, autosave sends it. */
+  const restoreRecovery = () => {
+    const h = histRef.current;
+    if (!h || !recovery) return;
+    recoveryOpen.current = false;
+    setRecovery(null); setPick(null); setClipPick(null); setMsg("");
+    commitNext(h, recovery.project);
+    setTranscriptTry((n) => n + 1); // a transcript newer than the copy joins it again
+  };
+  const discardRecovery = () => { recoveryOpen.current = false; setRecovery(null); keepRecovery(projectId, null, null); };
 
   const optionsRef = useRef<typeof options>(undefined as never);
   optionsRef.current = options;
@@ -1106,7 +1160,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           : <a className="brand" href="/" title="Back to your projects">Reelwright</a>}
         {name && <span className="name" title={name}>{name}</span>}
         {/* A phone has no room for the save state: it is still announced, and a problem is shown under the bar. */}
-        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{(save === "rejected" && REFUSED_TEXT[saver.current?.refusal() ?? ""]) || SAVE_TEXT[save]}</span>
+        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{(save === "rejected" && REFUSED_TEXT[saver.current?.refusal() ?? ""]) || SAVE_TEXT[save]}{save === "signedout" && <> <a href="/" target="_blank" rel="noopener">Sign in in a new tab</a>; your changes are kept here.</>}</span>
         {!phone && (
           <div className="seg" role="group" aria-label="View">
             {VIEWS.map((v) => <button key={v.id} aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>)}
@@ -1288,6 +1342,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               {ratio === "9:16" ? <ZoneSwitch zone={zoneId} onChange={setZoneId} /> : <span className="muted zones">Safe zones are for 9:16.</span>}
             </div>
           )}
+          {recovery && history && <p className="warn status-line" role="alert">
+            This browser holds edits from {new Date(recovery.at).toLocaleString()} that were never saved.
+            {recovery.base !== (saver.current?.version() ?? null) && " The project has been changed since; restoring replaces those changes (Undo brings them back)."}
+            {" "}<button onClick={restoreRecovery}>Restore them</button> <button className="secondary" onClick={discardRecovery}>Discard</button>
+          </p>}
+          {transcriptProblem && <p className="error status-line" role="alert">A transcript could not be loaded. {transcriptProblem} <button className="secondary" onClick={() => { setTranscriptProblem(""); setTranscriptTry((n) => n + 1); }}>Load it again</button></p>}
           {shown && <p className="error status-line" role="alert">{shown}{shown === FONT_TEXT && <> <button className="secondary" onClick={font.retry}>Try the font again</button></>}</p>}
           {note && <p className="muted status-line" role="status">{note}</p>}
         </section>

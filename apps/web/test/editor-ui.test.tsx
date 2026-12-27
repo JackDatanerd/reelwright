@@ -64,7 +64,7 @@ beforeAll(() => {
   P.load = function (this: HTMLMediaElement) { m(this).t = 0; queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata"))); };
   HTMLCanvasElement.prototype.getContext = (() => ctx) as unknown as HTMLCanvasElement["getContext"];
 });
-afterEach(() => { cleanup(); calls.length = 0; current = []; puts = 0; lastPut = null; saved = { version: null, document: null }; fontState.ok = true; fontState.gate = null; fontState.asked.length = 0; });
+afterEach(() => { cleanup(); localStorage.clear(); calls.length = 0; current = []; puts = 0; lastPut = null; saved = { version: null, document: null }; fontState.ok = true; fontState.gate = null; fontState.asked.length = 0; });
 
 const editor = async (props: Partial<Parameters<typeof import("../app/project/editor").Editor>[0]> = {}) => {
   const { Editor } = await import("../app/project/editor");
@@ -75,6 +75,31 @@ const video = () => document.querySelector("video") as HTMLVideoElement;
 /** The media clock moves; the player follows on its next animation frame. */
 const clock = (ms: number) => { video().currentTime = ms / 1000; };
 const breaksBefore = (t: string) => (word(t).previousElementSibling as HTMLElement | null)?.getAttribute("data-caption-start") ?? null;
+
+describe("edits this browser kept", () => {
+  const mine = () => serializeDocument({ ...setCaptionStyle(addTranscript(emptyProject(), "A", tokens).project, { templateId: "kinetic-pop" }), version: 9 });
+  const keep = () => localStorage.setItem("rw-recovery:p", JSON.stringify({ base: null, at: Date.now(), document: mine() }));
+
+  it("offers them, and restoring saves them as one edit that Undo takes back", async () => {
+    keep();
+    await editor();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore them" }));
+    await waitFor(() => expect(lastPut?.document.project.captionStyle).toMatchObject({ templateId: "kinetic-pop" }), { timeout: 4000 });
+    expect(screen.queryByRole("button", { name: "Restore them" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(lastPut?.document.project.captionStyle).not.toMatchObject({ templateId: "kinetic-pop" }), { timeout: 4000 });
+  });
+
+  it("keeps the offer's copy while other saves succeed, and drops it on Discard", async () => {
+    keep();
+    await editor();
+    await screen.findByRole("button", { name: "Discard" });
+    await waitFor(() => expect(puts).toBeGreaterThan(0), { timeout: 4000 });
+    expect(localStorage.getItem("rw-recovery:p")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(localStorage.getItem("rw-recovery:p")).toBeNull();
+  });
+});
 
 describe("preview and caption keys", () => {
   it("shows the first caption, jumps to a clicked word, and Enter starts a caption exactly on it", async () => {

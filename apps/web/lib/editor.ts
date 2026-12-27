@@ -20,17 +20,23 @@ export function mergeTranscript(h: History, assetId: string, tokens: Token[]): H
   return { ...h, past: h.past.map(add), present, future: h.future.map(add) };
 }
 
-export type SaveState = "saved" | "unsaved" | "saving" | "offline" | "conflict" | "rejected";
+export type SaveState = "saved" | "unsaved" | "saving" | "offline" | "signedout" | "conflict" | "rejected";
 type Put = (body: { expectedVersion: number | null; document: unknown }) => Promise<unknown>;
 
 // The document itself was refused. Nothing is lost: the next change is tried again.
 const REFUSED = new Set([400, 413, 422]);
+// Nothing was wrong with what was sent: the same save is tried again.
+const TRY_AGAIN = new Set([401, 408, 425, 429]);
+/** Attempts after the editor has closed: enough to ride out a blip, without retrying for ever behind another page. */
+const CLOSING_TRIES = 3;
 
 /**
  * Debounced autosave with one request in flight. A conflict stops it: nothing is overwritten. A refused document is not
  * sent again as it is, but the edit that puts it right (Undo, or removing a video's script) is saved as usual.
  */
-export function createSaver(saved: number | null, put: Put, onState: (s: SaveState) => void, delayMs = 800, retryMs = 5000) {
+export function createSaver(saved: number | null, put: Put, onState: (s: SaveState) => void, delayMs = 800, retryMs = 5000,
+  /** Told what the server does not have (and the version it was made on) when a save fails; null once all is saved. */
+  keep: (unsaved: Project | null, base: number | null) => void = () => {}) {
   let latest: Project | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
@@ -39,6 +45,8 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
   let unconfirmed: Project | null = null;
   let stopped = false;
   let closing = false;
+  let closingTries = 0;
+  let failing = false; // the copy in this browser is being kept up to date
   let refusal = "";
   let state: SaveState = "saved";
   const set = (s: SaveState) => { state = s; onState(s); };
@@ -55,33 +63,39 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
       saved = project.version;
       unconfirmed = null;
       refusal = "";
-      if (latest === project) { latest = null; set("saved"); } else arm(0);
+      if (latest === project) { latest = null; failing = false; set("saved"); keep(null, saved); } else arm(0);
     } catch (e) {
+      failing = true;
       const status = (e as { status?: number }).status ?? 0;
       if (REFUSED.has(status)) {
         unconfirmed = null;
         refusal = (e as { code?: string }).code ?? "invalid_document";
         set("rejected");
         if (latest !== project) arm(delayMs);
-      } else if (status === 409 || (status >= 400 && status < 500 && status !== 401 && status !== 429)) {
+      } else if (status === 409 || (status >= 400 && status < 500 && !TRY_AGAIN.has(status))) {
         stopped = true;
         set(status === 409 ? "conflict" : "rejected");
       } else {
         if (status === 0 || status >= 500) unconfirmed = project;
-        set("offline");
-        if (!closing) arm(retryMs);
+        set(status === 401 ? "signedout" : "offline");
+        if (!closing || ++closingTries < CLOSING_TRIES) arm(retryMs);
       }
+      keep(latest, saved);
     } finally { busy = false; }
   }
 
   return {
     schedule(p: Project) {
-      if (stopped || closing || p.version === saved) return;
+      if (closing || p.version === saved) return;
       latest = p;
+      if (failing) keep(p, saved);
+      if (stopped) return; // a conflict: nothing is sent, but the copy above has the newest edits
       if (!busy) set("unsaved");
       arm(delayMs);
     },
     flush,
+    /** The page may be about to go (hidden, or closing): keep a copy of anything the server does not have. */
+    stash() { if (state !== "saved" && latest) keep(latest, saved); },
     /** The version the server holds: what an export of "what I see" must be of. */
     version: () => saved,
     dirty: () => state !== "saved",

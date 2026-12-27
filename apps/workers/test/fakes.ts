@@ -166,6 +166,7 @@ export function makeWorld() {
     },
   };
   const etags = new Map<string, string>();
+  const multiparts = new Map<string, { key: string; parts: Map<number, number> }>();
   const storage: ObjectStore = {
     async head(key) { const s = objects.get(key); return s === undefined ? null : { size: s, etag: etags.get(key) ?? `etag-${s}` }; },
     async deletePrefix(prefix) { for (const k of [...objects.keys()]) if (k.startsWith(prefix)) { objects.delete(k); blobs.delete(k); deleted.push(k); } },
@@ -176,6 +177,11 @@ export function makeWorld() {
       const b = typeof data === "string" ? new TextEncoder().encode(data) : data;
       blobs.set(key, b); objects.set(key, b.byteLength); writes.push(key);
     },
+    async createMultipart(key) { const id = `mp-${multiparts.size + 1}`; multiparts.set(id, { key, parts: new Map() }); return id; },
+    async presignPart(key, uploadId, n, size, ttl) { signed.push({ op: "put", key, ttl }); return `https://r2.test/${key}?uploadId=${uploadId}&partNumber=${n}&size=${size}`; },
+    async listParts(_key, uploadId) { const m = multiparts.get(uploadId); return m ? [...m.parts].map(([number, size]) => ({ number, size, etag: `e${number}` })) : null; },
+    async completeMultipart(key, uploadId, parts) { objects.set(key, parts.reduce((n, p) => n + p.size, 0)); multiparts.delete(uploadId); },
+    async abortMultipart(_key, uploadId) { multiparts.delete(uploadId); },
     async presignPut(key, _ct, _size, ttl) { signed.push({ op: "put", key, ttl }); return `https://r2.test/${key}?sig=put`; },
     async presignGet(key, ttl, name) { signed.push({ op: "get", key, ttl }); return `https://r2.test/${key}?sig=get${name ? `&name=${name}` : ""}`; },
   };
@@ -210,7 +216,7 @@ export function makeWorld() {
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
-    exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
+    multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

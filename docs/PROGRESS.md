@@ -1,3 +1,39 @@
+# Web saving and data (audit of Section 15, round 1)
+
+Run the migration `20270102000100_resumable_uploads.sql` FIRST (the staging deploy refuses without it), then deploy
+the API Worker and the web app. An older web page keeps working with the new Worker, and the other way round.
+
+Fixed:
+- A status check that failed took down the editor ("Project not found") and lost undo history; a failed clip query
+  emptied the media list for good. What is on screen now stays, and the read is retried.
+- A request with no answer froze autosave. Every request now times out, and a "success" that is not ours is refused.
+- An expired sign-in showed "Retrying…" for ever. It is renewed once; if that fails the editor says so and links to
+  sign-in in a new tab, keeping the changes. A signed-out visitor is asked to sign in.
+- A 408 stopped saving for good. A failed last save after closing the editor is tried three times.
+- Failed download links and transcripts can be asked for again. Results says "run the migration" only when the server
+  answered in a way this page does not expect.
+- Moving the 4:5 or 1:1 caption box no longer marks a 9:16 video out of date.
+- Many errors that read "Something went wrong" now say what happened.
+- A long cover title is broken or ends with "…" instead of being squashed or cut.
+
+Added:
+- Uploads over 16 MB go in 8 MB parts and can be continued by choosing the same file again. Leaving mid-upload asks
+  first, and there is a Cancel button.
+- Edits the server never got are kept in this browser and offered back (Restore or Discard). Saved when the page is
+  hidden. Removed on sign-out.
+- A banner when the site was built without its settings.
+
+Changed, TELL ME IF NOT WANTED:
+- A failed large upload now stays in the list (and counts towards storage) for up to 24 hours.
+- Unsaved transcript text can be held in the browser's storage until restored or discarded.
+
+Not verified: real R2 multipart (the S3 calls are tested against a stub), real Supabase sign-in expiry, iPhone Safari.
+A project too large for browser storage gets no local copy.
+
+Your checks:
+- Upload a clip over 16 MB; turn the network off halfway, reload, choose the same file: it should continue.
+- Sign out in another tab while editing: the editor should say so and keep your changes.
+
 # Sound and effects (audit of Section 12, round 1)
 
 No migration. Deploy the API Worker BEFORE the web app (a saved project can now carry `music.tempo`, which the old Worker does not know). Redeploy the media-worker too.

@@ -137,19 +137,25 @@ export function renderKey(project: Project, ratio: Ratio = "9:16"): string {
     const keys = framingKeys(c, ratio);
     const { reframe: _r, reframeAt: _a, ...clip } = c;
     return keys ? { ...clip, reframe: { keys } } : clip;
+  }, (style) => {
+    // Only this shape's caption box: moving another shape's does not change this video.
+    const { boxes, ...own } = style as { boxes?: Record<string, unknown>; box?: unknown };
+    const box = boxes?.[ratio] ?? own.box;
+    return box === undefined ? own : { ...own, box };
   });
 }
 
 /** The 9:16 fingerprint as it was before the other shapes' framing was left out; saved post results may carry it. */
-export const legacyRenderKey = (project: Project): string => fingerprint(project, (c) => c);
+export const legacyRenderKey = (project: Project): string => fingerprint(project, (c) => c, (s) => s);
 
-function fingerprint(project: Project, shaped: (c: Clip) => Clip): string {
+function fingerprint(project: Project, shaped: (c: Clip) => Clip, styled: (s: Record<string, unknown>) => Record<string, unknown>): string {
   const parsed = parseDocument(serializeDocument(project));
   if (!parsed.ok) return "";
   // Section names, "keep this pause" marks and the list of removed videos are notes for editing: none reaches the video.
   const { version: _v, publish: _p, excluded: _x, tokens, sequence, ...rest } = parsed.project;
   const text = stable({
     ...rest,
+    captionStyle: styled(rest.captionStyle),
     // The tempo correction reaches the video only through the saved triggers, which are compared.
     ...(rest.music ? { music: (({ tempo: _t, ...music }) => music)(rest.music) } : {}),
     tokens: tokens.map(({ hold: _h, ...t }) => t),

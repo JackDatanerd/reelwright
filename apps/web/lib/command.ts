@@ -2,11 +2,12 @@
 // Session 25: the command bar's calls to the Worker, and the words for what can go wrong.
 import { COMMAND_LIMITS, checkOperations, type Command, type Project } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
-import { ApiError, api } from "./api";
-import { config } from "./config";
-import { supabase } from "./supabase";
+import { ApiError, api, send } from "./api";
+import { COMMON_TEXT } from "./common-errors";
 
 export const VOICE_MAX_MS = 15_000;
+/** A model, or a recording going up over a slow connection, may take longer than an ordinary request. */
+const MODEL_TIMEOUT_MS = 120_000;
 export const COMMAND_MAX_CHARS = COMMAND_LIMITS.maxCommandChars;
 
 export const COMMAND_TEXT: Record<string, string> = {
@@ -20,25 +21,19 @@ export const COMMAND_TEXT: Record<string, string> = {
   voice_unavailable: "The recording could not be turned into text. Try again or type it.",
   voice_too_long: "That recording is too long.",
 };
-export const commandError = (e: unknown): string => (e instanceof ApiError && COMMAND_TEXT[e.code]) || "Something went wrong. Try again.";
+export const commandError = (e: unknown): string => (e instanceof ApiError && (COMMAND_TEXT[e.code] || COMMON_TEXT[e.code])) || "Something went wrong. Try again.";
 
 /** The Worker has checked the operations; they are checked again here against the project on screen. */
 export async function requestPlan(projectId: string, command: string, version: number, project: Project): Promise<Command[]> {
-  const r = await api<{ operations: unknown }>(`/api/projects/${projectId}/command`, { method: "POST", body: { command, expectedVersion: version } });
+  const r = await api<{ operations: unknown }>(`/api/projects/${projectId}/command`, { method: "POST", body: { command, expectedVersion: version }, timeoutMs: MODEL_TIMEOUT_MS });
   const checked = checkOperations({ operations: r.operations }, project, TEMPLATES);
   if (!checked.ok) throw new ApiError(422, "bad_plan");
   return checked.operations;
 }
 
 export async function sendVoice(projectId: string, audio: Blob): Promise<string> {
-  const { data } = await supabase().auth.getSession();
-  if (!data.session) throw new ApiError(401, "unauthorized");
-  const res = await fetch(`${config.apiUrl}/api/projects/${projectId}/command/voice`, {
-    method: "POST", headers: { authorization: `Bearer ${data.session.access_token}`, "content-type": audio.type }, body: audio,
-  });
-  const json = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
-  if (!res.ok) throw new ApiError(res.status, json.error ?? "error");
-  return json.text ?? "";
+  const r = await send<{ text?: string }>(`/api/projects/${projectId}/command/voice`, { method: "POST", contentType: audio.type, body: audio, timeoutMs: MODEL_TIMEOUT_MS });
+  return r.text ?? "";
 }
 
 export interface Recording { stop: () => void; cancel: () => void }

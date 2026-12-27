@@ -55,6 +55,8 @@ export interface ProjectRow { id: string; owner_id: string; name: string }
 export interface AssetRow {
   id: string; project_id: string; owner_id: string; filename: string; content_type: string;
   size_bytes: number; status: "uploading" | "uploaded" | "processing" | "ready" | "failed"; ext: "mp4" | "mov" | "webm" | "mp3" | "m4a" | "wav" | "ogg";
+  /** Set while the file is being sent in parts (see r2.ts). */
+  upload_id?: string | null;
   /** Session 13. Rows from before the migration have none: they are video. */
   kind?: "video" | "audio";
   duration_ms: number | null; width: number | null; height: number | null; fps: number | null; has_audio: boolean | null; error: string | null;
@@ -191,12 +193,22 @@ export interface Db {
   saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused">;
 }
 
+export interface UploadedPart { number: number; size: number; etag: string }
+
 export interface ObjectStore {
   head(key: string): Promise<{ size: number; etag?: string } | null>;
   /** Removes every object under a prefix. */
   deletePrefix(prefix: string): Promise<void>;
   delete(key: string): Promise<void>;
   presignPut(key: string, contentType: string, size: number, ttlSec: number): Promise<string>;
+  /** An upload sent in parts, so that a failed one can be continued. Returns its id. */
+  createMultipart(key: string, contentType: string): Promise<string>;
+  presignPart(key: string, uploadId: string, partNumber: number, size: number, ttlSec: number): Promise<string>;
+  /** The parts that have arrived; null when storage no longer knows the upload. */
+  listParts(key: string, uploadId: string): Promise<UploadedPart[] | null>;
+  completeMultipart(key: string, uploadId: string, parts: readonly UploadedPart[]): Promise<void>;
+  /** Drop an unfinished upload. One that is already gone is fine. */
+  abortMultipart(key: string, uploadId: string): Promise<void>;
   /** `downloadName`: the file name the browser should save it as (adds a Content-Disposition to the signed URL). */
   presignGet(key: string, ttlSec: number, downloadName?: string): Promise<string>;
   /** Whole object, or null if missing. What a container writes is size-limited at the gate. */

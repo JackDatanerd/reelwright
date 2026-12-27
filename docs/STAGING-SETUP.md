@@ -61,6 +61,7 @@ but it cannot see a migration that only changes rules (policies, grants, limits)
    - `20261230000100_media_intake.sql`
    - `20261231000100_storage_retention.sql`
    - `20270101000100_document_room.sql`
+   - `20270102000100_resumable_uploads.sql`
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API Keys: copy the project URL, the **publishable** key (`sb_publishable_...`) and a **secret** key (`sb_secret_...`). Older projects may show `anon` and `service_role` instead, which also work, but Supabase is retiring them. The publishable key goes in the `..._ANON_KEY` settings below and the secret key in `..._SERVICE_ROLE_KEY`; the secret one goes only into GitHub secrets.
@@ -85,6 +86,8 @@ You need a Workers Paid plan (Queues and Containers are paid features; check the
           }
         ]
 
+   Large files are uploaded in parts, so that a failed upload can be continued. Keep the bucket's default rule
+   (bucket > Settings > Object lifecycle) that aborts unfinished multipart uploads after 7 days.
 4. R2 > Manage API tokens: create a token with **Object Read & Write** on `reelwright-staging` only. Keep the Access Key Id and Secret.
 5. Queues: create `reelwright-media-staging` and `reelwright-media-staging-dlq`.
 6. Create an API token for GitHub (My Profile > API Tokens) with: Workers Scripts Edit, Workers R2 Storage Edit, Queues Edit, Containers/Cloudchamber Edit (if listed), Account Settings Read. If the first deploy says a permission is missing, add what it names.

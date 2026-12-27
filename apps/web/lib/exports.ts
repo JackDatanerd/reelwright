@@ -1,5 +1,7 @@
 // Session 8: wording and small helpers for the export panel (no React, so they can be tested alone).
 
+import { COMMON_TEXT } from "./common-errors";
+
 export type ExportStatus = "queued" | "running" | "done" | "failed";
 export interface ExportView {
   id: string;
@@ -54,7 +56,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   not_running: "That export has already finished.",
   network: "Network error. Check your connection and try again.",
 };
-export const explainExport = (code: string | null | undefined): string => (code && EXPORT_ERROR_TEXT[code]) || "Something went wrong with the export. Try again.";
+export const explainExport = (code: string | null | undefined): string => (code && (EXPORT_ERROR_TEXT[code] || COMMON_TEXT[code])) || "Something went wrong with the export. Try again.";
 
 export const isLive = (e: Pick<ExportView, "status"> | undefined | null): boolean => !!e && (e.status === "queued" || e.status === "running");
 

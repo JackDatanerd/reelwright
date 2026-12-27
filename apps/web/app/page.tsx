@@ -4,6 +4,7 @@ import type { Session } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 import { ApiError, api, explain } from "../lib/api";
 import { ThemeSwitch } from "./theme-switch";
+import { clearRecoveries } from "../lib/recovery";
 
 interface Project { id: string; name: string; created_at: string }
 
@@ -73,12 +74,13 @@ function Projects({ email }: { email: string }) {
     if (!window.confirm("Delete your account with every project, clip and export? This cannot be undone.")) return;
     try {
       await api("/api/account", { method: "DELETE", body: { confirm: "delete" } });
+      clearRecoveries();
       await supabase().auth.signOut({ scope: "local" });
     } catch (e) { setErr(explain(e instanceof ApiError ? e.code : "network")); }
   }
   return (
     <>
-      <p className="muted">Signed in as {email} · <button className="secondary" onClick={() => supabase().auth.signOut()}>Sign out</button></p>
+      <p className="muted">Signed in as {email} · <button className="secondary" onClick={() => { clearRecoveries(); void supabase().auth.signOut(); }}>Sign out</button></p>
       <h2>Projects</h2>
       <form onSubmit={create} className="row">
         <input required maxLength={120} placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" />

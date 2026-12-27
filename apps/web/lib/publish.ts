@@ -98,7 +98,21 @@ export function wrapTitle(measure: (s: string) => number, title: string, maxWidt
   return lines;
 }
 
-const COVER = { size: 104, minSize: 40, maxLines: 4, width: 920, top: 300 } as const;
+/** A word wider than the line is broken between characters (text written without spaces is one long "word"). */
+export function breakWords(measure: (s: string) => number, title: string, maxWidth: number): string {
+  return title.trim().split(/\s+/).filter(Boolean).map((word) => {
+    if (measure(word) <= maxWidth) return word;
+    const pieces: string[] = [""];
+    for (const ch of word) {
+      const last = pieces[pieces.length - 1]!;
+      if (last && measure(last + ch) > maxWidth) pieces.push(ch); else pieces[pieces.length - 1] = last + ch;
+    }
+    return pieces.join(" ");
+  }).join(" ");
+}
+
+/** `breakAt`: below this size the text is big enough to read on two lines, so a long word is broken rather than shrunk. */
+const COVER = { size: 104, breakAt: 64, minSize: 40, maxLines: 4, width: 920, top: 300 } as const;
 
 /** The title in the upper part of the cover, inside the middle 3:4 that profile grids show. Canvas is 1080x1920. */
 export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, family: string, weight: number): void {
@@ -106,7 +120,8 @@ export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, fam
   let lines: string[] = [];
   for (;;) {
     ctx.font = `${weight} ${size}px "${family}", sans-serif`;
-    lines = wrapTitle((s) => ctx.measureText(s).width, title, COVER.width);
+    const measure = (s: string) => ctx.measureText(s).width;
+    lines = wrapTitle(measure, size <= COVER.breakAt ? breakWords(measure, title, COVER.width) : title, COVER.width);
     const fits = lines.length <= COVER.maxLines && lines.every((l) => ctx.measureText(l).width <= COVER.width);
     if (fits || size <= COVER.minSize) break;
     size -= 8;
@@ -117,7 +132,13 @@ export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, fam
   ctx.lineWidth = Math.round(size / 6);
   ctx.strokeStyle = "#000";
   ctx.fillStyle = "#fff";
-  lines.slice(0, COVER.maxLines).forEach((l, i) => {
+  // Too long even at the smallest size: say that there is more, rather than stopping mid-sentence.
+  if (lines.length > COVER.maxLines) {
+    let last = lines[COVER.maxLines - 1]!;
+    while (last && ctx.measureText(`${last}…`).width > COVER.width) last = [...last].slice(0, -1).join("");
+    lines = [...lines.slice(0, COVER.maxLines - 1), `${last.trimEnd()}…`];
+  }
+  lines.forEach((l, i) => {
     const y = COVER.top + i * size * 1.15;
     ctx.strokeText(l, 540, y, COVER.width);
     ctx.fillText(l, 540, y, COVER.width);

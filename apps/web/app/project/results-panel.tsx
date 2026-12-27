@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RESULT_RULES, evaluateResults, videoFeatures, type PostPlatform, type Project, type ResultPost } from "@reelwright/core";
-import { ApiError, api } from "../../lib/api";
+import { ApiError, api, explain as explainCode } from "../../lib/api";
 import type { ExportView } from "../../lib/exports";
 import { APPS } from "../../lib/publish";
 import { percent, verdict } from "../../lib/results";
@@ -25,6 +25,7 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
   const [exports, setExports] = useState<ExportView[]>([]);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [chosen, setChosen] = useState("");
   const [postedOn, setPostedOn] = useState("");
   const [views, setViews] = useState("");
@@ -37,9 +38,16 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
       const [r, x] = await Promise.all([api<{ consent: boolean; results: Saved[] }>("/api/results"), api<{ exports: ExportView[] }>(`/api/projects/${projectId}/exports`)]);
       if (!Array.isArray(r.results)) throw new Error("old");
       setData(r);
+      setLoadFailed(false);
       setExports(x.exports.filter((e) => e.status === "done" && (e.ratio ?? "9:16") === "9:16"));
       setProblem("");
-    } catch { setProblem("Results could not be loaded. If you have just updated Reelwright, run the new migration and deploy the API Worker."); }
+    } catch (e) {
+      // Only a server that answers, but not as this page expects, is an update half done.
+      const c = e instanceof ApiError ? e.code : e instanceof Error && e.message === "old" ? "old" : "network";
+      setLoadFailed(true);
+      setProblem(c === "network" || c === "unauthorized" || c === "auth_unavailable" ? explainCode(c)
+        : "Results could not be loaded. If you have just updated Reelwright, run the new migration and deploy the API Worker.");
+    }
   }, [projectId]);
   useEffect(() => { void load(); }, [load, newExport]);
   useEffect(() => { setSaid(""); setViews(""); setWatch(""); setPostedOn(""); }, [platform]);
@@ -114,6 +122,7 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
       </>}
       {said && <p className="muted" role="status">{said}</p>}
       {problem && <p className="error" role="alert">{problem}</p>}
+      {loadFailed && <div className="row"><button className="secondary" onClick={() => void load()}>Try again</button></div>}
     </section>
   );
 }

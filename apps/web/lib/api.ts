@@ -1,4 +1,5 @@
 "use client";
+import { COMMON_TEXT } from "./common-errors";
 import { config } from "./config";
 import { supabase } from "./supabase";
 
@@ -12,31 +13,78 @@ async function token(): Promise<string> {
   return data.session.access_token;
 }
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(`${config.apiUrl}${path}`, {
-    method: init.method ?? "GET",
-    headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" },
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-  });
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new ApiError(res.status, json.error ?? "error");
-  return json;
+export const REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * One request to the Worker, signed in. It always ends: a request with no answer is given up on (autosave and polling
+ * wait for each call). A sign-in the server refuses is renewed once and the request sent again.
+ */
+export async function send<T>(path: string, init: { method: string; contentType: string; body?: BodyInit; timeoutMs?: number }): Promise<T> {
+  for (let again = false; ; again = true) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), init.timeoutMs ?? REQUEST_TIMEOUT_MS);
+    let res: Response, json: unknown;
+    try {
+      res = await fetch(`${config.apiUrl}${path}`, {
+        method: init.method,
+        headers: { authorization: `Bearer ${await token()}`, "content-type": init.contentType },
+        ...(init.body !== undefined ? { body: init.body } : {}),
+        signal: stop.signal,
+      });
+      json = await res.json().catch(() => undefined);
+    } catch (e) {
+      throw e instanceof ApiError ? e : new ApiError(0, "network");
+    } finally { clearTimeout(timer); }
+    if (res.status === 401 && !again) {
+      const renewed = await supabase().auth.refreshSession().then((r) => !!r.data.session, () => false);
+      if (renewed) continue;
+    }
+    if (!res.ok) throw new ApiError(res.status, (json as { error?: string } | undefined)?.error ?? "error");
+    // A "success" that is not ours (a captive portal, a cut-off reply) must not count as done.
+    if (typeof json !== "object" || json === null) throw new ApiError(502, "bad_response");
+    return json as T;
+  }
 }
 
-/** PUT the file straight to R2 with the signed URL, reporting progress. */
-export function putFile(url: string, file: File, headers: Record<string, string>, onProgress: (f: number) => void): Promise<void> {
+export function api<T>(path: string, init: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
+  return send<T>(path, {
+    method: init.method ?? "GET", contentType: "application/json",
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
+  });
+}
+
+/** An upload that has not moved for this long is dead: give up, so it can be sent again. */
+export const UPLOAD_STALL_MS = 90_000;
+
+/** PUT a file, or one part of it, straight to R2 with the signed URL, reporting progress. */
+export function putFile(url: string, file: Blob, headers: Record<string, string>, onProgress: (f: number) => void, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new ApiError(0, "cancelled"));
     const x = new XMLHttpRequest();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => x.abort(), UPLOAD_STALL_MS); };
+    const abort = () => x.abort();
+    const end = (then: () => void) => { clearTimeout(timer); signal?.removeEventListener("abort", abort); then(); };
     x.open("PUT", url);
     for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
-    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    x.onload = () => (x.status >= 200 && x.status < 300 ? resolve() : reject(new ApiError(x.status, "upload_failed")));
-    x.onerror = () => reject(new ApiError(0, "network"));
+    x.upload.onprogress = (e) => { alive(); if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onload = () => end(() => (x.status >= 200 && x.status < 300 ? resolve() : reject(new ApiError(x.status, "upload_failed"))));
+    x.onerror = () => end(() => reject(new ApiError(0, "network")));
+    x.onabort = () => end(() => reject(new ApiError(0, signal?.aborted ? "cancelled" : "network")));
+    signal?.addEventListener("abort", abort);
+    alive();
     x.send(file);
   });
 }
 
 export const ERROR_TEXT: Record<string, string> = {
+  upload_failed: "Storage refused the upload. Try again.",
+  upload_incomplete: "Part of the file did not arrive. Choose the same file again to send the rest.",
+  not_failed: "That file is not in a failed state any more.",
+  not_retryable: "This failure was caused by the file, so trying again will not help. Delete it and upload it again.",
+  not_a_clip: "That is not a video clip.",
+  cancelled: "Upload cancelled.",
   unsupported_extension: "Use an MP4, MOV or WebM file.",
   unsupported_content_type: "Use an MP4, MOV or WebM file.",
   too_large: "That file is over the 2 GB limit.",
@@ -70,4 +118,4 @@ export const ERROR_TEXT: Record<string, string> = {
   auth_unavailable: "Sign-in cannot be checked right now. Try again in a moment.",
   conflict: "The project changed in another tab. Reload and try again.",
 };
-export const explain = (code: string) => ERROR_TEXT[code] ?? "Something went wrong. Try again.";
+export const explain = (code: string) => ERROR_TEXT[code] ?? COMMON_TEXT[code] ?? "Something went wrong. Try again.";

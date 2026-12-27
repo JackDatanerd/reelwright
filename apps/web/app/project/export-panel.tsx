@@ -134,7 +134,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
               <button className="secondary" onClick={() => void fetchLinks(latest.id)}>Refresh links</button>
             </>
           ) : <span className="muted">Getting your download links…</span>}
-          {linkProblem && <span className="error" role="alert">{linkProblem}</span>}
+          {linkProblem && <><span className="error" role="alert">{linkProblem}</span>{links?.id !== latest.id && <button className="secondary" onClick={() => { setLinkProblem(""); void fetchLinks(latest.id); }}>Get the links again</button>}</>}
         </div>
       )}
       {latest?.status === "done" && links && links.id === latest.id && (

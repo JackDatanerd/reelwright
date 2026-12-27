@@ -204,7 +204,7 @@ function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind
         </p>
       )}
       {item.status === "done" && savedVersion !== null && item.docVersion < savedVersion && <p className="muted">Made from an earlier version of the project.</p>}
-      {problem && <p className="error" role="alert">{problem}</p>}
+      {problem && <p className="error" role="alert">{problem}{doneId && links?.id !== doneId && <> <button className="secondary" onClick={() => void load(doneId)}>Get the {name} links again</button></>}</p>}
     </div>
   );
 }

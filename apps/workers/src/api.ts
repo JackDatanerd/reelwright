@@ -3,12 +3,15 @@ import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
-import type { CommandLog, Deps } from "./env";
+import type { CommandLog, Deps, UploadedPart } from "./env";
 import { dispatch, stopContainer } from "./dispatch";
 import { storedAnswer } from "./transcribe";
 import { AuthUnavailable } from "./supabase";
 
 type Ctx = { Variables: { userId: string; token: string } };
+
+const partCount = (size: number) => Math.ceil(size / LIMITS.uploadPartBytes);
+const partSize = (size: number, n: number) => Math.min(LIMITS.uploadPartBytes, size - (n - 1) * LIMITS.uploadPartBytes);
 
 /** Pure HTTP layer: all I/O goes through `Deps`, so it is tested without Cloudflare or Supabase. */
 export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
@@ -49,7 +52,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
     const raw = await readLimited(c.req.raw, 8192);
     if (raw === "too_large") return c.json({ error: "bad_request" }, 413);
-    let body: { filename?: unknown; contentType?: unknown; size?: unknown } | null;
+    let body: { filename?: unknown; contentType?: unknown; size?: unknown; resumable?: unknown } | null;
     try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
     if (typeof body?.filename !== "string" || typeof body.contentType !== "string" || typeof body.size !== "number") return c.json({ error: "bad_request" }, 400);
     const check = checkUploadRequest(body.filename, body.contentType, body.size);
@@ -63,8 +66,64 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (made.code !== "ok") return c.json({ error: made.code }, 403);
     const asset = made.asset;
     const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
+    // A large file goes in parts, so a dropped connection costs one part and not the whole file. Only for a page
+    // that says it can (an older one expects a single link).
+    if (body.resumable === true && body.size > LIMITS.multipartThresholdBytes) {
+      try {
+        await d.db.updateAsset(asset.id, { upload_id: await d.storage.createMultipart(key, check.contentType) });
+      } catch (e) {
+        await d.db.deleteAsset(asset.id); // nothing was sent: do not keep its space
+        console.error("multipart create failed", e instanceof Error ? e.message : "unknown");
+        return c.json({ error: "storage_failed" }, 502);
+      }
+      return c.json({ assetId: asset.id, multipart: { partSize: LIMITS.uploadPartBytes, parts: partCount(body.size) } }, 201);
+    }
     const uploadUrl = await d.storage.presignPut(key, check.contentType, body.size, LIMITS.presignTtlSec);
     return c.json({ assetId: asset.id, uploadUrl, headers: { "content-type": check.contentType }, expiresIn: LIMITS.presignTtlSec }, 201);
+  });
+
+  /** The person's own file that is still being sent in parts, or the reason there is none. */
+  const unfinished = async (d: Deps, token: string, userId: string, assetId: string) => {
+    if (!isUuid(assetId)) return "not_found" as const;
+    const asset = await d.db.userAsset(token, assetId);
+    if (!asset || asset.owner_id !== userId) return "not_found" as const;
+    if (asset.status !== "uploading" || !asset.upload_id) return "not_uploading" as const;
+    return { asset, uploadId: asset.upload_id, key: keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext) };
+  };
+
+  // Which parts have arrived, to continue an upload.
+  app.get("/api/assets/:assetId/upload", async (c) => {
+    const d = getDeps();
+    const u = await unfinished(d, c.get("token"), c.get("userId"), c.req.param("assetId"));
+    if (typeof u === "string") return c.json({ error: u }, u === "not_found" ? 404 : 409);
+    const size = u.asset.size_bytes;
+    let parts = await d.storage.listParts(u.key, u.uploadId);
+    if (!parts) {
+      // Already put together by a call whose answer was lost: nothing is left to send.
+      if ((await d.storage.head(u.key))?.size !== size) return c.json({ error: "upload_missing" }, 409);
+      parts = Array.from({ length: partCount(size) }, (_, i) => ({ number: i + 1, size: partSize(size, i + 1), etag: "" }));
+    }
+    return c.json({
+      partSize: LIMITS.uploadPartBytes, parts: partCount(size), size,
+      done: parts.filter((p) => p.number <= partCount(size) && p.size === partSize(size, p.number)).map((p) => p.number),
+    });
+  });
+
+  // Signed links for some of the parts.
+  app.post("/api/assets/:assetId/parts", async (c) => {
+    const d = getDeps();
+    const raw = await readLimited(c.req.raw, 1024);
+    let body: { numbers?: unknown } | null = null;
+    if (raw !== "too_large") try { body = JSON.parse(raw); } catch { /* refused below */ }
+    const u = await unfinished(d, c.get("token"), c.get("userId"), c.req.param("assetId"));
+    if (typeof u === "string") return c.json({ error: u }, u === "not_found" ? 404 : 409);
+    const numbers = body?.numbers;
+    const total = partCount(u.asset.size_bytes);
+    if (!Array.isArray(numbers) || numbers.length === 0 || numbers.length > LIMITS.maxPartsPerRequest
+      || !numbers.every((n) => Number.isInteger(n) && n >= 1 && n <= total)) return c.json({ error: "bad_request" }, 400);
+    const urls: Record<number, string> = {};
+    for (const n of numbers as number[]) urls[n] = await d.storage.presignPart(u.key, u.uploadId, n, partSize(u.asset.size_bytes, n), LIMITS.presignTtlSec);
+    return c.json({ urls });
   });
 
   // 2) Tell us the upload finished. We verify the object, then queue the media job. Idempotent.
@@ -79,7 +138,22 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
 
     if (asset.status === "uploading") {
       const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
-      const head = await d.storage.head(key);
+      let head = await d.storage.head(key);
+      // Sent in parts: put them together first. (With the object already there, an earlier call did that.)
+      if (!head && asset.upload_id) {
+        const parts = await d.storage.listParts(key, asset.upload_id);
+        if (parts) {
+          const byNumber = new Map(parts.map((p) => [p.number, p]));
+          const whole = Array.from({ length: partCount(asset.size_bytes) }, (_, i) => byNumber.get(i + 1));
+          // Nothing is thrown away: the page sends what is missing and asks again.
+          if (!whole.every((p, i) => p && p.size === partSize(asset.size_bytes, i + 1))) return c.json({ error: "upload_incomplete" }, 409);
+          // A second call running at the same time may get there first: then the object is what counts.
+          await d.storage.completeMultipart(key, asset.upload_id, whole as UploadedPart[]).catch(async (e: unknown) => {
+            if (!(await d.storage.head(key))) throw e;
+          });
+        }
+        head = await d.storage.head(key);
+      }
       if (!head) return c.json({ error: "upload_missing" }, 409);
       if (head.size !== asset.size_bytes) {
         // Not the file that was declared: remove it and fail the asset.
@@ -139,6 +213,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
         if (saved === "refused") return c.json({ error: "invalid_project" }, 422);
         documentChanged = true;
       }
+    }
+    // Parts of an unfinished upload are not objects yet, so the sweeper cannot see them. (If this fails, the bucket's
+    // own rule for unfinished uploads removes them after 7 days.)
+    if (asset.status === "uploading" && asset.upload_id) {
+      await d.storage.abortMultipart(keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext), asset.upload_id)
+        .catch((e: unknown) => console.error("multipart abort failed", e instanceof Error ? e.message : "unknown"));
     }
     await d.db.deleteAsset(assetId);
     return c.json({ deleted: true, documentChanged });

@@ -114,6 +114,7 @@ describe("sound effects: samples", () => {
   });
   it("property: the hit point lands on the mark, whatever the block boundaries", () => {
     fc.assert(fc.property(fc.integer({ min: 0, max: 5000 }), fc.integer({ min: 0, max: 100 }), fc.integer({ min: 1, max: 7000 }), (markMs, hitMs, block) => {
+      fc.pre(markMs > 0 || hitMs === 0); // a sound that began before the video fades in from silence at 0 ms
       const samples = new Float32Array(msToSample(200));
       samples[msToSample(hitMs)] = 1;
       const v: SfxVoice = { samples, channels: 1, mark: msToSample(markMs), hitMs, gainDb: 0 };

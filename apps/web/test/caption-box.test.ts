@@ -7,7 +7,9 @@ const worst = { width: 700, height: 160 };
 
 describe("moving and resizing the caption box", () => {
   it("starts from the template's own place", () => {
-    expect(ownBox(t)).toEqual({ cx: 0.5, cy: t.position.centerYRatio, w: t.position.maxWidthRatio });
+    expect(ownBox(t)).toEqual({ cx: 0.5, cy: t.clearCenterYRatio, w: t.position.maxWidthRatio });
+    // Another shape, or a box the user placed, is exactly what the template or the user says.
+    expect(ownBox(t, { width: 1080, height: 1080 }).cy).toBe(t.position.centerYRatio);
   });
   it("a drag moves the centre by the shares the pointer moved and keeps the width", () => {
     expect(moveBox({ cx: 0.5, cy: 0.5, w: 0.8 }, 0.1, -0.2)).toEqual({ cx: 0.6, cy: 0.3, w: 0.8 });
@@ -68,7 +70,7 @@ describe("keeping the biggest caption out of a platform's covered area", () => {
   });
   it("Grid (a crop) is fixed by moving toward the middle", () => {
     const z = zoneById("grid")!;
-    const fix = fixForZone(z, { cx: 0.5, cy: 0.05, w: 0.8 }, worst, { safeZone: { top: 0, bottom: 0, left: 0.05, right: 0.05 } });
+    const fix = fixForZone(z, { cx: 0.5, cy: 0.05, w: 0.8 }, worst, { ...t, safeZone: { top: 0, bottom: 0, left: 0.05, right: 0.05 } });
     expect(fix.ok).toBe(true);
     if (fix.ok) expect(fix.box.cy).toBeGreaterThan(0.1);
   });

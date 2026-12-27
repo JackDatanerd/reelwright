@@ -30,6 +30,29 @@ export const FONT_FAMILY_IDS: readonly FontFamilyId[] = FONT_FILES.map((f) => f.
 
 export const isFontFamilyId = (v: unknown): v is FontFamilyId => typeof v === "string" && (FONT_FAMILY_IDS as readonly string[]).includes(v);
 
+/**
+ * Two more bundled faces behind every caption font, so the preview and the export draw the same glyph for letters the
+ * main (basic Latin) file does not have. Each has its own family name: the canvas falls through the list per glyph.
+ */
+export const extFamily = (f: FontFile): string => `${f.family} Ext`;
+/** Accented Latin beyond Western Europe (ĩ ũ š ł ŋ ɛ ₦ ...). */
+export const extFile = (f: FontFile): string => f.file.replace("-latin-", "-latin-ext-");
+/** Emoji. Its own name, so an emoji font installed on the viewer's machine is never picked instead. */
+export const EMOJI_FONT = { family: "Reelwright Emoji", weight: 400, file: "noto-color-emoji-emoji-400-normal.woff2" } as const;
+/**
+ * For letters a template's own family does not have at all (Poppins has no ŋ or ₦, DM Serif no ũ, most have no ẹ or ọ):
+ * the same bundled faces on every machine, so the preview and the export pick the same ones and neither draws a box.
+ */
+export const FALLBACK_FONTS = [
+  { family: "Inter Ext", weight: 600, file: "inter-latin-ext-600-normal.woff2" },
+  { family: "Inter Viet", weight: 600, file: "inter-vietnamese-600-normal.woff2" },
+] as const;
+/** The bundled families behind `family`, in the order they are tried, as a CSS font list. */
+export const fontList = (family: string): string =>
+  [family, `${family} Ext`, ...FALLBACK_FONTS.map((f) => f.family), EMOJI_FONT.family].filter((f, i, all) => all.indexOf(f) === i).map((f) => `"${f}"`).join(", ");
+/** Does `text` need the emoji face? The browser loads that (large) file only then. */
+export const hasEmoji = (text: string): boolean => /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(text.replace(/[©®™]/gu, ""));
+
 /** The file to use for a family and wanted weight: the closest weight we have (each family has one today). */
 export function fontFileFor(id: FontFamilyId, weight: number): FontFile {
   const mine = FONT_FILES.filter((f) => f.id === id);
@@ -41,5 +64,5 @@ export function fontFileFor(id: FontFamilyId, weight: number): FontFile {
 /** CSS font value for the canvas, e.g. `800 84px "Montserrat", system-ui, ...`. */
 export function cssFont(id: FontFamilyId, weight: number, px: number): string {
   const f = fontFileFor(id, weight);
-  return `${f.weight} ${px}px "${f.family}", ${f.fallback}`;
+  return `${f.weight} ${px}px ${fontList(f.family)}, ${f.fallback}`;
 }

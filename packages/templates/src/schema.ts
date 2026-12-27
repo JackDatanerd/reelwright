@@ -45,6 +45,11 @@ export interface Template {
   };
   /** Shares of the frame kept clear for the app's own buttons and text. The caption block stays inside. */
   safeZone: { top: number; bottom: number; left: number; right: number };
+  /**
+   * Where a 9:16 caption the user has NOT placed goes: a centre line inside the area no platform covers
+   * (CLEAR_OF_PLATFORMS). A placed box, and the 4:5 and 1:1 shapes, use `position` and `safeZone` instead.
+   */
+  clearCenterYRatio: number;
   text: { case: CaseMode; punctuation: PunctuationMode };
   /** Feed the caption chunker (SPEC 5 "template limits"). */
   limits: { maxWords: number; maxChars: number; maxDurationMs: number; idealChars: number };
@@ -155,6 +160,8 @@ export function validateTemplate(raw: unknown): string[] {
   num("position.centerYRatio", pos.centerYRatio, BOUNDS.ratio);
   num("position.maxWidthRatio", pos.maxWidthRatio, BOUNDS.widthRatio);
   if (pos.centerXRatio !== undefined) num("position.centerXRatio", pos.centerXRatio, BOUNDS.ratio);
+
+  num("clearCenterYRatio", t.clearCenterYRatio, BOUNDS.ratio);
 
   const z = group("safeZone");
   for (const k of ["top", "bottom", "left", "right"]) num(`safeZone.${k}`, z[k], BOUNDS.zone);

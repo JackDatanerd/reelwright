@@ -24,12 +24,13 @@ export function drawEndCard(ctx: EndCardCtx, card: EndCard, size: Size, logo: Lo
 
   const scale = logo ? Math.min((width * 0.5) / logo.width, (height * 0.22) / logo.height) : 0;
   const logoH = logo ? logo.height * scale : 0;
-  const texts = card.lines.slice(0, 2).map((text, i) => {
+  const texts = card.lines.slice(0, 2).flatMap((text, i) => {
+    if (text === "") return [];
     let px = i === 0 ? 84 : 54;
     ctx.font = cssFont(family, weight, px);
     const w = ctx.measureText(text).width;
     if (w > width * 0.86) px = Math.floor((px * width * 0.86) / w);
-    return { text, px, colour: i === 0 ? card.text : card.accent };
+    return [{ text, px, colour: i === 0 ? card.text : card.accent }];
   });
   const gap = 56;
   const total = logoH + (logo && texts.length ? gap : 0) + texts.reduce((n, t) => n + t.px * 1.4, 0);

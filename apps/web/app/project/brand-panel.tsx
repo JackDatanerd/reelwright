@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { BRAND_LIMITS, endCardSpec, type Brand, type BrandChange, type BrandColors, type Project } from "@reelwright/core";
-import { FONT_FILES, resolveTemplate, type FontFamilyId } from "@reelwright/templates";
+import { FONT_FILES, hasEmoji, resolveTemplate, type FontFamilyId } from "@reelwright/templates";
 import { drawEndCard, type EndCardCtx } from "@reelwright/renderer";
 import { logoFromFile, saveBrand, savedBrand } from "../../lib/brand";
 import { supabase } from "../../lib/supabase";
-import { ensureTemplateFont } from "../../lib/fonts";
+import { ensureEmojiFont, ensureTemplateFont } from "../../lib/fonts";
 
 const COLORS: ReadonlyArray<{ key: keyof BrandColors; label: string; start: string }> = [
   { key: "text", label: "Text", start: "#ffffff" },
@@ -42,7 +42,10 @@ function EndCardStill({ brand, width, height }: { brand: Brand; width: number; h
       const ctx = live ? canvas.current?.getContext("2d") : null;
       if (ctx) drawEndCard(ctx as unknown as EndCardCtx, card, { width, height }, logo);
     };
-    void ensureTemplateFont({ ...base, font: { ...base.font, family: card.font as FontFamilyId, weight: 700 } }).then(() => {
+    void Promise.all([
+      ensureTemplateFont({ ...base, font: { ...base.font, family: card.font as FontFamilyId, weight: 700 } }),
+      hasEmoji(key) ? ensureEmojiFont() : true,
+    ]).then(() => {
       if (!card.logo) return paint(null);
       const image = new Image();
       image.onload = () => paint(image);
@@ -112,7 +115,7 @@ export function BrandPanel({ project, disabled, size, change }: BrandPanelProps)
           {brand.colors?.[c.key] !== undefined && <Swatch label={c.label} value={brand.colors[c.key]!} disabled={disabled} onPick={(v) => setColor(c.key, v)} />}
         </div>
       ))}
-      <p className="muted">Panel colours the end card, and the caption box of templates that have one.</p>
+      <p className="muted">Panel colours the end card, and the caption box of templates that have one. Outline does nothing on templates without one (Subtitle, Typewriter). If two colours would make captions unreadable, the one you did not pick is changed.</p>
 
       <label htmlFor="brand-font">Font</label>
       <select id="brand-font" value={brand.font ?? ""} disabled={disabled} onChange={(e) => change({ font: e.currentTarget.value || undefined })}>

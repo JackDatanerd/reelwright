@@ -1,4 +1,4 @@
-import type { Template } from "@reelwright/templates";
+import { placementFor, type Template } from "@reelwright/templates";
 
 // Session 7: where the words of a caption go. Pure: all measuring goes through `measure`, so the same
 // numbers come out in the browser, in Node (export, Session 8) and in tests with a fixed-width "font".
@@ -31,8 +31,10 @@ export interface CaptionLayout {
   lines: LinePlacement[];
   /** Everything that is painted for the caption: the text with its outline, or the box if there is one. */
   block: Block;
-  /** The text could not be made to fit the width or the safe zone even at the smallest size. */
+  /** The text could not be made to fit the safe zone even at the smallest size. */
   overflow: boolean;
+  /** A word was too long for one line even at the smallest size, so it is cut into pieces. */
+  brokenWord: boolean;
 }
 
 const EMPTY_BLOCK: Block = { left: 0, top: 0, right: 0, bottom: 0 };
@@ -40,15 +42,15 @@ const EMPTY_BLOCK: Block = { left: 0, top: 0, right: 0, bottom: 0 };
 /**
  * Lay out the words (already case- and punctuation-adjusted; "" means not shown).
  * Greedy wrap, centred. A word wider than a line shrinks the whole caption; so does a block taller than the
- * safe zone allows. Never smaller than the template's minPx. The block is then moved so it sits inside the
- * safe zone, as close to the template's centre line as it can.
+ * safe zone allows. Never smaller than the template's minPx: a word still too wide then is cut across lines rather than
+ * off the picture. The block is then moved inside the safe zone, as close to the wanted place as it can (placementFor).
  */
 export function layoutCaption(measure: Measure, texts: readonly string[], size: Size, t: Template): CaptionLayout {
   const items = texts.map((text, index) => ({ text, index })).filter((w) => w.text !== "");
-  if (items.length === 0) return { fontPx: t.font.px, step: t.font.px * t.lineHeight, lines: [], block: EMPTY_BLOCK, overflow: false };
+  if (items.length === 0) return { fontPx: t.font.px, step: t.font.px * t.lineHeight, lines: [], block: EMPTY_BLOCK, overflow: false, brokenWord: false };
 
-  const zone = t.safeZone;
-  const maxBlockW = Math.min(size.width * t.position.maxWidthRatio, size.width * (1 - 2 * Math.max(zone.left, zone.right)));
+  const { cx, cy, w: maxW, zone } = placementFor(t, size);
+  const maxBlockW = Math.min(size.width * maxW, size.width * (1 - zone.left - zone.right));
   // The box behind the word being spoken sticks out sideways by its padding; that room is part of the block,
   // so a boxed word at the start or end of a line still stays inside the safe zone.
   const wordBoxPadX = t.activeWord.mode === "box" ? t.activeWord.boxPadX : 0;
@@ -65,12 +67,18 @@ export function layoutCaption(measure: Measure, texts: readonly string[], size: 
     const space = measure(" ", px);
     const rows: Array<{ words: Array<{ index: number; text: string; width: number }>; width: number }> = [];
     let row: { words: Array<{ index: number; text: string; width: number }>; width: number } | null = null;
-    for (const w of items) {
+    let broke = false;
+    const pieces = items.flatMap((w) => {
+      if (px > t.font.minPx || measure(w.text, px) <= maxTextW) return [w];
+      broke = true;
+      return cutToFit(measure, w.text, px, maxTextW).map((text) => ({ text, index: w.index }));
+    });
+    for (const w of pieces) {
       const width = measure(w.text, px);
       if (row !== null && row.width + space + width <= maxTextW) { row.words.push({ ...w, width }); row.width += space + width; }
       else { row = { words: [{ ...w, width }], width }; rows.push(row); }
     }
-    return { rows, space, step: px * t.lineHeight };
+    return { rows, space, step: px * t.lineHeight, broke };
   };
 
   let w = wrap(fontPx);
@@ -84,17 +92,12 @@ export function layoutCaption(measure: Measure, texts: readonly string[], size: 
   const blockH = w.rows.length * w.step + 2 * padY;
   const minTop = size.height * zone.top;
   const maxTop = size.height * (1 - zone.bottom) - blockH;
-  const wanted = size.height * t.position.centerYRatio - blockH / 2;
+  const wanted = size.height * cy - blockH / 2;
   const top = maxTop >= minTop ? Math.min(maxTop, Math.max(minTop, wanted)) : minTop;
-  // Session 16: a moved block (centerXRatio set) is held inside the left and right safe margins. Without it the block is centred, exactly as before.
-  const cx = t.position.centerXRatio;
-  let left = (size.width - blockW) / 2;
-  if (cx !== undefined) {
-    const minLeft = size.width * zone.left;
-    const maxLeft = size.width * (1 - zone.right) - blockW;
-    const wantedLeft = size.width * cx - blockW / 2;
-    left = maxLeft >= minLeft ? Math.min(maxLeft, Math.max(minLeft, wantedLeft)) : minLeft;
-  }
+  // Held inside the left and right margins. With even margins and no placed box this is exactly centred.
+  const minLeft = size.width * zone.left;
+  const maxLeft = size.width * (1 - zone.right) - blockW;
+  const left = maxLeft >= minLeft ? Math.min(maxLeft, Math.max(minLeft, size.width * cx - blockW / 2)) : minLeft;
   const centreX = left + blockW / 2;
 
   const lines: LinePlacement[] = w.rows.map((r, i) => {
@@ -107,7 +110,22 @@ export function layoutCaption(measure: Measure, texts: readonly string[], size: 
     return { y: top + padY + (i + 0.5) * w.step, width: r.width, words };
   });
   const overflow = blockW > maxBlockW + 0.5 || blockH > availH + 0.5;
-  return { fontPx, step: w.step, lines, block: { left, top, right: left + blockW, bottom: top + blockH }, overflow };
+  return { fontPx, step: w.step, lines, block: { left, top, right: left + blockW, bottom: top + blockH }, overflow, brokenWord: w.broke };
+}
+
+/** Cut a word into the longest leading pieces that fit `max`, never splitting a letter from its accents or an emoji. */
+function cutToFit(measure: Measure, text: string, px: number, max: number): string[] {
+  const out: string[] = [];
+  let piece = "";
+  for (const g of graphemes(text)) {
+    if (piece !== "" && measure(piece + g, px) > max) { out.push(piece); piece = g; }
+    else piece += g;
+  }
+  if (piece !== "") out.push(piece);
+  return out;
+}
+function graphemes(text: string): string[] {
+  return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (s) => s.segment);
 }
 
 /** The word being spoken: the last word that has started by `timeMs`. -1 before the first word. */

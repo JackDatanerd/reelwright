@@ -112,6 +112,11 @@ async function ready() {
   await waitFor(() => expect(clips()).toHaveLength(1));
 }
 
+/** A project whose captions were put low, into what the platforms cover (where every template used to start). */
+const putLow = () => {
+  const p = setCaptionStyle(addTranscript(emptyProject(), "A", tokens).project, { templateId: "subtitle", box: { cx: 0.5, cy: 0.72, w: 0.88 } });
+  saved = { version: 1, document: serializeDocument({ ...p, version: 1 }) };
+};
 const zoneBtn = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}$`) });
 const doneExport = (docVersion = 1000) => ({ id: "e1", status: "done", attempts: 1, error: null, docVersion, durationMs: 2400, videoBytes: 1000, createdAt: "2026-12-21T10:00:00Z", finishedAt: "2026-12-21T10:01:00Z" });
 const hookPanel = () => screen.getByTestId("hook-checks");
@@ -215,6 +220,7 @@ describe("pacing, pre-flight and sound", { timeout: 20_000 }, () => {
   });
 
   it("the Reels safe-zone item fails at the template's own place and passes after 'Keep captions clear of Reels'", async () => {
+    putLow();
     await ready();
     const item = () => screen.getByTestId("preflight").querySelector("[data-check='zone-reels']") as HTMLElement;
     await waitFor(() => expect(item().dataset.status).toBe("fail"));

@@ -52,21 +52,26 @@ function roundRect(ctx: Ctx2D, x: number, y: number, w: number, h: number, radiu
  * A string that changes exactly when what is on screen would change: the words as shown, the template choice,
  * the word being spoken, and (only while it runs) the animation frame. Preview redraws when it changes.
  */
-export function paintKey(caption: RenderCaption | null, t: Template, timeMs: number): string {
+export function paintKey(caption: RenderCaption | null, t: Template, timeMs: number, opts: DrawOptions = {}): string {
   if (caption === null) return "";
   const elapsed = timeMs - caption.start;
-  const animating = t.animation.kind !== "none" && elapsed < t.animation.durationMs;
+  const animating = !opts.settled && t.animation.kind !== "none" && elapsed < t.animation.durationMs;
   const active = t.activeWord.mode === "none" ? -1 : activeWordIndex(caption.words, timeMs);
   const marks = caption.words.map((w) => (w.emphasis ? 1 : 0)).join("");
   const popping = t.emphasis?.pop ? caption.words.map((w) => (w.emphasis && timeMs > w.start && timeMs - w.start < STRESS_POP.durationMs ? Math.floor((timeMs - w.start) / 16) : "-")).join(",") : "-";
-  return [t.id, t.font.family, t.fill, t.stroke, t.box.fill, t.activeWord.fill, t.activeWord.boxFill, marks, t.emphasis?.fill ?? "-", popping, t.text.case, t.text.punctuation, t.position.centerXRatio ?? "-", t.position.centerYRatio, t.position.maxWidthRatio, caption.start, caption.words.map((w) => w.text).join(" "), active, animating ? Math.floor(Math.max(0, elapsed) / 16) : "-"].join("|");
+  return [t.id, t.font.family, t.fill, t.stroke, t.box.fill, t.activeWord.fill, t.activeWord.boxFill, marks, t.emphasis?.fill ?? "-", popping, t.text.case, t.text.punctuation, t.position.centerXRatio ?? "-", t.position.centerYRatio, t.position.maxWidthRatio, caption.start, caption.words.map((w) => w.text).join(" "), active, animating ? Math.floor(Math.max(0, elapsed) / 16) : "-", opts.settled ? "s" : "-"].join("|");
+}
+
+export interface DrawOptions {
+  /** Show the caption as it looks once its entrance is over: a paused preview must never be an empty first frame. */
+  settled?: boolean;
 }
 
 /**
  * Clear the frame and draw one caption (or nothing, for null) as it looks at `timeMs` on the timeline.
  * Always clears first, so a canvas shown over a video never keeps the previous caption.
  */
-export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Size, t: Template, timeMs: number = caption?.start ?? 0): CaptionLayout {
+export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Size, t: Template, timeMs: number = caption?.start ?? 0, opts: DrawOptions = {}): CaptionLayout {
   ctx.clearRect(0, 0, size.width, size.height);
   const none = (): CaptionLayout => layoutCaption(() => 0, [], size, t);
   if (caption === null) return none();
@@ -75,7 +80,7 @@ export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Siz
   const layout = layoutCaption((text, px) => { ctx.font = cssFont(t.font.family, t.font.weight, px); return ctx.measureText(text).width; }, texts, size, t);
   if (layout.lines.length === 0) return layout;
 
-  const paint = animationAt(t.animation, timeMs - caption.start);
+  const paint = opts.settled ? { alpha: 1, scale: 1 } : animationAt(t.animation, timeMs - caption.start);
   const active = t.activeWord.mode === "none" ? -1 : activeWordIndex(caption.words, timeMs);
   const { block } = layout;
 
@@ -137,15 +142,17 @@ export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Siz
  * safe-zone checks need the worst case, not the caption that happens to be on screen). Pure; `measure` is the same one
  * the drawing uses. null when no caption shows any word.
  */
-export function worstBlock(measure: Measure, captions: readonly RenderCaption[], size: Size, t: Template): { width: number; height: number } | null {
+export function worstBlock(measure: Measure, captions: readonly RenderCaption[], size: Size, t: Template): { width: number; height: number; /** Some word is split across lines. */ broken?: true } | null {
+  let broken = false;
   let width = 0;
   let height = 0;
   for (const c of captions) {
     const texts = displayWords(c.words.map((w) => w.text), t.text);
     const l = layoutCaption(measure, texts, size, t);
     if (l.lines.length === 0) continue;
+    broken ||= l.brokenWord;
     width = Math.max(width, l.block.right - l.block.left);
     height = Math.max(height, l.block.bottom - l.block.top);
   }
-  return width > 0 ? { width, height } : null;
+  return width > 0 ? { width, height, ...(broken ? { broken: true as const } : {}) } : null;
 }

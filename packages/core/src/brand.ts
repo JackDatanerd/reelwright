@@ -44,10 +44,40 @@ export function pngSize(url: string): { width: number; height: number } | null {
   return { width: u32(16), height: u32(20) };
 }
 
+function crc32(bytes: string, from: number, to: number): number {
+  let c = 0xffffffff;
+  for (let i = from; i < to; i++) {
+    c ^= bytes.charCodeAt(i);
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Is every chunk of the PNG whole (length and checksum), with picture data and an end? A header alone passes `pngSize`
+ * but cannot be drawn, and would fail every export of the project.
+ */
+function pngIntact(url: string): boolean {
+  let bytes: string;
+  try { bytes = atob(url.slice(PREFIX.length)); } catch { return false; }
+  const u32 = (at: number) => [0, 1, 2, 3].reduce((n, i) => n * 256 + bytes.charCodeAt(at + i), 0);
+  let data = false;
+  for (let at = 8; at + 12 <= bytes.length;) {
+    const length = u32(at);
+    const end = at + 8 + length;
+    if (end + 4 > bytes.length || crc32(bytes, at + 4, end) !== u32(end)) return false;
+    const type = bytes.slice(at + 4, at + 8);
+    if (type === "IDAT") data = true;
+    if (type === "IEND") return data;
+    at = end + 4;
+  }
+  return false;
+}
+
 export function isBrandLogo(v: unknown): v is string {
   if (typeof v !== "string" || v.length > BRAND_LIMITS.logoChars) return false;
   const s = pngSize(v);
-  return s !== null && s.width >= 1 && s.height >= 1 && s.width <= BRAND_LIMITS.logoPx && s.height <= BRAND_LIMITS.logoPx;
+  return s !== null && s.width >= 1 && s.height >= 1 && s.width <= BRAND_LIMITS.logoPx && s.height <= BRAND_LIMITS.logoPx && pngIntact(v);
 }
 
 /** Check and rebuild a brand from untrusted JSON. A string is the reason it was refused. */
@@ -129,10 +159,12 @@ export function readableOn(hex: string): "#000000" | "#ffffff" {
 export function endCardSpec(brand: Brand | undefined): EndCardSpec | null {
   if (!brand?.endCard) return null;
   const panel = brand.colors?.panel ?? "#0b0b0b";
+  const trimmed = brand.endCard.lines.map((l) => l.trim());
   const text = brand.colors?.text ?? readableOn(panel);
   return {
     ms: brand.endCard.ms,
-    lines: brand.endCard.lines.map((l) => l.trim()).filter(Boolean),
+    // By position: an empty headline must not promote the second line into its place. Empty lines at the end are dropped.
+    lines: trimmed.slice(0, trimmed.reduce((n, l, k) => (l === "" ? n : k + 1), 0)),
     panel,
     text,
     accent: brand.colors?.accent ?? text,

@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import type { Template } from "@reelwright/templates";
-import { ensureTemplateFont } from "./fonts";
+import { ensureEmojiFont, ensureTemplateFont } from "./fonts";
 
 /** Loads the font of the chosen template. `epoch` goes up each time a font becomes ready, so the canvas redraws with it. */
 export function useTemplateFont(t: Template): { epoch: number; problem: boolean; retry: () => void } {
@@ -17,4 +17,16 @@ export function useTemplateFont(t: Template): { epoch: number; problem: boolean;
   }, [family, weight, attempt]);
   const retry = useCallback(() => { setState((s) => ({ ...s, problem: false })); setAttempt((n) => n + 1); }, []);
   return { ...state, retry };
+}
+
+/** Loads the emoji face once it is needed. `epoch` goes up when it is ready. */
+export function useEmojiFont(needed: boolean): number {
+  const [epoch, setEpoch] = useState(0);
+  useEffect(() => {
+    if (!needed) return;
+    let live = true;
+    void ensureEmojiFont().then((ok) => { if (live && ok) setEpoch((n) => n + 1); });
+    return () => { live = false; };
+  }, [needed]);
+  return epoch;
 }

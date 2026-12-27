@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { RATIO_SIZE, buildExportPlan, parseDocument, type Project, type Ratio } from "@reelwright/core";
-import { captionOptionsOf, resolveTemplate, styleForRatio } from "@reelwright/templates";
+import { captionOptionsOf, placementFor, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import { FAKE } from "../playwright.config";
 import { fakeBackend } from "./fake-backend";
 
@@ -96,7 +96,7 @@ async function compare(page: Page, project: Project, ratio: Ratio, video: string
   // Kept for a person to look at: preview on the left, export on the right.
   writeFileSync(`test-results/ratios/${name}.gray`, Buffer.concat(Array.from({ length: h }, (_, y) => Buffer.concat([shown.subarray(y * w, (y + 1) * w), Buffer.alloc(8, 255), made.subarray(y * w, (y + 1) * w)]))));
   execFileSync("ffmpeg", ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${w * 2 + 8}x${h}`, "-i", `test-results/ratios/${name}.gray`, "-y", `test-results/ratios/${name}-pair.png`]);
-  const own = styleForRatio(project.captionStyle, ratio).box?.cy ?? resolveTemplate(project.captionStyle).position.centerYRatio;
+  const own = styleForRatio(project.captionStyle, ratio).box?.cy ?? placementFor(resolveTemplate(project.captionStyle), RATIO_SIZE[ratio]).cy;
   const band: [number, number] = [own - 0.08, own + 0.08];
   const whole = differ(shown, made, w, h), captioned = differ(shown, made, w, h, band), without = differ(shown, bare, w, h, band);
   console.log(`${name} ${w}x${h}: whole ${whole.toFixed(2)}, caption band ${captioned.toFixed(2)} (against an export without captions ${without.toFixed(2)})`);

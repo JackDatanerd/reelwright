@@ -14,7 +14,7 @@ import {
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
-  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId,
+  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor,
 } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
@@ -53,7 +53,7 @@ import { ReframePanel, type AutoState } from "./reframe-panel";
 import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
-import { useTemplateFont } from "../../lib/use-template-font";
+import { useEmojiFont, useTemplateFont } from "../../lib/use-template-font";
 import { BOX_TEXT, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
 import { BeatPanel } from "./beat-panel";
@@ -269,6 +269,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const template = useMemo(() => (dragBox ? resolveTemplate(styled(withBox(project?.captionStyle, dragBox, ratio))) : baseTemplate), [dragBox, baseTemplate, project?.captionStyle, ratio, styled]);
   const options = useMemo(() => captionOptionsOf(baseTemplate), [baseTemplate]);
   const font = useTemplateFont(baseTemplate);
+  // Any text in the project can carry emoji (captions, hooks, cover, end card). The face is big, so it loads only then.
+  const emojiNeeded = useMemo(() => hasEmoji(JSON.stringify(project ?? null)), [project]);
+  const fontEpoch = font.epoch + useEmojiFont(emojiNeeded);
   // "Listen" plays the project as it would be with one suggestion applied. Nothing is changed or saved.
   const [preview, setPreview] = useState<{ id: string; of: Project; project: Project } | null>(null);
   const previewing = preview && preview.of === project ? preview : null;
@@ -297,7 +300,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     fetchUrl: async (assetId) => (await api<{ videoUrl: string }>(`/api/assets/${assetId}/playback`)).videoUrl,
     activeOf: (f) => (f.clipId ? wordAtSource(clipIndex, f.clipId, f.srcMs)?.key ?? null : null),
     template,
-    renderEpoch: font.epoch,
+    renderEpoch: fontEpoch,
   });
   // Handlers run before the next render, so a move that needs the new segment list waits for it here.
   const afterSegments = useRef<(() => void) | null>(null);
@@ -472,15 +475,16 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // Session 16: caption box and safe zones. The box is a STYLE override (one undo step); zones are only a view.
   // The zone figures are measured on 9:16 screens, so they are offered for that shape only.
   const zone = zoneId && ratio === "9:16" ? zoneById(zoneId) ?? null : null;
+  const savedBox = useMemo(() => ownBox(baseTemplate, size), [baseTemplate, size]);
   const slowCaptions = useDeferredValue(captions);
-  const worstNow = useMemo(() => worstBlock(makeMeasure(baseTemplate), slowCaptions, size, baseTemplate), [slowCaptions, baseTemplate, font.epoch, size]);
-  const boxNow = useMemo(() => ownBox(baseTemplate), [baseTemplate]);
+  const worstNow = useMemo(() => worstBlock(makeMeasure(baseTemplate), slowCaptions, size, baseTemplate), [slowCaptions, baseTemplate, fontEpoch, size]);
   const boxIsSet = (ratio === "9:16" ? normalizeCaptionStyle(project?.captionStyle).box : normalizeCaptionStyle(project?.captionStyle).boxes?.[ratio]) !== undefined;
   const commitBox = useCallback((b: CaptionBox) => chooseStyle(withBox(history?.present.captionStyle, b, ratio)), [chooseStyle, history, ratio]);
   // The frame and every move of it start from where the caption on screen really is, so each press is seen.
+  // An untouched default is drawn inside the clear margins; anything the user moves, inside the template's own.
   const screenBlock = player.block ? { width: (player.block.right - player.block.left) / size.width, height: (player.block.bottom - player.block.top) / size.height } : null;
   const holdCaption = (b: CaptionBox) => holdBox(b, baseTemplate.safeZone, screenBlock);
-  const boxShown = holdCaption(boxNow);
+  const boxShown = holdBox(savedBox, placementFor(baseTemplate, size).zone, screenBlock);
   const nudgeCaption = (d: Dir) => {
     const next = holdCaption(nudgeBox(boxShown, d));
     if (next.cx !== boxShown.cx || next.cy !== boxShown.cy || next.w !== boxShown.w) commitBox(next);
@@ -490,13 +494,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (!zone) return;
     const worst = worstBlock(makeMeasure(baseTemplate), captions, size, baseTemplate);
     if (!worst) { setNote("There are no captions to place yet."); return; }
-    const fix = fixForZone(zone, boxNow, worst, baseTemplate);
+    const fix = fixForZone(zone, savedBox, worst, baseTemplate);
     if (!fix.ok) { setNote(BOX_TEXT.tooBig); return; }
-    if (fix.box.cx === boxNow.cx && fix.box.cy === boxNow.cy && fix.box.w === boxNow.w) { setNote(BOX_TEXT.alreadyClear(zone.label)); return; }
+    if (fix.box.cx === savedBox.cx && fix.box.cy === savedBox.cy && fix.box.w === savedBox.w) { setNote(BOX_TEXT.alreadyClear(zone.label)); return; }
     commitBox(fix.box);
     setNote(BOX_TEXT.fixed(zone.label));
-  }, [zone, captions, baseTemplate, boxNow, commitBox, size]);
-  const zoneProblem = zone && worstNow ? touchesZone(zone, boxNow, worstNow, baseTemplate) : false;
+  }, [zone, captions, baseTemplate, savedBox, commitBox, size]);
+  const zoneProblem = zone && worstNow ? touchesZone(zone, savedBox, worstNow, baseTemplate) : false;
 
   // Checks (Session 16, SPEC 13.2): rules with numbers; whatever has to be measured from the video is measured here in the browser.
   const [measured, setMeasured] = useState<Measured>({ why: {} });
@@ -527,9 +531,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
     pausesLeft: cleanupLeft.filter((x) => x.kind === "pause").length,
     durationMs: segments.length ? segments[segments.length - 1]!.tlEnd + (project ? endCardMs(project) : 0) : 0,
-    platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, boxNow, worstNow, baseTemplate) : null })),
+    platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, savedBox, worstNow, baseTemplate) : null })),
     ...(project && !raw ? { title: project.publish?.title ?? "" } : {}),
-  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, boxNow, baseTemplate, ratio, project?.brand, project?.publish?.title, raw]);
+    captionsCut: worstNow?.broken === true,
+  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, savedBox, baseTemplate, ratio, project?.brand, project?.publish?.title, raw]);
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
   const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
   // The picture at the playhead: which video, which moment, and how it is framed.
@@ -1204,7 +1209,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       )}
 
       {labOpen && history && (
-        <HookLab project={history.present} videos={videos.filter((v) => v.status === "ready")} beats={beats} fontEpoch={font.epoch} ratio={ratio}
+        <HookLab project={history.present} videos={videos.filter((v) => v.status === "ready")} beats={beats} fontEpoch={fontEpoch} ratio={ratio}
           saved={save === "saved"} savedVersion={() => saver.current?.version() ?? null} exports={openingExports}
           onUse={useOpening} onPreview={previewOpening} onClose={() => setLabOpen(false)} picks={labPicks} setPicks={setLabPicks} />
       )}
@@ -1212,7 +1217,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       {postOpen && history && (
         <PostScreen projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
           whyNot={derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
-          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={font.epoch} onMeasured={setLastExport} onChange={changePublish} onClose={closePost} />
+          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={fontEpoch} onMeasured={setLastExport} onChange={changePublish} onClose={closePost} />
       )}
 
       <div className="cols">

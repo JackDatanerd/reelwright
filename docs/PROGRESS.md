@@ -1,3 +1,17 @@
+# Caption drawing (audit of Section 14, round 1)
+
+No migration. Redeploy the web app and the media-worker image (new font files, core changed).
+
+Fixed: the default caption place of all eight templates reached into what Reels, TikTok and Shorts cover; brand colours could make captions or the spoken word invisible; letters such as ĩ ũ š ł ŋ ₦ ẹ ọ and emoji were not in any bundled font; a paused preview could show nothing on a caption's first instant; a very long word ran off the picture; title case made "3Rd"; strip punctuation ate ".5", ".NET" and "students'"; an empty end card headline moved the second line up; a damaged logo was accepted and then failed every export; CI could skip the pixel check without saying so.
+
+Outside this section: splitting a line next to a shortened pause could be refused by a 1 ms difference; three tests were failing or flaky on main (split property, sound hit point, caption drag).
+
+Changed, TELL ME IF NOT WANTED: 9:16 captions nobody has moved now sit higher and are wrapped narrower, and wide ones sit left of centre to clear TikTok's buttons. This includes existing projects. Captions you placed yourself, and 4:5 and 1:1, do not move.
+
+Not verified: the Docker image; a real phone. Scripts beyond Latin (Arabic, Ethiopic, Chinese) are still not supported.
+
+Your checks: (1) open an old project: the captions sit clear with each platform overlay on; (2) export a line with an emoji and a ₦ and compare with the preview.
+
 # Web saving and data (audit of Section 15, round 1)
 
 Run the migration `20270102000100_resumable_uploads.sql` FIRST (the staging deploy refuses without it), then deploy

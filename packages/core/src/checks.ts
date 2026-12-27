@@ -209,6 +209,8 @@ export interface PreflightInput {
   platforms: ReadonlyArray<{ id: string; label: string; maxSeconds: number | null; captionsTouch: boolean | null }>;
   /** The title prepared for posting. Left out = not asked about (the posting screen has its own check). */
   title?: string;
+  /** Some word is too long for one line and is split. Reported only when true. */
+  captionsCut?: boolean;
 }
 
 export function preflight(i: PreflightInput): Check[] {
@@ -219,6 +221,7 @@ export function preflight(i: PreflightInput): Check[] {
   out.push(i.pausesLeft === 0
     ? { id: "pauses", label: "Long pauses", status: "pass", detail: "No long pauses left that clean-up would shorten." }
     : { id: "pauses", label: "Long pauses", status: "fail", detail: `${i.pausesLeft} long pause${i.pausesLeft === 1 ? "" : "s"} left (clean-up can shorten them).` });
+  if (i.captionsCut) out.push({ id: "long-word", label: "Words that fit on a line", status: "fail", detail: "A word is too long for one line, so it is split across lines. Edit the word, or make the caption box wider." });
   for (const p of i.platforms) {
     if (p.captionsTouch === null) out.push({ id: `zone-${p.id}`, label: `Captions clear of ${p.label}`, status: "unknown", detail: "There are no captions to check." });
     else out.push({ id: `zone-${p.id}`, label: `Captions clear of ${p.label}`, status: p.captionsTouch ? "fail" : "pass", detail: p.captionsTouch ? `The longest caption reaches into the area ${p.label} covers.` : `Every caption stays clear of the area ${p.label} covers.` });

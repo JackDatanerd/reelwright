@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { BRAND_LIMITS, addTranscript, brandedStyle, buildExportPlan, emptyProject, endCardSpec, isBrandLogo, parseBrand, parseDocument, parseExportPlan, readableOn, renderKey, serializeDocument, setBrand, type Project } from "../src";
 
 /** A PNG data URL with this size in its header (only the header is read). */
-const png = (w: number, h: number) => `data:image/png;base64,${Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, w >> 24, w >> 16 & 255, w >> 8 & 255, w & 255, h >> 24, h >> 16 & 255, h >> 8 & 255, h & 255, 8, 6, 0, 0, 0, 0, 0, 0, 0]).toString("base64")}`;
+/** A whole PNG (chunks with their CRCs), so the logo check sees a file the exporter could really open. */
+const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) { c ^= x; for (let i = 0; i < 8; i++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return (c ^ 0xffffffff) >>> 0; };
+const chunk = (type: string, data: number[]) => { const body = Buffer.from([...type].map((c) => c.charCodeAt(0)).concat(data)); const out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc(body), body.length + 4); return out; };
+const u32 = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const png = (w: number, h: number) => `data:image/png;base64,${Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", [...u32(w), ...u32(h), 8, 6, 0, 0, 0]), chunk("IDAT", [120, 156, 3, 0, 0, 0, 0, 1]), chunk("IEND", [])]).toString("base64")}`;
 const words = [["one", 200, 600], ["two", 600, 1000]] as const;
 const base = (): Project => addTranscript(emptyProject(), "A", words.map(([text, start, end], i) => ({ id: `A-w${i}`, assetId: "A", kind: "word" as const, text, start, end }))).project;
 const full = { colors: { text: "#FFFFFF", accent: "#ff0000", outline: "#000000", panel: "#102030" }, font: "anton", logo: png(200, 100), endCard: { lines: ["Saltern", "@saltern"], ms: 2000 } };

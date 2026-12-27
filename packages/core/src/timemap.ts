@@ -96,9 +96,13 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
   const cuts: Array<[number, number]> = holes.map(([rawStart, rawEnd]) => {
     const most = Math.min(paddingMs, Math.floor((rawEnd - rawStart) / 4));
     // How much silence is already kept between the cut and the word beside it.
+    // A half of a split line reaches into a pause whose other side is in the other half. The silence there runs on to the
+    // next word in the video, as it did before the split; measuring only to the reach would pad the cut differently and
+    // make an exact split impossible.
     let before = spanStart;
+    if (clip.spanStart !== undefined && !words.some((w) => w.end <= rawStart)) before = sourceWord(p, clip, rawStart, -1)?.end ?? spanStart;
     for (const w of words) if (w.end <= rawStart) before = Math.max(before, w.end);
-    const after = words.find((w) => w.start >= rawEnd)?.start ?? spanEnd;
+    const after = words.find((w) => w.start >= rawEnd)?.start ?? (clip.spanEnd !== undefined ? sourceWord(p, clip, rawEnd, 1)?.start : undefined) ?? spanEnd;
     const pad = (quiet: number) => Math.max(0, Math.min(most, paddingMs - quiet));
     return [
       rawStart > spanStart ? rawStart + pad(rawStart - before) : rawStart,
@@ -134,6 +138,16 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
     });
   }
   return out;
+}
+
+/** The nearest word of the clip's video, in or outside the clip, that ends by `at` (dir -1) or starts from it (dir 1). */
+function sourceWord(p: Project, clip: Clip, at: number, dir: 1 | -1): Token | undefined {
+  let best: Token | undefined;
+  for (const t of p.tokens) {
+    if (t.kind !== "word" || t.assetId !== clip.assetId) continue;
+    if (dir === 1 ? t.start >= at && (!best || t.start < best.start) : t.end <= at && (!best || t.end > best.end)) best = t;
+  }
+  return best;
 }
 
 /** The source spans one clip plays, in order. */

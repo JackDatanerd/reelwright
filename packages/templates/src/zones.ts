@@ -108,6 +108,20 @@ const TABLE: readonly PlatformZone[] = [
 export const ZONES: readonly PlatformZone[] = TABLE;
 export const zoneById = (id: unknown): PlatformZone | undefined => TABLE.find((z) => z.id === id);
 
+/**
+ * The part of a 9:16 frame that no platform's screen covers: the largest inset of every "ui" entry, with the button
+ * columns (`blocks`) counted as part of the right margin. Default caption placement is held inside it (SPEC 13.3).
+ */
+export const CLEAR_OF_PLATFORMS: { readonly top: number; readonly bottom: number; readonly left: number; readonly right: number } = (() => {
+  const ui = TABLE.filter((z) => z.kind === "ui");
+  return Object.freeze({
+    top: Math.max(...ui.map((z) => z.inset.top)),
+    bottom: Math.max(...ui.map((z) => z.inset.bottom)),
+    left: Math.max(...ui.map((z) => z.inset.left)),
+    right: Math.round(Math.max(...ui.flatMap((z) => [z.inset.right, ...z.blocks.map((b) => 1 - b.x)])) * 10000) / 10000,
+  });
+})();
+
 /** What is kept clear, as rectangles of the frame (shares), for the overlay. The same numbers the checks use. */
 export function coveredRects(z: PlatformZone, frameW = 1080, frameH = 1920): Rect[] {
   if (z.kind === "crop") {

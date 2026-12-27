@@ -6,7 +6,7 @@
 import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { addTranscript, buildTokens, emptyProject, serializeDocument, setCaptionStyle, type Token } from "@reelwright/core";
-import { ZONES, coveredRects, resolveTemplate, zoneById } from "@reelwright/templates";
+import { CLEAR_OF_PLATFORMS, ZONES, coveredRects, resolveTemplate, zoneById } from "@reelwright/templates";
 
 
 const WORDS = ["one", "two", "three", "four", "five", "six"];
@@ -94,6 +94,11 @@ async function ready() {
   await waitFor(() => expect(clips()).toHaveLength(1));
 }
 
+/** A project whose captions were put low, into what the platforms cover (where every template used to start). */
+const putLow = () => {
+  const p = setCaptionStyle(addTranscript(emptyProject(), "A", tokens).project, { templateId: "subtitle", box: { cx: 0.5, cy: 0.72, w: 0.88 } });
+  saved = { version: 1, document: serializeDocument({ ...p, version: 1 }) };
+};
 const zoneButton = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}$`) });
 const overlay = () => document.querySelector<HTMLElement>("[data-testid='zone-overlay']");
 const rectsOf = () => Array.from(document.querySelectorAll<HTMLElement>(".zone-rect")).map((r) => r.dataset.rect!);
@@ -164,7 +169,10 @@ describe("the caption box (a style, never a transcript edit)", () => {
     await ready();
     const [cx, cy, w] = boxOf();
     const t = resolveTemplate({ templateId: "subtitle" });
-    expect([cx, cy, w]).toEqual([0.5, t.position.centerYRatio, t.position.maxWidthRatio]);
+    // The default clears every platform: higher than the margins alone, narrower, and left of the button column.
+    expect(cy).toBeCloseTo(t.clearCenterYRatio, 3);
+    expect(w).toBeCloseTo(1 - CLEAR_OF_PLATFORMS.left - CLEAR_OF_PLATFORMS.right, 3);
+    expect(cx).toBeLessThanOrEqual(0.5);
   });
 
   it("Up moves it by 1 % and is ONE undo step that goes back to the template's own place", async () => {
@@ -172,7 +180,7 @@ describe("the caption box (a style, never a transcript edit)", () => {
     const before = boxOf();
     nudge("Up");
     expect(boxOf()[1]).toBeCloseTo(before[1] - 0.01, 6);
-    await waitFor(() => expect(savedStyle()?.box).toEqual({ cx: 0.5, cy: before[1] - 0.01, w: before[2] }), { timeout: 8000 });
+    await waitFor(() => expect(savedStyle()?.box).toEqual({ cx: before[0], cy: before[1] - 0.01, w: before[2] }), { timeout: 8000 });
     undo();
     expect(boxOf()).toEqual(before);
     expect(screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled")).toBe(true); // that was the only step
@@ -202,8 +210,9 @@ describe("the caption box (a style, never a transcript edit)", () => {
     expect(boxOf()[1]).toBeCloseTo(start[1] + 0.01, 6);
     fireEvent.keyDown(frame(), { key: "ArrowRight", shiftKey: true });
     // this long caption can only go a little way right: the box stops where the text does
-    expect(boxOf()[0]).toBeGreaterThan(0.5);
-    expect(boxOf()[0]).toBeLessThan(0.55);
+    expect(boxOf()[0]).toBeGreaterThan(start[0]);
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(frame(), { key: "ArrowRight", shiftKey: true });
+    expect(boxOf()[0]).toBeLessThan(start[0] + 0.25);
     const edge = boxOf();
     fireEvent.keyDown(frame(), { key: "ArrowRight" });
     expect(boxOf()).toEqual(edge);
@@ -267,7 +276,16 @@ describe("the caption box (a style, never a transcript edit)", () => {
 });
 
 describe("keeping captions clear of a platform", () => {
+  it("an untouched default reaches into no platform's covered area", async () => {
+    await ready();
+    for (const z of ZONES.filter((x) => x.kind === "ui")) {
+      fireEvent.click(zoneButton(z.label));
+      expect(screen.queryByTestId("zone-warning"), z.id).toBeNull();
+    }
+  });
+
   it("warns when the longest caption reaches into the covered area, and one button fixes it in one undo step", async () => {
+    putLow();
     await ready();
     fireEvent.click(zoneButton("Reels"));
     expect(screen.getByTestId("zone-warning").textContent).toMatch(/Reels/);
@@ -286,6 +304,7 @@ describe("keeping captions clear of a platform", () => {
     const narrowed: string[] = [];
     for (const z of ZONES.filter((x) => x.kind === "ui")) {
       cleanup();
+      putLow();
       await ready();
       fireEvent.click(zoneButton(z.label));
       const keep = () => fireEvent.click(screen.getByRole("button", { name: new RegExp(`Keep captions clear of ${z.label}`) }));

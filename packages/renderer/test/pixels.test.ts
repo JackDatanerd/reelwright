@@ -1,7 +1,7 @@
 import { createCanvas, GlobalFonts } from "@napi-rs/canvas";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { FONT_FILES, TEMPLATES } from "@reelwright/templates";
+import { FONT_FILES, TEMPLATES, placementFor } from "@reelwright/templates";
 import { OUTPUT_SIZE, drawCaption, layoutCaption, type Ctx2D } from "../src";
 import { cap, tpl } from "./helpers";
 
@@ -45,11 +45,13 @@ describe("drawCaption (real pixels, real fonts)", () => {
       expect(b.maxX).toBeLessThanOrEqual(Math.ceil(layout.block.right) + 2);
       expect(b.minY).toBeGreaterThanOrEqual(Math.floor(layout.block.top) - 2);
       expect(b.maxY).toBeLessThanOrEqual(Math.ceil(layout.block.bottom) + 2);
-      expect(b.minX).toBeGreaterThanOrEqual(W * t.safeZone.left - 2);
-      expect(b.maxX).toBeLessThanOrEqual(W * (1 - t.safeZone.right) + 2);
-      expect(b.minY).toBeGreaterThanOrEqual(H * t.safeZone.top - 2);
-      expect(b.maxY).toBeLessThanOrEqual(H * (1 - t.safeZone.bottom) + 2);
-      expect(Math.abs((b.minX + b.maxX) / 2 - W / 2)).toBeLessThan(12);
+      const zone = placementFor(t).zone;
+      expect(b.minX).toBeGreaterThanOrEqual(W * zone.left - 2);
+      expect(b.maxX).toBeLessThanOrEqual(W * (1 - zone.right) + 2);
+      expect(b.minY).toBeGreaterThanOrEqual(H * zone.top - 2);
+      expect(b.maxY).toBeLessThanOrEqual(H * (1 - zone.bottom) + 2);
+      const half = (layout.block.right - layout.block.left) / 2;
+      expect(Math.abs((b.minX + b.maxX) / 2 - Math.min(W * (1 - zone.right) - half, Math.max(W * zone.left + half, W / 2)))).toBeLessThan(12);
     });
   }
   it("is the same picture every time (no randomness, nothing left over from before)", () => {

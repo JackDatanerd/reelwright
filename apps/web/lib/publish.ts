@@ -3,7 +3,7 @@ import {brandedStyle, endCardMs,
   PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, suggestCleanup,
   type Check, type ExportLoudness, type Ratio, type PostPlatform, type Project, type Publish,
 } from "@reelwright/core";
-import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
+import { fontList, captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { makeMeasure, ownBox, touchesZone } from "./caption-box";
 
@@ -43,6 +43,7 @@ export function postProjectChecks(project: Project, platform: PostPlatform): Che
     pausesLeft: left.filter((x) => x.kind === "pause").length,
     durationMs: createTimeMap(project).duration + endCardMs(project),
     platforms: [{ id: zone.id, label: zone.label, maxSeconds: zone.maxSeconds ?? null, captionsTouch: worst ? touchesZone(zone, ownBox(template), worst, template) : null }],
+    captionsCut: worst?.broken === true,
   });
 }
 
@@ -119,7 +120,7 @@ export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, fam
   let size: number = COVER.size;
   let lines: string[] = [];
   for (;;) {
-    ctx.font = `${weight} ${size}px "${family}", sans-serif`;
+    ctx.font = `${weight} ${size}px ${fontList(family)}, sans-serif`;
     const measure = (s: string) => ctx.measureText(s).width;
     lines = wrapTitle(measure, size <= COVER.breakAt ? breakWords(measure, title, COVER.width) : title, COVER.width);
     const fits = lines.length <= COVER.maxLines && lines.every((l) => ctx.measureText(l).width <= COVER.width);

@@ -59,12 +59,11 @@ test("a real mouse drag moves the caption on the canvas by the distance dragged,
   const f = (await frame(page).boundingBox())!;
   await page.mouse.move(f.x + f.width / 2, f.y + f.height / 2);
   await page.mouse.down();
-  for (let i = 1; i <= 12; i++) await page.mouse.move(f.x + f.width / 2 - i * 4, f.y + f.height / 2 - i * 10, { steps: 2 });
+  // Only a little sideways: this caption is wide, and the box stops where the text reaches the side margin.
+  for (let i = 1; i <= 12; i++) await page.mouse.move(f.x + f.width / 2 - i, f.y + f.height / 2 - i * 10, { steps: 2 });
   await page.mouse.up();
   const [cx1, cy1] = await boxOf(page);
-  // Sideways the box stops where the widest caption meets the template's margin (holdBox), so it may move less.
-  expect(cx1 - cx0).toBeLessThan(0);
-  expect(cx1 - cx0).toBeGreaterThanOrEqual(-48 / s.width - 0.005);
+  expect(cx1 - cx0).toBeCloseTo(-12 / s.width, 2);
   expect(cy1 - cy0).toBeCloseTo(-120 / s.height, 2);
   await expect.poll(async () => (await ink(page)).box?.top ?? 1).toBeLessThan(before.box!.top - 0.04);
   const after = (await ink(page)).box!;
@@ -93,8 +92,10 @@ test("'Keep captions clear' leaves no painted caption pixel inside any hatched a
   const z = zoneById("reels")!;
   await page.getByRole("group", { name: "Safe zones" }).getByRole("button", { name: "Reels", exact: true }).click();
   const inside = (pts: Array<[number, number]>) => pts.filter(([x, y]) => coveredRects(z).some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)).length;
-  const before = await ink(page);
-  expect(inside(before.pts), "the template's usual place reaches into the Reels area").toBeGreaterThan(0);
+  expect(inside((await ink(page)).pts), "the template's usual place is already clear").toBe(0);
+  // The person moves the caption low, into what Reels covers.
+  for (let i = 0; i < 3; i++) await frame(page).press("Shift+ArrowDown");
+  await expect.poll(async () => inside((await ink(page)).pts)).toBeGreaterThan(0);
   await page.getByRole("button", { name: /Keep captions clear of Reels/ }).click();
   await expect(page.getByTestId("zone-ok")).toBeVisible();
   const after = await ink(page);

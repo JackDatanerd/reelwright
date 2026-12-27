@@ -236,6 +236,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
       setBuffering(false);
     };
     document.addEventListener("visibilitychange", onHidden);
+    let placed = "";
     const ctx = canvas.current?.getContext("2d") ?? null;
     const frame = () => {
       const f = c.tick();
@@ -277,12 +278,17 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         const cap = captionAt(caps, f.timelineMs);
         // Redraw only when what is on screen changes: other words, another template, a new spoken word, a frame of
         // the pop-in, or the font becoming ready.
-        const key = `${paintKey(cap, tpl, f.timelineMs)}#${epoch}#${shape.height}`;
+        // Paused, the caption is shown settled: parking on its first instant must not show an empty picture.
+        const opts = { settled: !f.playing };
+        const key = `${paintKey(cap, tpl, f.timelineMs, opts)}#${epoch}#${shape.height}`;
         if (ctx && key !== drawn.current) {
           // A block measured in another shape says nothing about this one.
-          if (!drawn.current.endsWith(`#${shape.height}`)) setBlock(null);
+          // Nor does one laid out for another template or caption box.
+          const place = `${tpl.id}|${tpl.position.centerXRatio}|${tpl.position.centerYRatio}|${tpl.position.maxWidthRatio}`;
+          if (!drawn.current.endsWith(`#${shape.height}`) || place !== placed) setBlock(null);
+          placed = place;
           drawn.current = key;
-          const laid = drawCaption(ctx as unknown as Ctx2D, cap, shape, tpl, f.timelineMs);
+          const laid = drawCaption(ctx as unknown as Ctx2D, cap, shape, tpl, f.timelineMs, opts);
           if (laid.lines.length > 0) { const b = laid.block; setBlock((o) => (o && o.left === b.left && o.top === b.top && o.right === b.right && o.bottom === b.bottom ? o : { ...b })); }
           canvas.current!.dataset.caption = cap?.text ?? ""; // the words on screen, readable by browser tests
           canvas.current!.dataset.template = tpl.id;

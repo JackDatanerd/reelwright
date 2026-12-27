@@ -68,6 +68,16 @@ describe("cuts and split halves", () => {
     expect(tried).toBeGreaterThan(2000);
   });
 
+  it("splits between kept words when a shortened pause and very short cut words lie between them", () => {
+    let p = whole(projectFrom([["w", 0, 20], ["w", 47, 106], ["g", 106, 357], ["w", 357, 377], ["w", 443, 463], ["g", 463, 483], ["g", 483, 503]]));
+    p = tightenPauses(p, "c", [p.tokens[2]!.id]);
+    p = removeTokens(p, "c", [p.tokens[1]!.id, p.tokens[3]!.id]);
+    const r = splitClip(p, "c", p.tokens[4]!.id, "d");
+    expect(r.note).toBeUndefined();
+    expect(heard(r.project)).toEqual(heard(p));
+    expect(createTimeMap(joinClips(r.project, "c").project).segments).toEqual(createTimeMap(p).segments);
+  });
+
   it("never plays the same sound twice after a cut at a split is brought back", () => {
     let p = whole(projectFrom([["w", 0, 400], ["w", 400, 700], ["w", 700, 1100]]));
     p = removeTokens(p, "c", ["t1"]);

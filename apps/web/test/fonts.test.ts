@@ -18,22 +18,23 @@ describe("ensureTemplateFont", () => {
   it("loads the template's own font file from /fonts and adds it once it is ready", async () => {
     const { api, log } = fake();
     expect(await ensureTemplateFont(resolveTemplate({ templateId: "first-pop" }), api)).toBe(true);
-    expect(log).toEqual(["load Montserrat 800 /fonts/montserrat-latin-800-normal.woff2", "add"]);
+    // The extended Latin face comes with it, for the letters the main file does not have.
+    expect(log).toEqual(["load Montserrat 800 /fonts/montserrat-latin-800-normal.woff2", "load Montserrat Ext 800 /fonts/montserrat-latin-ext-800-normal.woff2", "load Inter Ext 600 /fonts/inter-latin-ext-600-normal.woff2", "load Inter Viet 600 /fonts/inter-vietnamese-600-normal.woff2", "add", "add", "add", "add"]);
   });
   it("loads a font only once, however many times it is asked, even at the same moment", async () => {
     const { api, log } = fake();
     const t = resolveTemplate({ templateId: "boxed-word" });
     await Promise.all([ensureTemplateFont(t, api), ensureTemplateFont(t, api)]);
     await ensureTemplateFont(t, api);
-    expect(log.filter((l) => l.startsWith("load"))).toHaveLength(1);
+    expect(log.filter((l) => l.startsWith("load"))).toHaveLength(4);
   });
   it("does not add a font that failed to load, answers false, and tries again next time", async () => {
     const { api, log } = fake(1);
     const t = resolveTemplate({ templateId: "subtitle" });
     expect(await ensureTemplateFont(t, api)).toBe(false);
-    expect(log).not.toContain("add");
+    expect(log.filter((l) => l === "add")).toHaveLength(2); // the other faces did load (Inter is its own fallback, so there are three)
     expect(await ensureTemplateFont(t, api)).toBe(true);
-    expect(log.filter((l) => l.startsWith("load"))).toHaveLength(2);
+    expect(log.filter((l) => l.startsWith("load"))).toHaveLength(4); // only the failed one is asked again
   });
   it("has nothing to do where the browser has no font API (tests, old browsers): ready, no error", async () => {
     expect(await ensureTemplateFont(resolveTemplate({}), null)).toBe(true);

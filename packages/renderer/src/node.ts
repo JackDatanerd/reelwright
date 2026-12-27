@@ -1,6 +1,6 @@
 import { createCanvas, loadImage, GlobalFonts, type Canvas } from "@napi-rs/canvas";
 import { join } from "node:path";
-import { FONT_FILES, resolveTemplate, type Template } from "@reelwright/templates";
+import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, extFamily, extFile, resolveTemplate, type Template } from "@reelwright/templates";
 import { OUTPUT_SIZE, type RenderCaption, type Size } from "./layout";
 import { drawCaption, paintKey, type Ctx2D } from "./draw";
 import { drawEndCard, type EndCard, type EndCardCtx } from "./end-card";
@@ -11,8 +11,9 @@ import { drawEndCard, type EndCard, type EndCardCtx } from "./end-card";
 
 /** Register the bundled caption fonts with the Node canvas. Throws if one is missing or cannot be read. */
 export function registerFonts(fontDir: string): void {
-  for (const f of FONT_FILES) {
-    if (!GlobalFonts.registerFromPath(join(fontDir, f.file), f.family)) throw new Error(`font_failed: ${f.file}`);
+  const faces = [...FONT_FILES.flatMap((f) => [[f.file, f.family], [extFile(f), extFamily(f)]]), ...FALLBACK_FONTS.map((f) => [f.file, f.family]), [EMOJI_FONT.file, EMOJI_FONT.family]] as [string, string][];
+  for (const [file, family] of faces) {
+    if (!GlobalFonts.registerFromPath(join(fontDir, file), family)) throw new Error(`font_failed: ${file}`);
   }
 }
 

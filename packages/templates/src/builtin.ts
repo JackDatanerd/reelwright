@@ -3,8 +3,8 @@ import type { Template } from "./schema";
 // The three templates of Session 7 (SPEC 7: "First Pop Highlight, Boxed Word, Subtitle; later eight") and the five
 // of Session 13 that make up the eight (their names and looks are mine too: the SPEC names only the first three).
 // The names come from the SPEC; the looks below are my reading of them, not a copy of any product.
-// Frame is 1080x1920. Safe-zone numbers are ESTIMATES of the share of the screen that phone apps cover with
-// their own buttons and text; no platform publishes one exact figure, so they are tunable here.
+// Frame is 1080x1920. `safeZone` is the outer limit for a box the user places (and for 4:5 and 1:1). A 9:16 caption
+// the user has not placed is held inside the stricter area of the zone table instead (`clearCenterYRatio`, zones.ts).
 
 const SAFE = { top: 0.12, bottom: 0.2, left: 0.06, right: 0.06 } as const;
 
@@ -26,6 +26,7 @@ const firstPop: Template = {
   activeWord: { mode: "color", fill: "#ffd60a", boxFill: "#000000", boxPadX: 0, boxRadius: 0 },
   position: { centerYRatio: 0.62, maxWidthRatio: 0.86 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.58,
   text: { case: "upper", punctuation: "strip" },
   limits: { maxWords: 4, maxChars: 24, maxDurationMs: 2400, idealChars: 16 },
   animation: { kind: "pop", durationMs: 140 },
@@ -44,6 +45,7 @@ const boxedWord: Template = {
   activeWord: { mode: "box", fill: "#ffffff", boxFill: "#7c3aed", boxPadX: 10, boxRadius: 16 },
   position: { centerYRatio: 0.64, maxWidthRatio: 0.86 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.58,
   text: { case: "as_typed", punctuation: "strip" },
   limits: { maxWords: 5, maxChars: 28, maxDurationMs: 2800, idealChars: 18 },
   animation: { kind: "none", durationMs: 0 },
@@ -65,6 +67,7 @@ const subtitle: Template = {
   activeWord: { mode: "none", fill: "#ffffff", boxFill: "#000000", boxPadX: 0, boxRadius: 0 },
   position: { centerYRatio: 0.72, maxWidthRatio: 0.88 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.6,
   text: { case: "as_typed", punctuation: "keep" },
   limits: { maxWords: 7, maxChars: 32, maxDurationMs: 3000, idealChars: 20 },
   animation: { kind: "none", durationMs: 0 },
@@ -83,6 +86,7 @@ const impactStack: Template = {
   activeWord: { mode: "color", fill: "#ff5a1f", boxFill: "#000000", boxPadX: 0, boxRadius: 0 },
   position: { centerYRatio: 0.6, maxWidthRatio: 0.86 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.56,
   text: { case: "upper", punctuation: "strip" },
   limits: { maxWords: 3, maxChars: 18, maxDurationMs: 2000, idealChars: 12 },
   animation: { kind: "pop", durationMs: 120 },
@@ -101,6 +105,7 @@ const editorialSerif: Template = {
   activeWord: { mode: "box", fill: "#1a1208", boxFill: "#f5c76b", boxPadX: 8, boxRadius: 6 },
   position: { centerYRatio: 0.66, maxWidthRatio: 0.84 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.59,
   text: { case: "as_typed", punctuation: "trim_end" },
   limits: { maxWords: 6, maxChars: 30, maxDurationMs: 2800, idealChars: 20 },
   animation: { kind: "fade", durationMs: 200 },
@@ -119,6 +124,7 @@ const limeBar: Template = {
   activeWord: { mode: "box", fill: "#0b0b0b", boxFill: "#c8f53c", boxPadX: 10, boxRadius: 8 },
   position: { centerYRatio: 0.63, maxWidthRatio: 0.86 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.58,
   text: { case: "as_typed", punctuation: "strip" },
   limits: { maxWords: 5, maxChars: 26, maxDurationMs: 2600, idealChars: 18 },
   animation: { kind: "none", durationMs: 0 },
@@ -137,6 +143,7 @@ const typewriter: Template = {
   activeWord: { mode: "color", fill: "#7dff8a", boxFill: "#000000", boxPadX: 0, boxRadius: 0 },
   position: { centerYRatio: 0.7, maxWidthRatio: 0.88 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.59,
   text: { case: "lower", punctuation: "trim_end" },
   limits: { maxWords: 6, maxChars: 30, maxDurationMs: 3000, idealChars: 20 },
   animation: { kind: "none", durationMs: 0 },
@@ -155,6 +162,7 @@ const handMarker: Template = {
   activeWord: { mode: "color", fill: "#ffffff", boxFill: "#000000", boxPadX: 0, boxRadius: 0 },
   position: { centerYRatio: 0.6, maxWidthRatio: 0.86 },
   safeZone: { ...SAFE },
+  clearCenterYRatio: 0.57,
   text: { case: "as_typed", punctuation: "strip" },
   limits: { maxWords: 4, maxChars: 22, maxDurationMs: 2400, idealChars: 14 },
   animation: { kind: "pop", durationMs: 160 },

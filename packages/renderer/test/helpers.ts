@@ -13,7 +13,9 @@ export const plain: Template = {
   lineHeight: 1.2,
   strokePx: 0,
   box: { enabled: false, fill: "#000000", padX: 0, padY: 0, radius: 0 },
-  position: { centerYRatio: 0.5, maxWidthRatio: 0.8 },
+  // A box the user placed (it has a centerXRatio), so the template's own safe zone applies, not the default's clear one.
+  position: { centerXRatio: 0.5, centerYRatio: 0.5, maxWidthRatio: 0.8 },
+  clearCenterYRatio: 0.5,
   safeZone: { top: 0.1, bottom: 0.1, left: 0.05, right: 0.05 },
   text: { case: "as_typed", punctuation: "keep" },
   animation: { kind: "none", durationMs: 0 },

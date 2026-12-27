@@ -129,8 +129,9 @@ length per platform, missing titles. Scopes: waveform and histogram of the previ
 frame, computed in the browser.
 13.3 Safe zones [M]. Reels, TikTok, Shorts and the 3:4 profile-grid crop from one dated
 table in packages/templates (source and "checked on" date; platform screens change).
-Caption templates have their own fixed margins, and a moved caption box is held inside
-those. The platform areas are shown over the preview and checked, and "Keep inside"
+At 9:16 a caption nobody has moved is placed clear of every platform's covered areas,
+including their button columns. Caption templates have their own fixed margins, and a moved
+caption box is held inside those. The platform areas are shown over the preview and checked, and "Keep inside"
 moves the box out of them.
 13.4 Other ratios [M]. 4:5 and 1:1 from the same project, captions laid out again.
 13.5 Script lines. Labelled sections (Hook, Setup, Proof, Payoff, CTA, own labels;

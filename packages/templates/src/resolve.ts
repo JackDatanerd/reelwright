@@ -102,7 +102,53 @@ function applyBrand(t: Template, brand: unknown): void {
     }
     if (t.emphasis?.fill) t.emphasis.fill = accent;
   }
+  if (text || accent || outline || panel) keepReadable(t, { text: text !== null, panel: panel !== null, outline: outline !== null });
 }
+
+function channels(hex: string): [number, number, number] {
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+}
+function luminance(hex: string): number {
+  const [r, g, b] = channels(hex).map((v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+/** WCAG contrast ratio, 1 (same) to 21. */
+export function contrastRatio(a: string, b: string): number {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p) as [number, number];
+  return (x + 0.05) / (y + 0.05);
+}
+/** Would a viewer take these for the same colour? (Weighted RGB distance; white and yellow are NOT the same.) */
+export function looksSame(a: string, b: string): boolean {
+  const [r1, g1, b1] = channels(a);
+  const [r2, g2, b2] = channels(b);
+  const mean = (r1 + r2) / 2;
+  return Math.sqrt((2 + mean / 256) * (r1 - r2) ** 2 + 4 * (g1 - g2) ** 2 + (2 + (255 - mean) / 256) * (b1 - b2) ** 2) < 90;
+}
+
+/** The lowest contrast a brand's text may have with what is behind it (WCAG's figure for large text). */
+export const MIN_TEXT_CONTRAST = 3;
+
+/**
+ * A brand may not make captions, or the word that is meant to stand out, invisible. The colour the user did not choose
+ * gives way: their text colour changes the box or outline behind it; their box or outline colour changes the text.
+ */
+function keepReadable(t: Template, chose: { text: boolean; panel: boolean; outline: boolean }): void {
+  const boxed = t.box.enabled;
+  const behind = boxed ? t.box.fill.slice(0, 7) : t.strokePx > 0 ? t.stroke : null;
+  if (behind !== null && contrastRatio(t.fill, behind) < MIN_TEXT_CONTRAST) {
+    if (chose.text && !(boxed ? chose.panel : chose.outline)) {
+      const next = textOn(t.fill);
+      if (boxed) t.box.fill = next + t.box.fill.slice(7);
+      else t.stroke = next;
+    } else t.fill = textOn(behind);
+  }
+  const backdrop = boxed ? t.box.fill.slice(0, 7) : t.strokePx > 0 ? t.stroke : null;
+  const standsOut = (c: string): boolean => !looksSame(c, t.fill) && (backdrop === null || contrastRatio(c, backdrop) >= 2);
+  const pick = (wanted: string): string => [wanted, "#ffd60a", "#00e5ff", "#ff5a1f", "#7c3aed", "#0057b8"].find(standsOut) ?? wanted;
+  if (t.activeWord.mode === "color") t.activeWord.fill = pick(t.activeWord.fill);
+  if (t.emphasis?.fill) t.emphasis.fill = pick(t.emphasis.fill);
+}
+
 
 /** The template's own accent where it has one that differs from the text, else yellow. */
 export function highlightColor(t: Template): string {

@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { TEMPLATES } from "@reelwright/templates";
+import { TEMPLATES, placementFor } from "@reelwright/templates";
 import { activeWordIndex, animationAt, layoutCaption } from "../src";
 import { mono, plain, size } from "./helpers";
 
@@ -27,7 +27,9 @@ describe("layoutCaption", () => {
     expect(l.overflow).toBe(false);
     const tiny = layoutCaption(mono, ["x".repeat(400)], size, plain);
     expect(tiny.fontPx).toBe(20);
-    expect(tiny.overflow).toBe(true);
+    // Too long even at the smallest size: cut across lines and reported, never drawn past the edges.
+    expect(tiny.brokenWord).toBe(true);
+    expect(tiny.overflow).toBe(false);
   });
   it("skips words with nothing to show but keeps the others' numbers", () => {
     const l = layoutCaption(mono, ["a", "", "b"], size, plain);
@@ -70,7 +72,7 @@ describe("layoutCaption", () => {
     const narrow = { ...plain, position: { ...plain.position, maxWidthRatio: 1 }, safeZone: { ...plain.safeZone, left: 0.2, right: 0.1 } };
     const l = layoutCaption(mono, ["x".repeat(60)], size, narrow);
     expect(l.block.left).toBeGreaterThanOrEqual(1000 * 0.2 - 0.001);
-    expect(l.block.right).toBeLessThanOrEqual(1000 * 0.8 + 0.001);
+    expect(l.block.right).toBeLessThanOrEqual(1000 * 0.9 + 0.001);
   });
 });
 
@@ -93,14 +95,17 @@ describe("layoutCaption on every built-in template (property)", () => {
         for (const line of l.lines) {
           for (let i = 1; i < line.words.length; i++) expect(line.words[i]!.x).toBeGreaterThanOrEqual(line.words[i - 1]!.x + line.words[i - 1]!.width - 0.001);
         }
+        const z = placementFor(t, frame).zone;
         if (!l.overflow) {
-          expect(l.block.left).toBeGreaterThanOrEqual(frame.width * t.safeZone.left - 0.001);
-          expect(l.block.right).toBeLessThanOrEqual(frame.width * (1 - t.safeZone.right) + 0.001);
-          expect(l.block.top).toBeGreaterThanOrEqual(frame.height * t.safeZone.top - 0.001);
-          expect(l.block.bottom).toBeLessThanOrEqual(frame.height * (1 - t.safeZone.bottom) + 0.001);
+          expect(l.block.left).toBeGreaterThanOrEqual(frame.width * z.left - 0.001);
+          expect(l.block.right).toBeLessThanOrEqual(frame.width * (1 - z.right) + 0.001);
+          expect(l.block.top).toBeGreaterThanOrEqual(frame.height * z.top - 0.001);
+          expect(l.block.bottom).toBeLessThanOrEqual(frame.height * (1 - z.bottom) + 0.001);
+          // Centred, or shifted only as far as the margins require.
+          const half = (l.block.right - l.block.left) / 2;
+          const wanted = Math.min(frame.width * (1 - z.right) - half, Math.max(frame.width * z.left + half, frame.width / 2));
+          expect(Math.abs((l.block.left + l.block.right) / 2 - wanted)).toBeLessThan(0.001);
         }
-        // Centred horizontally, whatever the content.
-        expect(Math.abs((l.block.left + l.block.right) / 2 - frame.width / 2)).toBeLessThan(0.001);
       }), { numRuns: 300 });
     });
   }

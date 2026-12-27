@@ -1,4 +1,4 @@
-import { holdInside, touchesCovered, cssFont, type CaptionBox, type PlatformZone, type Rect, type Template } from "@reelwright/templates";
+import { holdInside, placementFor, touchesCovered, cssFont, type CaptionBox, type PlatformZone, type Rect, type Template } from "@reelwright/templates";
 import type { Measure } from "@reelwright/renderer";
 
 // Session 16: moving and resizing the caption block on the preview. Everything here is pure (no DOM), so the
@@ -12,9 +12,13 @@ export const NUDGE = 0.01;
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 const r4 = (n: number): number => Math.round(n * 10000) / 10000;
 
-/** The box a template has by itself (no override): its own centre line, centred, at its own width. */
-export function ownBox(t: Pick<Template, "position">): CaptionBox {
-  return { cx: t.position.centerXRatio ?? 0.5, cy: t.position.centerYRatio, w: t.position.maxWidthRatio };
+type Placed = Pick<Template, "position" | "safeZone" | "clearCenterYRatio">;
+const FRAME = { width: 1080, height: 1920 };
+
+/** The box the template draws into on a frame of this shape: the user's own, or else the template's default. */
+export function ownBox(t: Placed, frame = FRAME): CaptionBox {
+  const { cx, cy, w } = placementFor(t, frame);
+  return { cx, cy, w };
 }
 
 /** The frame drawn around the caption: centred on (cx, cy), `w` wide and `h` tall, as shares of the picture. */
@@ -23,7 +27,7 @@ export function frameRect(box: CaptionBox, h: number): Rect {
 }
 
 /** The widest a box can be: the renderer never draws past the template's side margins, so a wider box changes nothing. */
-export const widestBox = (safe: Template["safeZone"]): number => Math.max(BOX_MIN_W, r4(1 - 2 * Math.max(safe.left, safe.right)));
+export const widestBox = (safe: Template["safeZone"]): number => Math.max(BOX_MIN_W, r4(1 - safe.left - safe.right));
 
 /**
  * The box kept where the captions can really go, so that the frame and the text agree and every press moves something.
@@ -82,12 +86,15 @@ export function toShares(dxPx: number, dyPx: number, bounds: { width: number; he
 
 /**
  * The worst-case block of the project's captions (`worst`: widest and tallest, in frame pixels) placed at `box`,
- * the way the renderer places it: held inside the template's own safe zone.
+ * the way the renderer places it: the untouched default is held clear of the platforms, a moved box inside the
+ * template's own safe zone.
  */
-export function placedRect(box: CaptionBox, worst: { width: number; height: number }, template: Pick<Template, "safeZone">, frame = { width: 1080, height: 1920 }): Rect {
+export function placedRect(box: CaptionBox, worst: { width: number; height: number }, template: Placed, frame = FRAME): Rect {
+  const own = ownBox(template, frame);
+  const untouched = box.cx === own.cx && box.cy === own.cy && box.w === own.w;
   const w = Math.min(worst.width / frame.width, 1);
   const h = worst.height / frame.height;
-  const z = template.safeZone;
+  const z = untouched ? placementFor(template, frame).zone : template.safeZone;
   const x = clamp(box.cx - w / 2, z.left, Math.max(z.left, 1 - z.right - w));
   const y = clamp(box.cy - h / 2, z.top, Math.max(z.top, 1 - z.bottom - h));
   return { x, y, w, h };
@@ -100,9 +107,14 @@ export type ZoneFix = { ok: true; box: CaptionBox } | { ok: false; reason: "too_
  * Moves the centre only; the width the user chose is kept. "too_big" when the biggest caption cannot fit at all
  * (then the answer is a narrower box, which the message says).
  */
-export function fixForZone(zone: PlatformZone, box: CaptionBox, worst: { width: number; height: number }, template: Pick<Template, "safeZone">): ZoneFix {
+export function fixForZone(zone: PlatformZone, box: CaptionBox, worst: { width: number; height: number }, template: Placed): ZoneFix {
   const rect = placedRect(box, worst, template);
   if (!touchesCovered(zone, rect)) return { ok: true, box };
+  // A moved box is drawn inside the template's own margins, which are wider than the ones an untouched default gets:
+  // keep the width the captions are wrapped at now, or they would re-wrap wider than what was just measured.
+  const own = ownBox(template);
+  const untouched = box.cx === own.cx && box.cy === own.cy && box.w === own.w;
+  const width = untouched ? Math.min(box.w, widestBox(placementFor(template).zone)) : box.w;
   const held = holdInside(zone, rect);
   if (held === null) return { ok: false, reason: "too_big" };
   const exact = { cx: held.x + held.w / 2, cy: held.y + held.h / 2 };
@@ -110,15 +122,15 @@ export function fixForZone(zone: PlatformZone, box: CaptionBox, worst: { width: 
   // away from the area (the way the box moved) until it is clear again.
   const sx = Math.sign(exact.cx - box.cx);
   const sy = Math.sign(exact.cy - box.cy);
-  let next: CaptionBox = { cx: r4(exact.cx), cy: r4(exact.cy), w: box.w };
-  for (let i = 0; i < 20 && touchesCovered(zone, placedRect(next, worst, template)); i++) next = { cx: r4(next.cx + sx * 0.0001), cy: r4(next.cy + sy * 0.0001), w: box.w };
+  let next: CaptionBox = { cx: r4(exact.cx), cy: r4(exact.cy), w: width };
+  for (let i = 0; i < 20 && touchesCovered(zone, placedRect(next, worst, template)); i++) next = { cx: r4(next.cx + sx * 0.0001), cy: r4(next.cy + sy * 0.0001), w: width };
   // The renderer holds the block inside the template's own safe zone too; the answer must survive that.
   if (touchesCovered(zone, placedRect(next, worst, template))) return { ok: false, reason: "too_big" };
   return { ok: true, box: next };
 }
 
 /** Does the biggest caption at `box` touch the platform's covered area? */
-export function touchesZone(zone: PlatformZone, box: CaptionBox, worst: { width: number; height: number }, template: Pick<Template, "safeZone">): boolean {
+export function touchesZone(zone: PlatformZone, box: CaptionBox, worst: { width: number; height: number }, template: Placed): boolean {
   return touchesCovered(zone, placedRect(box, worst, template));
 }
 

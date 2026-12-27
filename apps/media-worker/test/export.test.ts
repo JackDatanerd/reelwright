@@ -8,7 +8,7 @@ import {
   setBrand,
 } from "@reelwright/core";
 import { assetPrefix, balancedSum, exportPrefix, handleExportGate, keys, ffprobeArgs, type BucketLike, type ExportRequest } from "@reelwright/media";
-import { captionOptionsOf, resolveTemplate, styleForRatio, TEMPLATES } from "@reelwright/templates";
+import { captionOptionsOf, placementFor, resolveTemplate, styleForRatio, TEMPLATES } from "@reelwright/templates";
 import { drawFrame, endCardFrame } from "@reelwright/renderer/node";
 import { createCanvas } from "@napi-rs/canvas";
 import { exportVideo } from "../src/export";
@@ -297,8 +297,9 @@ describe.skipIf(!hasFfmpeg)("export, golden frames (real FFmpeg, real fonts, rea
           checked++;
           expect(psnr(got.get(k)!, expected, box) - psnr(got.get(k)!, base.get(k)!, box), `frame ${k}: caption is visible`).toBeGreaterThan(8);
         }
-        // 4:5 has its own box (centred 30 % down); the others use the template's place (64 %).
-        expect(Math.abs((box.y0 + box.y1) / 2 / height - (ratio === "4:5" ? 0.3 : 0.64)), `frame ${k}: caption height`).toBeLessThan(0.04);
+        // 4:5 has its own box (centred 30 % down); the others use the template's default place for their shape.
+        const place = placementFor(resolveTemplate(plan.captionStyle), RATIO_SIZE[ratio]);
+        expect(Math.abs((box.y0 + box.y1) / 2 / height - (ratio === "4:5" ? 0.3 : place.cy)), `frame ${k}: caption height`).toBeLessThan(0.04);
       }
       expect(checked).toBeGreaterThan(8);
     }, 240_000);

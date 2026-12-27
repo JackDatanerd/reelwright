@@ -5,12 +5,13 @@ import { chromium } from "@playwright/test";
 import { createCanvas } from "@napi-rs/canvas";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { FONT_FILES, TEMPLATES } from "@reelwright/templates";
+import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, TEMPLATES, extFamily, extFile } from "@reelwright/templates";
 import { drawFrame, registerFonts } from "../src/node";
 
 // Does a real Chromium canvas draw the same caption pixels as the Node canvas the exporter uses?
 // The golden-frame test in apps/media-worker proves "export == the shared renderer in Node". This proves the other
-// half: "the browser preview == the shared renderer in Node". Skipped when no Chromium can be started.
+// half: "the browser preview == the shared renderer in Node". Skipped when no Chromium can be started, except where
+// RW_REQUIRE_BROWSER is set (CI), so that a broken browser install cannot pass as a green run.
 
 const W = 1080;
 const H = 1920;
@@ -31,7 +32,11 @@ beforeAll(async () => {
     const out = buildSync({ entryPoints: [join(__dirname, "browser-entry.ts")], bundle: true, write: false, format: "iife", globalName: "RW", platform: "browser", target: "es2022" });
     await page.setContent("<!doctype html><html><body></body></html>");
     await page.addScriptTag({ content: out.outputFiles[0]!.text });
-    const faces = FONT_FILES.map((f) => ({ family: f.family, weight: f.weight, data: [...readFileSync(join(fonts, f.file))] }));
+    const faces = [
+      ...FONT_FILES.flatMap((f) => [[f.family, f.weight, f.file], [extFamily(f), f.weight, extFile(f)]] as const),
+      ...FALLBACK_FONTS.map((f) => [f.family, f.weight, f.file] as const),
+      [EMOJI_FONT.family, EMOJI_FONT.weight, EMOJI_FONT.file] as const,
+    ].map(([family, weight, file]) => ({ family, weight, data: [...readFileSync(join(fonts, file))] }));
     await page.evaluate(async (fs) => {
       for (const f of fs) { const face = new FontFace(f.family, new Uint8Array(f.data).buffer, { weight: String(f.weight) }); await face.load(); (document.fonts as unknown as { add(f: unknown): void }).add(face); }
     }, faces);
@@ -45,7 +50,7 @@ const captions = [
 ];
 
 /** The browser draws the same frame; only the cropped region around the caption comes back. */
-async function browserCrop(style: object, timeMs: number, box: { x: number; y: number; w: number; h: number }): Promise<Uint8ClampedArray> {
+async function browserCrop(style: object, timeMs: number, box: { x: number; y: number; w: number; h: number }, words: typeof captions = captions): Promise<Uint8ClampedArray> {
   const arr = await page!.evaluate(({ style, captions, timeMs, box, W, H }) => {
     const RW = (globalThis as unknown as { RW: { drawCaption: Function; resolveTemplate: Function; OUTPUT_SIZE: unknown } }).RW;
     const c = document.createElement("canvas"); c.width = W; c.height = H;
@@ -53,7 +58,7 @@ async function browserCrop(style: object, timeMs: number, box: { x: number; y: n
     const cap = captions.find((k) => timeMs >= k.start && timeMs < k.end) ?? null;
     RW.drawCaption(ctx, cap, RW.OUTPUT_SIZE, RW.resolveTemplate(style), timeMs);
     return Array.from(ctx.getImageData(box.x, box.y, box.w, box.h).data);
-  }, { style, captions, timeMs, box, W, H });
+  }, { style, captions: words, timeMs, box, W, H });
   return new Uint8ClampedArray(arr as number[]);
 }
 
@@ -126,9 +131,31 @@ function saveDiff(name: string, node: Uint8ClampedArray, box: { x: number; y: nu
 }
 
 const moments = [100, 130, 200, 600, 1000, 1300, 2100, 2600];
+  // Letters from the extended files and an emoji: the faces behind the main one.
+  const beyond = [{ start: 0, end: 1600, words: [{ text: "Wanjikũ", start: 100, end: 500 }, { text: "łódź", start: 500, end: 900 }, { text: "₦ŋọ", start: 900, end: 1200 }, { text: "🔥👍🏾", start: 1200, end: 1600 }] }];
+  for (const t of TEMPLATES) {
+    it(`${t.name}: letters beyond the main font file and emoji match too`, async (ctx) => {
+      if (!page) { if (process.env.RW_REQUIRE_BROWSER) throw new Error(`browser-match needs Chromium: ${launchError}`); ctx.skip(); return; }
+      const style = { templateId: t.id };
+      for (const ms of [600, 1300]) {
+        const node = drawFrame(beyond, style, ms);
+        const box = boxOf(node.rgba)!;
+        const px = await browserCrop(style, ms, box, beyond);
+        const r = compare(node.rgba, box, px);
+        if (r.mean >= MEAN_LIMIT || r.bigFraction >= BIG_LIMIT) saveDiff(`${t.id}-beyond-${ms}`, node.rgba, box, px);
+        console.log(`${t.id} beyond @${ms}ms mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}%`);
+        expect.soft(r.mean, `@${ms}ms mean difference`).toBeLessThan(MEAN_LIMIT);
+        expect.soft(r.bigFraction, `@${ms}ms share of clearly different pixels`).toBeLessThan(BIG_LIMIT);
+      }
+    }, 120_000);
+  }
+
   for (const t of TEMPLATES) {
     it(`${t.name}: a Chromium canvas draws the same pixels as the exporter's canvas`, async (ctx) => {
-      if (!page) { console.warn(`browser-match skipped: ${launchError}`); ctx.skip(); return; }
+      if (!page) {
+        if (process.env.RW_REQUIRE_BROWSER) throw new Error(`browser-match needs Chromium: ${launchError}`);
+        console.warn(`browser-match skipped: ${launchError}`); ctx.skip(); return;
+      }
       const style = { templateId: t.id };
       let compared = 0;
       for (const ms of moments) {

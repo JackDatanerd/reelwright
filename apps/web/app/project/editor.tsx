@@ -261,14 +261,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const duckBlocks = useMemo(() => (shownProject && shownProject.music && !raw && derived.timeMap ? projectDuckBlocks(shownProject) : []), [shownProject, raw, derived.timeMap]);
   const musicNow = shownProject?.music && !raw ? shownProject.music : null;
   const musicPreview = useMusicPreview({
-    music: musicNow, blocks: duckBlocks, durationMs: derived.timeMap?.duration ?? 0, playing: player.playing, at: player.at, rate: player.rate,
+    music: musicNow, blocks: duckBlocks, durationMs: derived.timeMap?.duration ?? 0, playing: player.playing && !player.buffering, at: player.at, rate: player.rate,
     fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
   });
   // Sound effects (Session 23): where each one plays, worked out the same way as for the export.
   const sfx = useMemo(() => (shownProject && !raw && derived.timeMap ? placeSfx(shownProject, derived.timeMap) : { placed: [], lost: [] }), [shownProject, raw, derived.timeMap]);
   const sfxCues = useMemo((): Cue[] => sfx.placed.map(({ sfx: s, atMs }) => ({ id: s.id, key: sfxKey(s), atMs, hitMs: s.hitMs, gainDb: s.gainDb })), [sfx]);
   const sfxPreview = useSfxPreview({
-    cues: sfxCues, playing: player.playing, at: player.at, rate: player.rate,
+    cues: sfxCues, playing: player.playing && !player.buffering, at: player.at, rate: player.rate,
     fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
   });
   // Beats (Session 19): derived from the music track, never saved.
@@ -1189,6 +1189,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <video ref={player.video2} playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="standby-video" />
                 {broll.length > 0 && [player.broll1, player.broll2].map((r, i) => <video key={i} ref={r} className="broll" muted playsInline preload="auto" aria-hidden="true" tabIndex={-1} data-testid="broll-video" />)}
                 <div ref={player.flash} className="stage-flash" aria-hidden="true" data-testid="stage-flash" />
+                {player.buffering && <div className="stage-wait" role="status">Loading…</div>}
               </div>
               {/* Whip-pan blur, sideways only. */}
               <svg width="0" height="0" aria-hidden="true" style={{ position: "absolute" }}>

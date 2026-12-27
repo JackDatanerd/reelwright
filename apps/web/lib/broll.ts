@@ -12,6 +12,8 @@ export interface BrollMedia {
   readonly seeking: boolean;
   readonly readyState: number;
   readonly duration: number;
+  /** Set by the browser when the file could not be loaded or stopped loading. */
+  readonly error?: unknown;
   muted: boolean;
   playbackRate: number;
   play(): Promise<void> | void;
@@ -26,17 +28,35 @@ export const BROLL_AHEAD_MS = 2000;
 const DRIFT_S = 0.15;
 /** While parked, about half a frame. */
 const PARKED_S = 0.016;
+/** After a second failure, wait this long before asking again: update() runs every frame. */
+const RETRY_MS = 5000;
 
 const keyOf = (s: BrollSpan) => `${s.assetId}:${s.start}:${s.srcStart}`;
-interface Slot { key: string; assetId: string; loaded: boolean }
+interface Slot { key: string; assetId: string; loaded: boolean; failedAt?: number }
 
 export class BrollPreview {
   private slots = new WeakMap<BrollMedia, Slot>();
+  private brokeAt = new WeakMap<BrollMedia, number>();
 
-  constructor(private readonly urlOf: (assetId: string) => Promise<string>, private readonly onError: () => void = () => {}) {}
+  constructor(
+    private readonly urlOf: (assetId: string) => Promise<string>,
+    private readonly onError: () => void = () => {},
+    /** Drop a cached link that stopped working. */
+    private readonly forget: (assetId: string) => void = () => {},
+    private readonly now: () => number = () => Date.now(),
+  ) {}
 
   private take(el: BrollMedia, s: BrollSpan): Slot {
-    const old = this.slots.get(el);
+    let old = this.slots.get(el);
+    if (old?.loaded && el.error) {
+      // Most likely an expired link: a fresh one at once, but not over and over.
+      this.forget(old.assetId);
+      const t = this.now();
+      const again = t - (this.brokeAt.get(el) ?? -Infinity) < RETRY_MS;
+      this.brokeAt.set(el, t);
+      if (again) { old.loaded = false; old.failedAt = t; this.onError(); } else old = undefined;
+    }
+    if (old?.failedAt !== undefined && this.now() - old.failedAt >= RETRY_MS) old = undefined;
     if (old && old.assetId === s.assetId) {
       if (old.key !== keyOf(s)) { old.key = keyOf(s); if (old.loaded) el.currentTime = s.srcStart / 1000; }
       return old;
@@ -52,7 +72,7 @@ export class BrollPreview {
         el.load();
         slot.loaded = true;
       },
-      () => { if (this.slots.get(el) === slot) { this.slots.delete(el); this.onError(); } },
+      () => { if (this.slots.get(el) === slot) { slot.failedAt = this.now(); this.onError(); } },
     );
     return slot;
   }

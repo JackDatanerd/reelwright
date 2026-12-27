@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { captionAt, fxAt, RATIO_SIZE, type BrollSpan, type Caption, type FxSpan, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
 import { drawCaption, paintKey, type Ctx2D } from "@reelwright/renderer";
 import type { Template } from "@reelwright/templates";
+import { unlockOnGesture } from "./audio";
 import { BrollPreview } from "./broll";
 import { PlayerController, type Frame } from "./player";
 import { stageFraming } from "./reframe";
@@ -34,6 +35,10 @@ interface Options {
 
 const URL_MAX_AGE_MS = 45 * 60 * 1000; // links last 1 hour
 const LOAD_TIMEOUT_MS = 30_000;
+/** A wait shorter than this (most cuts) is not worth showing, or stopping the music for. */
+const BUFFER_AFTER_MS = 250;
+/** A second error this soon after a reload means reloading does not help. */
+const RECOVER_GAP_MS = 10_000;
 const NO_SPANS: readonly FxSpan[] = [];
 const NO_BROLL: readonly BrollSpan[] = [];
 
@@ -56,6 +61,8 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
 
   const [playing, setPlaying] = useState(false);
+  /** The video is loading or has run out of data while playing: sound that goes with it should wait. */
+  const [buffering, setBuffering] = useState(false);
   const [timelineMs, setTimelineMs] = useState(0);
   const [active, setActive] = useState<string | null>(null);
   const [problem, setProblem] = useState<PlayerProblem>(null);
@@ -74,6 +81,8 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
     const other = (): HTMLVideoElement | null => (second ? (current === first ? second : first) : null);
     const urls = new Map<string, { url: string; at: number }>();
     let loadToken = 0;
+    /** Which file each element was last given, so a broken link can be dropped from the cache. */
+    const held = new Map<HTMLVideoElement, string>();
 
     const urlOf = async (assetId: string): Promise<string> => {
       let hit = urls.get(assetId);
@@ -100,6 +109,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
       const url = await urlOf(assetId);
       if (token !== loadToken) throw new Error("superseded");
       const el = current;
+      held.set(el, assetId);
       const ready = once(el, "loadedmetadata", LOAD_TIMEOUT_MS, () => urls.delete(assetId));
       el.src = url;
       el.load();
@@ -120,6 +130,9 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
     };
 
     let prepareToken = 0;
+    let swapToken = 0;
+    /** The element a swap under way is bringing up. */
+    let incoming: HTMLVideoElement | null = null;
     const standby = second
       ? {
           async prepare(assetId: string, srcMs: number): Promise<void> {
@@ -129,7 +142,8 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
             if (token !== prepareToken) throw new Error("superseded");
             el.pause();
             el.volume = 0;
-            if (el.src !== url) {
+            held.set(el, assetId);
+            if (el.src !== url || el.error) {
               const ready = once(el, "loadedmetadata", LOAD_TIMEOUT_MS, () => urls.delete(assetId));
               el.src = url;
               el.load();
@@ -144,14 +158,20 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           async swap(delayMs: number, fadeMs: number, rate: number): Promise<void> {
             const next = other()!;
             const old = current;
+            const token = ++swapToken;
+            const stillWanted = () => { if (token !== swapToken) throw new Error("superseded"); };
+            incoming = next;
             await new Promise<void>((r) => setTimeout(r, delayMs));
+            stillWanted();
             next.playbackRate = rate;
             await next.play(); // may be refused by a browser that wants a tap for this element: the controller then falls back to a seek
+            stillWanted();
             next.style.visibility = "visible";
             // A short blend: the old sound down while the new comes up. Timers, not sample-exact: the export is the exact one.
             const steps = Math.max(1, Math.round(fadeMs / 4));
             for (let i = 1; i <= steps; i++) {
               await new Promise<void>((r) => setTimeout(r, fadeMs / steps));
+              stillWanted();
               next.volume = Math.min(1, i / steps);
               old.volume = Math.max(0, 1 - i / steps);
             }
@@ -160,8 +180,17 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
             old.volume = 1;
             next.volume = 1;
             current = next;
+            incoming = null;
           },
-          discard(): void { prepareToken++; },
+          discard(): void {
+            prepareToken++;
+            swapToken++;
+            if (!incoming) return;
+            incoming.pause();
+            incoming.style.visibility = "hidden";
+            incoming = null;
+            current.volume = 1;
+          },
         }
       : undefined;
 
@@ -173,26 +202,58 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
       onError: (code) => setProblem(code),
     });
     ctl.current = c;
-    const onMediaError = () => { c.invalidate(); };
+    let recoveredAt = -Infinity;
+    const onMediaError = (e: Event) => {
+      const el = e.currentTarget as HTMLVideoElement;
+      const asset = held.get(el);
+      if (asset) urls.delete(asset);
+      if (el !== current) { c.standbyFailed(); return; } // the video on screen is fine
+      if (c.loading) return; // the load under way reports it
+      if (performance.now() - recoveredAt < RECOVER_GAP_MS) { c.invalidate(); c.pause(); setProblem("load_failed"); return; }
+      recoveredAt = performance.now();
+      void c.recover();
+    };
     both.forEach((e) => e.addEventListener("error", onMediaError));
     if (second) second.style.visibility = "hidden";
+    const forgetUnlock = both.map(unlockOnGesture);
 
-    const brollPreview = new BrollPreview(urlOf, () => setProblem("load_failed"));
+    const brollPreview = new BrollPreview(urlOf, () => setProblem("load_failed"), (id) => urls.delete(id));
     const brollEls = (): HTMLVideoElement[] => [broll1.current, broll2.current].filter((e): e is HTMLVideoElement => e !== null);
 
     let raf = 0;
     let lastBucket = -1;
     let lastPlaying = false;
+    let stalledSince: number | null = null;
+    // Cuts, the loop, ducking and effects all run once a frame, and a hidden tab gets no frames: the video would play
+    // straight through removed words. So hiding the page pauses.
+    const onHidden = () => {
+      if (document.visibilityState !== "hidden" || !c.playing) return;
+      c.pause();
+      brollEls().forEach((e) => e.pause());
+      lastPlaying = false;
+      stalledSince = null;
+      setPlaying(false);
+      setBuffering(false);
+    };
+    document.addEventListener("visibilitychange", onHidden);
     const ctx = canvas.current?.getContext("2d") ?? null;
     const frame = () => {
       const f = c.tick();
+      const isOn = c.playing;
+      if (isOn !== lastPlaying) { lastPlaying = isOn; setPlaying(isOn); }
+      const stalled = isOn && (c.loading || (current.readyState >= 1 && current.readyState < 3 && !current.ended));
+      stalledSince = stalled ? stalledSince ?? performance.now() : null;
+      const waits = stalledSince !== null && performance.now() - stalledSince >= BUFFER_AFTER_MS;
+      setBuffering(waits);
       if (f) {
         // The shape is read from the canvas itself, so framing and drawing always match what is on the page.
         const shape = canvas.current ? { width: canvas.current.width, height: canvas.current.height } : RATIO_SIZE["9:16"];
         // Reframe (Session 14): each element is positioned from the clip's crop path at this moment, using its own picture size.
-        const keys = live.current.reframeOf(f.clipId);
+        // The parked element is framed as the piece it holds, so it does not show with this clip's crop when swapped in.
+        const parked = c.upcoming;
         for (const el of both) {
-          const fr = stageFraming(keys, f.srcMs, el.videoWidth, el.videoHeight, shape);
+          const as = el !== current && parked ? parked : f;
+          const fr = stageFraming(live.current.reframeOf(as.clipId), as.srcMs, el.videoWidth, el.videoHeight, shape);
           if (el.style.objectFit !== fr.fit) el.style.objectFit = fr.fit;
           if (el.style.objectPosition !== fr.position) el.style.objectPosition = fr.position;
         }
@@ -202,7 +263,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         const filter = now.blur > 0 ? "url(#rw-whip)" : "";
         // B-roll (Session 21) lies over the voice's picture, and the effects act on it too.
         const over = brollEls();
-        if (over.length) brollPreview.update(over, live.current.broll, f.timelineMs, f.playing, c.previewRate); // B-roll is always at normal speed
+        if (over.length) brollPreview.update(over, live.current.broll, f.timelineMs, isOn && !waits, c.previewRate); // B-roll is always at normal speed
         for (const el of [...both, ...over]) {
           if (el.style.transform !== transform) el.style.transform = transform;
           if (el.style.filter !== filter) el.style.filter = filter;
@@ -230,12 +291,11 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         setLoopState(c.loop);
         const bucket = Math.floor(f.timelineMs / 100);
         if (bucket !== lastBucket) { lastBucket = bucket; setTimelineMs(f.timelineMs); }
-        if (f.playing !== lastPlaying) { lastPlaying = f.playing; setPlaying(f.playing); }
       }
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-    return () => { cancelAnimationFrame(raf); brollEls().forEach((e) => e.pause()); both.forEach((e) => e.removeEventListener("error", onMediaError)); c.pause(); ctl.current = null; };
+    return () => { cancelAnimationFrame(raf); document.removeEventListener("visibilitychange", onHidden); forgetUnlock.forEach((f) => f()); brollEls().forEach((e) => e.pause()); both.forEach((e) => e.removeEventListener("error", onMediaError)); c.pause(); ctl.current = null; };
   }, []);
 
   /** True once anything has moved the playhead, set at the moment of asking, before the video has loaded. */
@@ -251,5 +311,5 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   /** The controller's own answer, for key handling: the `playing` state above lags by a frame. */
   const isPlaying = useCallback(() => ctl.current?.playing ?? false, []);
 
-  return { video, video2, broll1, broll2, canvas, flash, blur, playing, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, hasMoved, source, block, size };
+  return { video, video2, broll1, broll2, canvas, flash, blur, playing, buffering, timelineMs, active, problem, rate, seek, play, pause, toggle, setRate, at, isPlaying, loop, setLoop, hasMoved, source, block, size };
 }

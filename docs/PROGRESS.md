@@ -1,3 +1,17 @@
+# Web playback (audit of Section 16, round 1)
+
+No migration. Redeploy the web app only.
+
+Fixed: pause or seek during a cut hand-over is obeyed; a readied next piece is re-readied after an edit; an error on the parked video no longer freezes captions and cuts; a video, music or B-roll link that stops working is fetched again; music comes back after a short track ends, on a track change and when play beats the link; a failed B-roll link is not asked for every frame; a failed sound effect is retried on play; an interrupted play() is not reported as blocked; a loop ending on a cut no longer starts the next piece; a loading video no longer reads as paused; the incoming clip is framed with its own crop; cutting every line stops the video.
+
+Added: a "Loading…" label, with music, effects and B-roll waiting while the video does; on iPhone, music level and ducking through Web Audio, and sound readied on the first tap.
+
+Changed, TELL ME IF NOT WANTED: hiding the browser tab pauses the preview (cuts cannot run there).
+
+Not verified: a real iPhone (all of the iPhone work is from Apple's documentation and tests with fakes); real R2 CORS for music on iPhone.
+
+Your checks, on an iPhone: (1) music is quieter under speech; (2) music and effects start on the first Play; (3) a cut between two videos has no stall.
+
 # Web picture tools (audit of Section 17, round 1)
 
 No migration. Deploy the API Worker BEFORE the web app (the web app calls a new route, `POST /api/assets/:id/faces/cancel`). The media-worker needs no redeploy.

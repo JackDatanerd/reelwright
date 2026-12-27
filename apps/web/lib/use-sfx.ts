@@ -4,6 +4,7 @@
 // preview speed other than 1x changes the pitch.
 import { useEffect, useRef, useState } from "react";
 import { BUILTIN_SFX, SFX_RATE, builtinSound, sfxGain, type BuiltinSfx } from "@reelwright/core";
+import { audioContext } from "./audio";
 import { dueCues, jumped, type Cue } from "./sfx";
 
 const AHEAD_MS = 250;
@@ -18,24 +19,16 @@ interface Options {
 
 export function useSfxPreview({ cues, playing, at, rate, fetchUrl }: Options) {
   const [problem, setProblem] = useState(false);
-  const context = useRef<AudioContext | null>(null);
   const buffers = useRef(new Map<string, AudioBuffer>());
   const loading = useRef(new Set<string>());
   const live = useRef({ cues, at, rate, fetchUrl });
   live.current = { cues, at, rate, fetchUrl };
   const wanted = [...new Set(cues.map((c) => c.key))].sort().join(" ");
 
-  const audio = (): AudioContext | null => {
-    if (context.current) return context.current;
-    if (typeof AudioContext === "undefined") return null;
-    context.current = new AudioContext();
-    return context.current;
-  };
-
-  // Get the samples of every sound in use, ahead of playing.
-  useEffect(() => {
+  // Get the samples of every sound in use. A download that failed is asked for again when play is pressed.
+  const load = () => {
     if (!wanted) return;
-    const ctx = audio();
+    const ctx = audioContext();
     if (!ctx) return;
     for (const key of wanted.split(" ")) {
       if (buffers.current.has(key) || loading.current.has(key)) continue;
@@ -59,12 +52,16 @@ export function useSfxPreview({ cues, playing, at, rate, fetchUrl }: Options) {
         .catch(() => setProblem(true))
         .finally(() => loading.current.delete(key));
     }
-  }, [wanted]);
+  };
+
+  // Ahead of playing.
+  useEffect(load, [wanted]);
 
   useEffect(() => {
     if (!playing || !wanted) return;
-    const ctx = audio();
+    const ctx = audioContext();
     if (!ctx) return;
+    load();
     void ctx.resume().catch(() => setProblem(true));
     const sounding = new Set<AudioBufferSourceNode>();
     const done = new Set<string>();
@@ -97,6 +94,6 @@ export function useSfxPreview({ cues, playing, at, rate, fetchUrl }: Options) {
     return () => { cancelAnimationFrame(raf); stopAll(); };
   }, [playing, wanted]);
 
-  useEffect(() => () => { void context.current?.close().catch(() => {}); context.current = null; buffers.current.clear(); }, []);
+  useEffect(() => () => { buffers.current.clear(); }, []);
   return { problem };
 }

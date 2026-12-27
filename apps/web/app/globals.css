@@ -54,6 +54,7 @@ button.gap.held { border: 1px solid var(--line); border-radius: var(--radius-s);
 /* Session 20: the moving picture (both videos and the flash sheet) is clipped on its own, under the captions. */
 .stage-picture { position: absolute; inset: 0; overflow: hidden; }
 .stage-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+.stage-wait { position: absolute; top: var(--space-2); left: 50%; transform: translateX(-50%); padding: 2px 10px; border-radius: 999px; background: #000; color: #fff; opacity: 0.75; font-size: 0.85rem; pointer-events: none; }
 button.word.emph { font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent-text); }
 .tl-fx { font-size: var(--text-xs); color: var(--accent-text); font-weight: 700; }
 .stage canvas { pointer-events: none; }

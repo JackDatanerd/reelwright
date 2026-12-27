@@ -22,13 +22,11 @@ FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin worker
-# Session 8: export draws captions with the native canvas (the one module the bundle leaves out) and the template
-# fonts. Same version as pnpm-lock.yaml; the linux-x64 binary comes in as an optional dependency of the package.
-# Session 14: the face detector (JS + WASM, model files inside the package) is also kept out of the bundle and installed here, pinned
-# to the same versions as pnpm-lock.yaml. NOT built or run in the chat sandbox (no Docker there).
-RUN mkdir -p /app && cd /app && npm init -y >/dev/null && npm install --omit=dev --no-audit --no-fund @napi-rs/canvas@1.2.1 \
-    @vladmandic/face-api@1.7.15 @tensorflow/tfjs@4.22.0 @tensorflow/tfjs-backend-wasm@4.22.0 \
-    && rm -rf /root/.npm
+# What the bundle leaves out: the native canvas that draws captions, and the face detector (JS + WASM, model files inside
+# the package). Installed from a lockfile, so every build gets the same tree; test/image-deps.test.ts keeps the
+# versions equal to pnpm-lock.yaml.
+COPY apps/media-worker/image-deps/package.json apps/media-worker/image-deps/package-lock.json /app/
+RUN cd /app && npm ci --omit=dev --no-audit --no-fund && rm -rf /root/.npm
 COPY --from=build /repo/packages/templates/fonts /app/fonts
 COPY --from=build /repo/apps/media-worker/dist/server.mjs /app/server.mjs
 USER 10001

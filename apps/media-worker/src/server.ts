@@ -25,14 +25,19 @@ function body(req: import("node:http").IncomingMessage, max = 8192): Promise<str
   });
 }
 
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   const send = (code: number, obj: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
   try {
     const url = new URL(req.url ?? "/", "http://container");
     if (req.method === "GET" && url.pathname === "/health") return send(200, { ok: true });
     if (req.method === "GET" && url.pathname === "/selftest") {
       const r = await exportSelfTest(process.env.FONT_DIR ?? "/app/fonts");
-      return send(r.ok ? 200 : 500, r);
+      if (!r.ok) return send(500, r);
+      // The face detector is installed beside the bundle, so only running it shows that the image has all of it.
+      const detector = new TinyFaceDetector();
+      await detector.init();
+      await detector.detect(new Uint8Array(64 * 64 * 3), 64, 64);
+      return send(200, r);
     }
     if (req.method !== "POST" || !["/run", "/export", "/faces"].includes(url.pathname)) return send(404, { error: "not_found" });
 
@@ -74,4 +79,27 @@ createServer(async (req, res) => {
     console.error("request error", (e as Error).message);
     if (!res.headersSent) send(500, { error: "internal" });
   }
-}).listen(PORT, () => console.log(`media-worker listening on ${PORT}`));
+});
+server.listen(PORT, () => console.log(`media-worker listening on ${PORT}`));
+
+/**
+ * The platform asks a container to stop with SIGTERM and kills it 15 minutes later. As process 1 Node ignores the
+ * signal unless it is handled. An idle container leaves at once; a busy one first finishes and hands over its job.
+ */
+const DRAIN_MS = 14 * 60_000;
+let stopping = false;
+function shutdown(): void {
+  if (stopping) return;
+  stopping = true;
+  runner.close();
+  const deadline = Date.now() + DRAIN_MS;
+  const leave = () => {
+    if (!runner.idle() && Date.now() < deadline) return void setTimeout(leave, 500);
+    server.close(() => process.exit(0));
+    server.closeIdleConnections();
+    setTimeout(() => process.exit(0), 5000).unref(); // a connection that will not close
+  };
+  leave();
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

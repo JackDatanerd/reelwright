@@ -4,6 +4,7 @@
 **/.wrangler
 **/dist
 .git
-.env*
+**/.env*
+**/.dev.vars*
 clips
 out

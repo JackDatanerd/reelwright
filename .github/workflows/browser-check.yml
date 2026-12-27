@@ -1,15 +1,22 @@
 name: Browser check
-# Run by hand (Actions tab -> Browser check -> Run workflow). It is not part of CI yet: the spec was written
-# in a sandbox that could not download a browser, so its first run is also a test of the spec itself.
-on: workflow_dispatch
+# Runs on every push to main, beside CI. A failure here does not block a deploy yet: the spec was written without a
+# browser at hand. Once it has passed reliably, add it to what Deploy staging waits for.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   chromium:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
@@ -24,7 +31,7 @@ jobs:
           NEXT_PUBLIC_API_URL: http://127.0.0.1:8787
           NEXT_TELEMETRY_DISABLED: "1"
       - run: pnpm --filter @reelwright/web e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: playwright-traces

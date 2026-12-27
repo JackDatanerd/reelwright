@@ -1220,3 +1220,14 @@ An untagged standard-definition video is now read as BT.601.
 NOT checked: against Cloudflare, or with Debian's own FFmpeg package (tested on upstream 5.1.9 and 6.1); the new CI job
 has not run yet. Still to audit: long-timeline memory and time limits, preview against export for effects and reframing,
 and the section against SPEC line by line.
+
+## Section 20 (shipping) audit, round 1
+No migration. Redeploy the API Worker, the media-worker image and the web app (Deploy staging does all three).
+Fixed: a deploy could upload missing or swapped settings, or run ahead of CI and the migrations; the e2e check never
+touched the web page or CORS and kept polling after the upload had already failed; new Supabase secret keys were also
+sent as a bearer token; the container ignored SIGTERM; a manual deploy:staging would have replaced live settings with
+placeholders; the setup guide was out of date.
+Added: settings and database checks before a deploy, face detection and stop checks on the image, image dependencies
+from a lockfile, pinned actions, job timeouts, read-only workflow permissions, web logs and static file caching.
+NOT checked: the workflows on GitHub, the Docker build, the schema check against a real Supabase project, or the browser
+check (it now runs on pushes to main).

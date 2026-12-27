@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { beforeAll, describe, expect, it } from "vitest";
+import { migratedDb } from "../src/migrated";
 
 /**
  * Runs the REAL migration files in an in-process Postgres (PGlite) with a minimal stand-in for
@@ -29,27 +30,7 @@ async function as(user: string | null, role: "authenticated" | "anon" | "service
 const rows = async (user: string | null, role: "authenticated" | "anon" | "service_role", sql: string) => (await as(user, role, sql)).rows as Record<string, unknown>[];
 
 beforeAll(async () => {
-  db = new PGlite();
-  await db.exec(`
-    create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
-    -- Like the Supabase postgres role: not a superuser, but it bypasses row-level security (sign-up depends on that).
-    create role migrator nologin bypassrls;
-    create schema auth;
-    create table auth.users (id uuid primary key);
-    create function auth.uid() returns uuid language sql stable as $$
-      select nullif((current_setting('request.jwt.claims', true))::jsonb ->> 'sub', '')::uuid $$;
-    grant usage on schema auth to anon, authenticated, service_role;
-    grant usage on schema public to anon, authenticated, service_role;
-    grant usage on schema auth to migrator;
-    grant references, trigger on auth.users to migrator;
-    grant execute on all functions in schema auth to migrator;
-    grant usage, create on schema public to migrator;
-    -- Supabase hands every new table to the API roles. Without this a forgotten revoke would go unnoticed.
-    alter default privileges for role migrator in schema public grant all on tables to anon, authenticated, service_role;
-  `);
-  await db.exec("set role migrator");
-  for (const f of readdirSync(root).filter((x) => x.endsWith(".sql")).sort()) await db.exec(readFileSync(join(root, f), "utf8"));
-  await db.exec("reset role");
+  db = await migratedDb();
   await db.exec(`insert into auth.users (id) values ('${A}'), ('${B}')`);
 });
 

@@ -13,7 +13,8 @@ export class AuthUnavailable extends Error {
 export function createDb(url: string, anonKey: string, serviceKey: string, fetchImpl: typeof fetch = fetch): Db & { verifyUser(token: string): Promise<string | null> } {
   const rest = (path: string) => `${url}/rest/v1/${path}`;
   const user = (token: string): HeadersInit => ({ apikey: anonKey, authorization: `Bearer ${token}` });
-  const svc: HeadersInit = { apikey: serviceKey, authorization: `Bearer ${serviceKey}`, "content-type": "application/json" };
+  // The new secret keys (sb_secret_...) are not tokens: Supabase wants them on `apikey` alone. Legacy keys need both.
+  const svc: HeadersInit = { apikey: serviceKey, ...(serviceKey.startsWith("sb_") ? {} : { authorization: `Bearer ${serviceKey}` }), "content-type": "application/json" };
   const enc = encodeURIComponent;
   const quoted = (v: string) => enc(`"${v}"`);
 

@@ -7,7 +7,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "dev": "wrangler dev",
-    "deploy:staging": "wrangler deploy --env staging",
+    "deploy:staging": "node -e \"console.error('Use the Deploy staging workflow: a manual deploy would replace the live settings with the placeholders in wrangler.jsonc.');process.exit(1)\"",
     "e2e:staging": "tsx scripts/e2e-staging.ts",
     "plan-eval": "tsx --env-file-if-exists=../../.env scripts/plan-eval.ts"
   },

@@ -3,12 +3,13 @@
  *   a phone clip plays, and a second user cannot reach it.
  *
  * Run (needs staging deployed; see docs/STAGING-SETUP.md):
- *   STAGING_API_URL=... SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_SERVICE_ROLE_KEY=... \
+ *   STAGING_API_URL=... STAGING_WEB_URL=... SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_SERVICE_ROLE_KEY=... \
  *   pnpm --filter @reelwright/workers e2e:staging -- [path/to/phone-clip.mov]
  *
  * With no clip argument it makes a small synthetic portrait clip with ffmpeg (rotation flagged like an iPhone).
  * It creates two throwaway users, deletes them at the end (their rows cascade away), and prints PASS/FAIL per check.
- * It prints no tokens, keys or signed URLs. Uploaded objects stay in the staging bucket until its lifecycle rule removes them.
+ * It prints no tokens, keys or signed URLs. The API Worker's cron removes the deleted users' files.
+ * A check that the later ones depend on ends the run when it fails, so the first cause is the last thing printed.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -20,11 +21,15 @@ const API = need("STAGING_API_URL");
 const SB = need("SUPABASE_URL");
 const ANON = need("SUPABASE_ANON_KEY");
 const SERVICE = need("SUPABASE_SERVICE_ROLE_KEY");
+const WEB = need("STAGING_WEB_URL");
+/** New secret keys (sb_secret_...) go on `apikey` alone; legacy keys are tokens too. */
+const admin: Record<string, string> = { apikey: SERVICE, ...(SERVICE.startsWith("sb_") ? {} : { authorization: `Bearer ${SERVICE}` }) };
 
 const results: { name: string; ok: boolean; note?: string }[] = [];
-async function check(name: string, fn: () => Promise<void | string>) {
+class Stop extends Error {}
+async function check(name: string, fn: () => Promise<void | string>, opts: { needed?: boolean } = {}) {
   try { const note = await fn(); results.push({ name, ok: true, ...(note ? { note } : {}) }); console.log(`PASS  ${name}${note ? `  (${note})` : ""}`); }
-  catch (e) { const m = e instanceof Error ? e.message : String(e); results.push({ name, ok: false, note: m }); console.log(`FAIL  ${name}  -> ${m}`); }
+  catch (e) { const m = e instanceof Error ? e.message : String(e); results.push({ name, ok: false, note: m }); console.log(`FAIL  ${name}  -> ${m}`); if (opts.needed) throw new Stop(); }
 }
 const expectStatus = (res: Response, ...ok: number[]) => { if (!ok.includes(res.status)) throw new Error(`expected ${ok.join("/")}, got ${res.status}`); };
 
@@ -32,8 +37,8 @@ interface User { id: string; token: string }
 async function makeUser(tag: string): Promise<User> {
   const email = `e2e-${Date.now()}-${tag}@example.test`;
   const password = `Pw-${crypto.randomUUID()}`;
-  const c = await fetch(`${SB}/auth/v1/admin/users`, { method: "POST", headers: { apikey: SERVICE, authorization: `Bearer ${SERVICE}`, "content-type": "application/json" }, body: JSON.stringify({ email, password, email_confirm: true }) });
-  if (!c.ok) throw new Error(`create user failed ${c.status}`);
+  const c = await fetch(`${SB}/auth/v1/admin/users`, { method: "POST", headers: { ...admin, "content-type": "application/json" }, body: JSON.stringify({ email, password, email_confirm: true }) });
+  if (!c.ok) throw new Error(`create user failed ${c.status}: ${(await c.text()).slice(0, 200)}`);
   const id = ((await c.json()) as { id: string }).id;
   const t = await fetch(`${SB}/auth/v1/token?grant_type=password`, { method: "POST", headers: { apikey: ANON, "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
   if (!t.ok) throw new Error(`sign in failed ${t.status}`);
@@ -64,11 +69,21 @@ try {
   console.log("created two throwaway users");
 
   let projectId = "", assetId = "", videoUrl = "";
+  await check("the API answers /health", async () => { expectStatus(await fetch(`${API}/health`), 200); }, { needed: true });
+  await check("the web app serves its page", async () => {
+    const r = await fetch(WEB);
+    expectStatus(r, 200);
+    if (!(r.headers.get("content-type") ?? "").includes("text/html")) throw new Error("not an HTML page");
+  });
+  await check("the API lets the web app's origin call it (CORS)", async () => {
+    const r = await fetch(`${API}/api/projects`, { method: "OPTIONS", headers: { origin: WEB, "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" } });
+    if (r.headers.get("access-control-allow-origin") !== WEB) throw new Error("ALLOWED_ORIGINS does not match STAGING_WEB_URL");
+  });
   await check("A creates a project (RLS insert)", async () => {
     const r = await rest("projects", A.token, { method: "POST", headers: { prefer: "return=representation" }, body: JSON.stringify({ name: "e2e" }) });
     expectStatus(r, 201);
     projectId = ((await r.json()) as { id: string }[])[0]!.id;
-  });
+  }, { needed: true });
 
   const clip = clipPath(process.argv.slice(2).find((a) => !a.startsWith("-")), work);
   const size = statSync(clip.path).size;
@@ -78,11 +93,17 @@ try {
     const j = (await r.json()) as { assetId: string; uploadUrl: string; headers: Record<string, string> };
     assetId = j.assetId;
     (globalThis as { __up?: typeof j }).__up = j;
-  });
+  }, { needed: true });
   await check("A uploads the file straight to R2 with the signed URL", async () => {
     const j = (globalThis as unknown as { __up: { uploadUrl: string; headers: Record<string, string> } }).__up;
     const r = await fetch(j.uploadUrl, { method: "PUT", headers: j.headers, body: readFileSync(clip.path) });
     expectStatus(r, 200);
+  }, { needed: true });
+  await check("R2 lets the web app's origin upload (CORS)", async () => {
+    const j = (globalThis as unknown as { __up: { uploadUrl: string } }).__up;
+    const r = await fetch(j.uploadUrl, { method: "OPTIONS", headers: { origin: WEB, "access-control-request-method": "PUT", "access-control-request-headers": "content-type" } });
+    const allowed = r.headers.get("access-control-allow-origin");
+    if (!r.ok || (allowed !== WEB && allowed !== "*")) throw new Error(`the bucket's CORS rule refuses the web app (HTTP ${r.status})`);
   });
   await check("upload URL is useless for a different object (signature bound to the key)", async () => {
     const j = (globalThis as unknown as { __up: { uploadUrl: string; headers: Record<string, string> } }).__up;
@@ -92,26 +113,33 @@ try {
     expectStatus(r, 403);
   });
   await check("B cannot complete A's upload", async () => { expectStatus(await api(`/api/assets/${assetId}/complete`, B.token, { method: "POST" }), 404); });
-  await check("A completes the upload (202, queued)", async () => { expectStatus(await api(`/api/assets/${assetId}/complete`, A.token, { method: "POST" }), 202); });
+  await check("A completes the upload (202, queued)", async () => { expectStatus(await api(`/api/assets/${assetId}/complete`, A.token, { method: "POST" }), 202); }, { needed: true });
 
   await check("job finishes: asset becomes ready (poll up to 10 min)", async () => {
     const deadline = Date.now() + 10 * 60_000;
     let last = "";
     while (Date.now() < deadline) {
       const r = await rest(`assets?id=eq.${assetId}&select=status,error,width,height,duration_ms`, A.token);
+      if (!r.ok) throw new Error(`the database refused the question (HTTP ${r.status}): ${(await r.text()).slice(0, 200)}`);
       const row = ((await r.json()) as { status: string; error: string | null; width: number; height: number; duration_ms: number }[])[0];
       last = row ? `${row.status}${row.error ? ` ${row.error}` : ""}` : "no row";
       if (row?.status === "ready") return `${row.width}x${row.height}, ${row.duration_ms} ms`;
       if (row?.status === "failed") throw new Error(`asset failed: ${row.error}`);
       await new Promise((r) => setTimeout(r, 4000));
     }
-    throw new Error(`timed out, last status: ${last}`);
-  });
+    const jobs = await rest(`jobs?asset_id=eq.${assetId}&select=status,attempts,error`, A.token);
+    throw new Error(`timed out, last status: ${last}; job: ${(await jobs.text()).slice(0, 300)}`);
+  }, { needed: true });
 
   await check("A gets playback URLs", async () => {
     const r = await api(`/api/assets/${assetId}/playback`, A.token);
     expectStatus(r, 200);
     videoUrl = ((await r.json()) as { videoUrl: string }).videoUrl;
+  }, { needed: true });
+  await check("R2 lets the web app's origin read the video in ranges (CORS)", async () => {
+    const r = await fetch(videoUrl, { headers: { origin: WEB, range: "bytes=0-1" } });
+    const allowed = r.headers.get("access-control-allow-origin");
+    if (allowed !== WEB && allowed !== "*") throw new Error("the bucket's CORS rule refuses the web app");
   });
   await check("the signed URL serves video with Range support (206 and an MP4 header)", async () => {
     const r = await fetch(videoUrl, { headers: { range: "bytes=0-4095" } });
@@ -208,9 +236,12 @@ try {
     expectStatus(await api(doc, B.token, { method: "PUT", body }), 404);
     expectStatus(await api(`/api/assets/${assetId}/transcript`, B.token), 404);
   });
+} catch (e) {
+  if (!(e instanceof Stop)) throw e;
+  console.log("Stopped: the checks after this one depend on it.");
 } finally {
   for (const u of users) {
-    await fetch(`${SB}/auth/v1/admin/users/${u.id}`, { method: "DELETE", headers: { apikey: SERVICE, authorization: `Bearer ${SERVICE}` } }).catch(() => undefined);
+    await fetch(`${SB}/auth/v1/admin/users/${u.id}`, { method: "DELETE", headers: admin }).catch(() => undefined);
   }
   rmSync(work, { recursive: true, force: true });
 }

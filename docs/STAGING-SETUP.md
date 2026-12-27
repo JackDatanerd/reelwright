@@ -1,7 +1,7 @@
 # Staging setup (Session 4)
 
 Goal: on staging, a phone clip uploads, processes and plays, and a second user cannot reach it.
-Nothing here has been run against real Cloudflare, Supabase or GitHub yet. Work top to bottom and send me the first error text you hit.
+Work top to bottom and send me the first error text you hit.
 
 ## How it fits together
 
@@ -29,14 +29,19 @@ What I could not check: that a real FFmpeg job finishes inside it (CPU time, the
 
 Known limits to watch:
 - Outbound-handler request bodies are capped at 100 MiB. The gate caps parts at 64 MiB and the container uploads big files as multipart, so proxies of any size should work. If staging shows a 413, that is where to look.
-- `standard-3` (2 vCPU, 8 GiB, 16 GB disk) is set in `container.ts`. A 10-minute 1080p clip should encode in a few minutes. Raise to `standard-4` if jobs hit the 20-minute timeout.
+- `standard-3` (2 vCPU, 8 GiB, 16 GB disk) is set in `container.ts`. A 10-minute 1080p clip should encode in a few minutes. One FFmpeg run may take 30 minutes and one attempt of a job 45 (`packages/media/src/limits.ts`); raise to `standard-4` if jobs hit those.
 - Queue consumers have a wall-time limit. If long jobs get cut off, the symptom is retries ending in `failed` with `ffmpeg_failed` or `timeout`.
 
-**Fallback if it fails (Fly.io Machines).** Only one file's job changes. The container speaks plain HTTP (`GET /health`, `POST /run`), so:
+**Fallback if it fails (Fly.io Machines).** Only one file's job changes. The container speaks plain HTTP (`GET /health`, `GET /selftest`, `POST /run`, `/export`, `/faces`), so:
 1. Deploy the same `apps/media-worker` image to Fly.
-2. Replace `MediaContainer.run` with a `fetch` to the Fly app, and give it presigned R2 URLs instead of the gate (a small change in `apps/media-worker/src/storage.ts`: a `PresignedStorage` next to `GateStorage`).
+2. Replace `MediaContainer`'s `run`, `runExport` and `runFaces` with a `fetch` to the Fly app, and give it presigned R2 URLs instead of the gate (a small change in `apps/media-worker/src/storage.ts`: a `PresignedStorage` next to `GateStorage`).
 3. Keep everything else (API, queue, database, tests).
 Tell me the staging error and I will do this.
+
+## Before every deploy
+
+Run any new file in `supabase/migrations/` first. The deploy workflow stops if a table, column or function is missing,
+but it cannot see a migration that only changes rules (policies, grants, limits).
 
 ## 1. Supabase (staging project)
 
@@ -58,7 +63,7 @@ Tell me the staging error and I will do this.
    - `20270101000100_document_room.sql`
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
-5. Project settings > API: copy the project URL, the `anon` key and the `service_role` key. The service key is a secret: it goes only into GitHub secrets.
+5. Project settings > API Keys: copy the project URL, the **publishable** key (`sb_publishable_...`) and a **secret** key (`sb_secret_...`). Older projects may show `anon` and `service_role` instead, which also work, but Supabase is retiring them. The publishable key goes in the `..._ANON_KEY` settings below and the secret key in `..._SERVICE_ROLE_KEY`; the secret one goes only into GitHub secrets.
 
 ## 2. Cloudflare
 
@@ -91,7 +96,7 @@ Repo > Settings > Environments > create `staging`. Add:
 Variables:
 - `CLOUDFLARE_ACCOUNT_ID`
 - `STAGING_SUPABASE_URL`, `STAGING_SUPABASE_ANON_KEY`
-- `STAGING_API_URL`, `STAGING_WEB_URL` (the two URLs from step 2.1)
+- `STAGING_API_URL`, `STAGING_WEB_URL` (the two URLs from step 2.1). Write all three addresses as `https://host`, with no trailing slash.
 
 Secrets:
 - `CLOUDFLARE_API_TOKEN`
@@ -101,15 +106,17 @@ Secrets:
 
 ## 4. Deploy and check
 
-1. Push to `main`. Confirm the **CI** workflow is green (it also builds the Docker image, which I could not do here).
+1. Push to `main`. Confirm the **CI** workflow is green (it also builds the Docker image).
 2. Run **Deploy staging** (Actions > Deploy staging > Run workflow), or push a `staging` branch.
+   - It runs all of CI first, then checks the settings and the database, and only then uploads anything.
+   - Do not deploy the API Worker by hand: `wrangler deploy` alone would replace the settings with the placeholders.
    - The first deploy of a container can take several minutes before it accepts requests.
-3. The last step runs `e2e:staging`. Green means: a clip uploaded by user A is processed and plays (206 + MP4 header, proxy is 30 fps H.264), and user B gets 404/empty/403 on every route.
+3. The last step runs `e2e:staging`. Green means: the web page loads, the API and the bucket accept its origin, a clip uploaded by user A is processed and plays (206 + MP4 header, proxy is 30 fps H.264), and user B gets 404/empty/403 on every route.
 4. Manual phone test (the real "Done when"): open the web URL on your phone, sign in with email, create a project, upload a clip recorded on that phone, wait for "Play", press Play. Then sign in as someone else and confirm they see no projects.
 
 Run the e2e script yourself any time:
 
-    STAGING_API_URL=... SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_SERVICE_ROLE_KEY=... \
+    STAGING_API_URL=... STAGING_WEB_URL=... SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_SERVICE_ROLE_KEY=... \
     pnpm --filter @reelwright/workers e2e:staging -- path/to/phone-clip.mov
 
 ## If something fails

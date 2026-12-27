@@ -177,3 +177,13 @@ describe("PostgREST client: claiming a row", () => {
     expect(url).toContain("attempts=eq.1");
   });
 });
+
+describe("Supabase secret keys", () => {
+  it.each([["sb_secret_abc", null], ["legacy.jwt.key", "Bearer legacy.jwt.key"]])("sends %s correctly", async (key, bearer) => {
+    let sent = new Headers();
+    const db = createDb("https://p.supabase.co", "anon", key, (async (_u: unknown, init?: RequestInit) => { sent = new Headers(init?.headers); return new Response("[]"); }) as typeof fetch);
+    await db.getJob("00000000-0000-4000-8000-000000000000");
+    expect(sent.get("apikey")).toBe(key);
+    expect(sent.get("authorization")).toBe(bearer);
+  });
+});

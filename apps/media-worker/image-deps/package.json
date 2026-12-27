@@ -1,0 +1,11 @@
+{
+  "name": "reelwright-image-deps",
+  "private": true,
+  "description": "What the container installs beside the bundle. Versions must match pnpm-lock.yaml.",
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@tensorflow/tfjs": "4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@vladmandic/face-api": "1.7.15"
+  }
+}

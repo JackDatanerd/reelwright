@@ -1,3 +1,17 @@
+# Sound and effects (audit of Section 12, round 1)
+
+No migration. Deploy the API Worker BEFORE the web app (a saved project can now carry `music.tempo`, which the old Worker does not know). Redeploy the media-worker too.
+
+Fixed: a sound on a cut follows the cut when the words beside it change; a nudge whose cut is gone is dropped, so it can no longer block a split or move a trim; auto-cut to beat no longer freezes the page on long videos; the voice and music mix is written in float, so peaks are not flattened before loudness; a riser cut off by the start of the video fades in; a failed hit-point search says so; an emptied level or start box changes nothing; an edit made while a hit point is found keeps its own undo step; shake and flash can be turned off without music; the preview fades the music where the export does when there is an end card; sound and B-roll marks sit under their clips when short clips are widened.
+
+Added: "Use this line again" copies the line's cut sounds; the Export section says when shake or flash would be left out; "Tempo sounds wrong?" counts the beats at half or double speed.
+
+Not verified: nothing was listened to; with loudness normalisation off, a mix above full scale can still clip.
+
+Known, not from this audit: three browser checks fail on the commit this was built on (56874f8): the 1280 x 720 layout, the split-caption template switch and the caption drag.
+
+Your checks: (1) put a sound on a cut, then cut the word before it: the sound stays; (2) pick half tempo on a fast track and listen to Loop beat.
+
 # Framing and publishing (audit of Section 13, round 1)
 
 No migration. Redeploy the API Worker, then the web app. The media-worker image too, as core changed.

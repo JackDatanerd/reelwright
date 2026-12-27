@@ -69,6 +69,7 @@ export function BrollPanel({ project, videos, spans, words, line, disabled, add,
               <span className="row">
                 <label>Starts at (s) <input key={o.srcStartMs} type="number" min={0} max={(videos.find((v) => v.id === o.assetId)?.durationMs ?? DOCUMENT_LIMITS.maxTimeMs) / 1000} step={0.1} defaultValue={o.srcStartMs / 1000} disabled={disabled} aria-label={`${name}: starts at, seconds into its video`}
                   onBlur={(e) => {
+                    if (e.currentTarget.value === "") { e.currentTarget.value = String(o.srcStartMs / 1000); return; } // cleared, not set to 0
                     const typed = Number(e.currentTarget.value), most = Number(e.currentTarget.max);
                     if (typed > most) e.currentTarget.value = String(most); // past the end of that video there is nothing to start on
                     change(o.id, { srcStartMs: Math.min(typed, most) * 1000 });

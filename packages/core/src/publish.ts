@@ -150,6 +150,8 @@ function fingerprint(project: Project, shaped: (c: Clip) => Clip): string {
   const { version: _v, publish: _p, excluded: _x, tokens, sequence, ...rest } = parsed.project;
   const text = stable({
     ...rest,
+    // The tempo correction reaches the video only through the saved triggers, which are compared.
+    ...(rest.music ? { music: (({ tempo: _t, ...music }) => music)(rest.music) } : {}),
     tokens: tokens.map(({ hold: _h, ...t }) => t),
     sequence: sequence.map(({ label: _l, ...c }) => shaped(c)),
   });

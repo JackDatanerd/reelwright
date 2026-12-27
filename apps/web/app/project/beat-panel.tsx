@@ -1,7 +1,7 @@
 "use client";
 // Session 19 (SPEC 13.6): beat sync, nudge to beat, auto-cut to beat (reviewed before anything changes) and Loop beat.
 import { useMemo, useState } from "react";
-import { BEAT_TOLERANCE_MS, beatSync, createTimeMap, cutsOf, nearestBeat, onBeat, suggestBeatCuts, type Cut, type LoopUnit, type Project } from "@reelwright/core";
+import { BEAT_TOLERANCE_MS, beatSync, createTimeMap, cutsOf, nearestBeat, onBeat, suggestBeatCuts, type Cut, type LoopUnit, type Project, type TempoChoice } from "@reelwright/core";
 import { BEAT_TEXT, type BeatState } from "../../lib/beats";
 
 const at = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(2).padStart(5, "0")}`;
@@ -13,6 +13,8 @@ export interface BeatPanelProps {
   state: BeatState;
   disabled: boolean;
   retry: () => void;
+  /** Count the beats at half or double speed, or as heard (null). */
+  setTempo: (tempo: TempoChoice | null) => void;
   nudge: (cut: Cut) => void;
   apply: (next: Project, moved: number) => void;
   goTo: (ms: number) => void;
@@ -20,7 +22,7 @@ export interface BeatPanelProps {
   setLoop: (unit: LoopUnit | null) => void;
 }
 
-export function BeatPanel({ project, state, disabled, retry, nudge, apply, goTo, loop, setLoop }: BeatPanelProps) {
+export function BeatPanel({ project, state, disabled, retry, setTempo, nudge, apply, goTo, loop, setLoop }: BeatPanelProps) {
   const [open, setOpen] = useState(false);
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const beats = state.kind === "ready" ? state.grid.beats : null;
@@ -42,7 +44,14 @@ export function BeatPanel({ project, state, disabled, retry, nudge, apply, goTo,
   };
   return (
     <div data-testid="beats">
-      <p data-testid="bpm">{Math.round(state.grid.bpm)} BPM <span className="muted">measured from the track</span></p>
+      <p data-testid="bpm">{Math.round(state.grid.bpm)} BPM <span className="muted">{project.music?.tempo ? "as you set it" : "measured from the track"}</span></p>
+      <div className="field"><label htmlFor="beat-tempo">Tempo sounds wrong?</label>
+        <select id="beat-tempo" value={project.music?.tempo ?? ""} disabled={disabled} onChange={(e) => setTempo((e.currentTarget.value || null) as TempoChoice | null)}>
+          <option value="">As measured</option>
+          <option value="half">Half as fast</option>
+          <option value="half_off">Half as fast, on the other beats</option>
+          <option value="double">Twice as fast</option>
+        </select></div>
       <p role="status" data-testid="beat-sync">
         {sync.percent === null ? "Beat sync: there are no cuts yet." : `Beat sync: ${Math.round(sync.percent)}% (${sync.onBeat} of ${sync.cuts} ${sync.cuts === 1 ? "cut" : "cuts"} within ${BEAT_TOLERANCE_MS} ms of a beat).`}
       </p>

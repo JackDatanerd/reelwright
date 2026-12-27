@@ -3,7 +3,7 @@
 // sounds are the very samples the exporter mixes. It is still an approximation: the clock is read once a frame, and a
 // preview speed other than 1x changes the pitch.
 import { useEffect, useRef, useState } from "react";
-import { BUILTIN_SFX, SFX_RATE, builtinSound, sfxGain, type BuiltinSfx } from "@reelwright/core";
+import { BUILTIN_SFX, SFX_EDGE_FADE_MS, SFX_RATE, builtinSound, sfxGain, type BuiltinSfx } from "@reelwright/core";
 import { audioContext } from "./audio";
 import { dueCues, jumped, type Cue } from "./sfx";
 
@@ -83,7 +83,14 @@ export function useSfxPreview({ cues, playing, at, rate, fetchUrl }: Options) {
         const gain = ctx.createGain();
         gain.gain.value = sfxGain(s.cue.gainDb);
         source.connect(gain).connect(ctx.destination);
-        source.start(ctx.currentTime + s.inMs / l.rate / 1000, s.offsetMs / 1000);
+        const when = ctx.currentTime + s.inMs / l.rate / 1000;
+        // It begins before the video does, and this is that beginning.
+        const early = s.cue.hitMs - s.cue.atMs;
+        if (early > 0 && s.offsetMs < early + 50 && gain.gain.linearRampToValueAtTime) {
+          gain.gain.setValueAtTime(0, when);
+          gain.gain.linearRampToValueAtTime(sfxGain(s.cue.gainDb), when + SFX_EDGE_FADE_MS / 1000);
+        }
+        source.start(when, s.offsetMs / 1000);
         source.onended = () => sounding.delete(source);
         sounding.add(source);
         done.add(s.cue.id);

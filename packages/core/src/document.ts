@@ -10,6 +10,7 @@ import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
+import { TEMPO_CHOICES, type TempoChoice } from "./beats";
 import { MAX_WORD_CHARS } from "./tokens";
 import type { Clip, MusicSettings, Project, Publish, Token, Overlay, Sfx } from "./types";
 
@@ -211,6 +212,10 @@ export function parseMusic(raw: unknown): MusicSettings | null | string {
     const times = (v: unknown): v is number[] => Array.isArray(v) && v.length <= TRIGGER_LIMIT && v.every((x, i) => isMs(x) && (i === 0 || x > (v[i - 1] as number)));
     if (!isRecord(t) || !times(t.beats) || !times(t.hits)) return "music.triggers is invalid";
     out.triggers = { beats: [...t.beats], hits: [...t.hits] };
+  }
+  if (raw.tempo !== undefined) {
+    if (!(TEMPO_CHOICES as readonly unknown[]).includes(raw.tempo)) return "music.tempo is invalid";
+    out.tempo = raw.tempo as TempoChoice;
   }
   return out;
 }

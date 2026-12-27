@@ -1,6 +1,7 @@
 import { createTimeMap, segmentTimeline, type TimeMap } from "./timemap";
 import { assertValidProject } from "./validate";
 import type { MusicSettings, Project } from "./types";
+import type { TempoChoice } from "./beats";
 
 // Session 13 (SPEC 13.9 for sound, section 7 for music with ducking). Music plays under the voice from the start
 // of the video. It does not loop: a short track ends, a long one is cut at the end of the video, and the last
@@ -122,9 +123,16 @@ export const clampDuckAmountDb = (v: number, fallback: number = MUSIC_DEFAULTS.d
 export function setMusicTrack(p: Project, assetId: string): Project {
   if (p.music && p.music.assetId === assetId) return p;
   // Another track has other beats: the saved times go.
-  const { triggers: _old, ...levels } = p.music ?? { ...MUSIC_DEFAULTS };
+  const { triggers: _old, tempo: _oldTempo, ...levels } = p.music ?? { ...MUSIC_DEFAULTS };
   const next: MusicSettings = p.music ? { ...levels, duck: { ...p.music.duck }, assetId } : { ...MUSIC_DEFAULTS, assetId, duck: { ...MUSIC_DEFAULTS.duck } };
   return { ...p, music: next, version: p.version + 1 };
+}
+
+/** Count the track's beats at half or double speed, or as heard (null). Saved hit times are not touched. */
+export function setMusicTempo(p: Project, tempo: TempoChoice | null): Project {
+  if (!p.music || (p.music.tempo ?? null) === tempo) return p;
+  const { tempo: _old, ...rest } = p.music;
+  return { ...p, music: tempo ? { ...rest, tempo } : rest, version: p.version + 1 };
 }
 
 export function removeMusic(p: Project): Project {
@@ -138,6 +146,7 @@ export function setMusicLevels(p: Project, change: { gainDb?: number; duckOn?: b
   if (m === null) return p;
   const next: MusicSettings = {
     ...(m.triggers ? { triggers: m.triggers } : {}),
+    ...(m.tempo ? { tempo: m.tempo } : {}),
     assetId: m.assetId,
     gainDb: change.gainDb === undefined ? m.gainDb : clampMusicGainDb(change.gainDb, m.gainDb),
     duck: {

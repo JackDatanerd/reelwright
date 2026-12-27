@@ -2,6 +2,7 @@
 // below; nothing else is accepted. The model's reply is untrusted text: it is parsed against this list, one bad
 // operation refuses the whole reply, and applying only ever calls the editing functions of earlier sessions.
 // The model refers to lines by number and to words by quoting them; it never sees or returns an id.
+import { reconcileCuts } from "./anchors";
 import { removeTokens, restoreTokens } from "./clips";
 import { audioSettings, restorePause, setAudioSettings, suggestCleanup, applyCleanup } from "./cleanup";
 import { acceptHook, sentencesOf } from "./hook";
@@ -289,7 +290,7 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
   for (const i of order) {
     const before = cur;
     const r = applyOne(cur, operations[i]!, lines);
-    cur = r.project;
+    cur = reconcileCuts(before, r.project);
     const changed = JSON.stringify(cur) !== JSON.stringify(before);
     if (!changed) cur = before;
     outcomes[i] = { command: operations[i]!, changed, ...(changed ? {} : { why: r.why ?? "Already like that." }) };

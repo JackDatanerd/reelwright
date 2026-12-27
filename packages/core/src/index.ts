@@ -37,6 +37,7 @@ export * from "./checks";
 export * from "./sections";
 export * from "./paste";
 export * from "./beats";
+export * from "./anchors";
 export * from "./beat-cuts";
 export * from "./fx";
 export * from "./emphasis";

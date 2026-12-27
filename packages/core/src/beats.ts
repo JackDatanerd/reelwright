@@ -5,6 +5,16 @@
 // (Ellis 2007), then each beat is moved onto the sharpest attack next to it. It assumes ONE steady tempo. It has been
 // tested on synthetic tracks only; how close it gets on real music is what scripts/beats.ts measures.
 
+/** A detected tempo is often the right pulse counted at half or double speed; the person says which. */
+export const TEMPO_CHOICES = ["half", "half_off", "double"] as const;
+export type TempoChoice = (typeof TEMPO_CHOICES)[number];
+
+export function scaleBeats(beats: readonly number[], tempo: TempoChoice | undefined): number[] {
+  if (tempo === "half" || tempo === "half_off") return beats.filter((_, i) => i % 2 === (tempo === "half" ? 0 : 1));
+  if (tempo === "double") return beats.flatMap((b, i) => (i + 1 < beats.length && beats[i + 1]! - b > 1 ? [b, Math.round((b + beats[i + 1]!) / 2)] : [b]));
+  return [...beats];
+}
+
 export interface BeatGrid {
   /** Beat times, integer ms from the start of the track, ascending. */
   beats: number[];

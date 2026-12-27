@@ -44,4 +44,17 @@ export function trimPreview(p: Project, clipId: string, edge: "start" | "end", t
   return word ? `${edge === "start" ? "Starts at" : "Ends on"} “${word}” · ${length}` : length;
 }
 
+/** One clip as drawn on the strip: its stretch of the timeline and where it sits, in px from the strip's left edge. */
+export interface ClipBox { start: number; end: number; left: number; width: number }
+
+/**
+ * Where a timeline time falls across the strip, in px. A short clip is drawn wider than its share (it must stay big
+ * enough to hold), so the lanes under the strip cannot go by time alone.
+ */
+export function stripX(boxes: readonly ClipBox[], ms: number): number {
+  const b = boxes.find((x) => ms < x.end) ?? boxes[boxes.length - 1];
+  if (!b) return 0;
+  return b.left + Math.min(1, Math.max(0, (ms - b.start) / Math.max(1, b.end - b.start))) * b.width;
+}
+
 export const timelineMessage = (r: TimelineResult): string => (r.note ? TIMELINE_MESSAGE[r.note] : "");

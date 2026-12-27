@@ -19,7 +19,8 @@ export interface SfxPanelProps {
   disabled: boolean;
   /** Find the hit point of an uploaded file; null when it could not be read. */
   findHit: (assetId: string) => Promise<number | null>;
-  add: (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number) => void;
+  /** `hitUnread`: the file could not be read, so its hit point is 0 and the person must be told. */
+  add: (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number, hitUnread?: boolean) => void;
   change: (id: string, c: { gainDb?: number; hitMs?: number; licence?: string }) => void;
   remove: (id: string) => void;
   goTo: (ms: number) => void;
@@ -47,12 +48,15 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
   const place = async (where: CutChoice[] | { beatMs: number } | { start: true }) => {
     if (assetId === null) { add({ builtin: chosen.slice(8) as BuiltinSfx }, where, gain); return; }
     let hitMs = used?.hitMs;
+    let unread = false;
     if (hitMs === undefined) {
       setBusy(true);
-      hitMs = (await findHit(assetId)) ?? 0;
+      const found = await findHit(assetId);
       setBusy(false);
+      unread = found === null;
+      hitMs = found ?? 0;
     }
-    add({ assetId, licence, hitMs }, where, gain);
+    add({ assetId, licence, hitMs }, where, gain, unread);
   };
 
   const nameOf = (s: Sfx) => (s.builtin ? SFX_NAME[s.builtin] : files.find((f) => f.id === s.assetId)?.filename ?? "A sound file");
@@ -106,9 +110,9 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
               {offBeat.has(s.id) && <span className="warn">No longer on a beat of this music.</span>}
               <span className="row">
                 <label>Level (dB) <input key={`g${s.gainDb}`} type="number" min={SFX_GAIN_DB[0]} max={SFX_GAIN_DB[1]} defaultValue={s.gainDb} disabled={disabled} aria-label={`${name}: level in dB`}
-                  onBlur={(e) => change(s.id, { gainDb: Number(e.currentTarget.value) })} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>
+                  onBlur={(e) => { const v = e.currentTarget.value; if (v === "") e.currentTarget.value = String(s.gainDb); else change(s.id, { gainDb: Number(v) }); }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>
                 {s.assetId !== undefined && <label>Hit point (ms) <input key={`h${s.hitMs}`} type="number" min={0} max={SFX_MAX_MS} step={5} defaultValue={s.hitMs} disabled={disabled} aria-label={`${name}: hit point in ms`}
-                  onBlur={(e) => change(s.id, { hitMs: Number(e.currentTarget.value) })} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>}
+                  onBlur={(e) => { const v = e.currentTarget.value; if (v === "") e.currentTarget.value = String(s.hitMs); else change(s.id, { hitMs: Number(v) }); }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>}
               </span>
               {s.assetId !== undefined && <span className="muted">Licence: {s.licence}</span>}
               <span className="row">

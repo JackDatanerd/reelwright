@@ -3,12 +3,12 @@
 import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { dueCues, isShort, jumped, type Cue } from "../lib/sfx";
-import { addTranscript, buildTokens, emptyProject, removeTokens, serializeDocument, type BeatGrid, type Project, type Token } from "@reelwright/core";
+import { addTranscript, buildTokens, emptyProject, removeTokens, removeMusic, setClipFx, setMusicTrack, serializeDocument, type BeatGrid, type Project, type Token } from "@reelwright/core";
 
-const found = vi.hoisted(() => ({ grid: null as BeatGrid | null, fail: false, decoded: 0 }));
+const found = vi.hoisted(() => ({ grid: null as BeatGrid | null, fail: false, decoded: 0, gate: null as Promise<void> | null }));
 vi.mock("../lib/beats", async () => {
   const actual = await vi.importActual<typeof import("../lib/beats")>("../lib/beats");
-  return { ...actual, decodeMono: async () => { found.decoded++; if (found.fail) throw new Error("x"); const x = new Float32Array(22050); x[2205] = 1; return x; }, detectInWorker: async () => ({ grid: found.grid, hits: [700, 2100] }) };
+  return { ...actual, decodeMono: async () => { found.decoded++; await found.gate; if (found.fail) throw new Error("x"); const x = new Float32Array(22050); x[2205] = 1; return x; }, detectInWorker: async () => ({ grid: found.grid, hits: [700, 2100] }) };
 });
 
 const WORDS = ["one", "two", "three", "four", "five", "six"];
@@ -147,5 +147,66 @@ describe("sound effects: what the preview starts", () => {
   it("knows a seek from playing on, and which uploads are short enough", () => {
     expect([jumped(1000, 1016), jumped(1000, 200), jumped(1000, 2000)]).toEqual([false, true, true]);
     expect(SOUNDS.filter(isShort).map((f) => f.id)).toEqual(["S"]);
+  });
+});
+
+// Section 12 audit.
+describe("sound and effects: what the audit found", () => {
+  const upload = (panel: HTMLElement) => {
+    fireEvent.change(within(panel).getByLabelText("Effect"), { target: { value: "asset:S" } });
+    fireEvent.change(within(panel).getByLabelText("Source and licence"), { target: { value: "CC0" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Put on this cut" }));
+  };
+
+  it("keeps saying that a hit point was not found", async () => {
+    const panel = await load();
+    found.fail = true;
+    upload(panel);
+    await savedSfx(1);
+    expect(screen.getByText(/could not be read here/)).toBeTruthy();
+    found.fail = false;
+  });
+
+  it("leaves the level alone when its box is emptied", async () => {
+    const panel = await load();
+    fireEvent.click(within(panel).getByRole("button", { name: "Put on this cut" }));
+    await savedSfx(1);
+    const box = within(panel).getByLabelText("Effect 1: level in dB") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.blur(box);
+    expect(box.value).toBe("-6");
+  });
+
+  it("keeps an edit made while a hit point is being found as its own undo step", async () => {
+    const panel = await load();
+    let open!: () => void;
+    found.gate = new Promise<void>((r) => { open = r; });
+    upload(panel);
+    await new Promise((r) => setTimeout(r, 50));
+    fireEvent.click(word("six"));
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    const removed = () => (lastPut?.document.project.sequence[0] as unknown as { removed: string[] } | undefined)?.removed.length;
+    await waitFor(() => expect(removed()).toBe(3), { timeout: 4000 });
+    open();
+    found.gate = null;
+    await savedSfx(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await savedSfx(0);
+    expect(removed()).toBe(3);
+  }, 20000);
+
+  it("lets shake be turned off after the music is removed, and says the export would leave it out", async () => {
+    let p = addTranscript(emptyProject(), "A", tokens).project;
+    p = removeMusic(setClipFx(setMusicTrack(p, "M"), p.sequence[0]!.id, { shake: "hit" }));
+    saved = { version: 9, document: serializeDocument({ ...p, version: 9 }) };
+    await editor({ music: SOUNDS });
+    await screen.findByRole("button", { name: "six" });
+    expect(screen.getByTestId("export-warning").textContent).toMatch(/no music/);
+    fireEvent.click(word("one"));
+    await waitFor(() => expect(document.getElementById("fx-shake")).toBeTruthy());
+    const shake = document.getElementById("fx-shake") as HTMLSelectElement;
+    expect(shake.disabled).toBe(false);
+    fireEvent.change(shake, { target: { value: "" } });
+    await waitFor(() => expect(screen.queryByTestId("export-warning")).toBeNull());
   });
 });

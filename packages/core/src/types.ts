@@ -99,6 +99,8 @@ export interface MusicSettings {
   duck: { on: boolean; amountDb: number };
   /** Session 20: beat and hit times of this track (ms), saved when effects use them. Dropped when the track changes. */
   triggers?: { beats: number[]; hits: number[] };
+  /** The person's correction of the detected tempo (beats.ts scaleBeats). Absent = as heard. Dropped with the track. */
+  tempo?: "half" | "half_off" | "double";
 }
 
 /** Session 20: effects on one clip. */

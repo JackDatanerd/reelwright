@@ -613,7 +613,9 @@ export function musicMixArgs(voice: string, music: string, curve: string, output
     ...SOURCE(music),
     "-protocol_whitelist", "file", "-f", "f32le", "-ar", String(o.curveHz), "-ac", "1", "-i", curve,
     "-filter_complex", parts.join(";"),
-    "-map", "[a]", "-c:a", "pcm_s24le", output,
+    // Float: voice plus music can pass full scale, and the loudness step brings it down afterwards. An integer file
+    // would have flattened the peaks here, for good.
+    "-map", "[a]", "-c:a", "pcm_f32le", output,
   ];
 }
 

@@ -15,8 +15,8 @@ export const SFX_MAX_FILE_MS = SFX_MAX_MS + 100;
 export const SFX_GAIN_DB = [-30, 6] as const;
 export const SFX_DEFAULT_GAIN_DB = -6;
 export const LICENCE_MAX = 200;
-/** A sound that is cut off by the end of the video is faded over this, so it cannot click. */
-const END_FADE_MS = 5;
+/** A sound that is cut off by the start or the end of the video is faded over this, so it cannot click. */
+export const SFX_EDGE_FADE_MS = 5;
 
 export const BUILTIN_SFX = ["riser", "hit", "whoosh"] as const;
 export type BuiltinSfx = (typeof BUILTIN_SFX)[number];
@@ -163,7 +163,7 @@ export const sfxGain = (db: number): number => Math.pow(10, db / 20);
 /** The stereo samples [from, from + count) of the effects track of a video that is `total` samples long. */
 export function sfxTrack(voices: readonly SfxVoice[], from: number, count: number, total: number): Float32Array {
   const out = new Float32Array(count * 2);
-  const fade = msToSample(END_FADE_MS);
+  const fade = msToSample(SFX_EDGE_FADE_MS);
   for (const v of voices) {
     const start = v.mark - msToSample(v.hitMs); // output sample of the file's first sample
     const length = Math.floor(v.samples.length / v.channels);
@@ -173,7 +173,8 @@ export function sfxTrack(voices: readonly SfxVoice[], from: number, count: numbe
     const cut = start + length > total;
     for (let n = a; n < b; n++) {
       const i = (n - start) * v.channels;
-      const g = cut && total - n < fade ? (gain * (total - n)) / fade : gain;
+      let g = cut && total - n < fade ? (gain * (total - n)) / fade : gain;
+      if (start < 0 && n < fade) g = (g * n) / fade; // it began before the video did
       const o = (n - from) * 2;
       out[o] = out[o]! + g * v.samples[i]!;
       out[o + 1] = out[o + 1]! + g * v.samples[i + v.channels - 1]!;
@@ -278,6 +279,20 @@ export function splitSfx(before: Project, clip: Clip, k: number, newId: string):
   const index = new Map(before.tokens.map((t, i) => [t.id, i]));
   return (before.sfx ?? []).map((s) =>
     s.anchor.on === "cut" && s.anchor.clipId === clip.id && index.get(s.anchor.wordId)! >= k ? { ...s, anchor: { ...s.anchor, clipId: newId } } : s);
+}
+
+/** "Use this line again": the copy's cuts get the same sounds, as far as the project has room. */
+export function copySfx(p: Project, clipId: string, newId: string): Project {
+  const list = p.sfx ?? [];
+  const used = new Set(list.map((s) => s.id));
+  const copies: Sfx[] = [];
+  for (const s of list) {
+    if (s.anchor.on !== "cut" || s.anchor.clipId !== clipId || list.length + copies.length >= MAX_SFX) continue;
+    const id = freeId(used);
+    used.add(id);
+    copies.push({ ...s, id, anchor: { ...s.anchor, clipId: newId } });
+  }
+  return copies.length ? withSfx(p, [...list, ...copies]) : p;
 }
 
 /** What is wrong with the sound effects of a project. A mark that is gone is not wrong: the sound is just not played. */

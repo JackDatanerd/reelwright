@@ -5,9 +5,9 @@
 // Clips are laid end to end, so a cut can only be moved by making the piece BEFORE it longer or shorter, which moves
 // everything after it too. A nudge does that inside the silence after the last word of that piece, and never anywhere
 // else; the new end is stored as Clip.cutAt[thatWord] and applied by the time map (see cutBounds there).
-import { speedAt, unwarp, warp } from "./speed";
+import { isNormalSpeed, outputMs, sameSpeed, speedAt, unwarp, warp } from "./speed";
 import { createTimeMap, cutBounds, lastWordIn, type TimeMap } from "./timemap";
-import type { Project } from "./types";
+import type { Project, Token } from "./types";
 
 /** A cut this close to a beat is on it. */
 export const BEAT_TOLERANCE_MS = 50;
@@ -79,50 +79,99 @@ const NUDGE_TEXT: Record<Exclude<NudgeNote, "no_room">, string> = {
   estimated: "The word times next to this cut are estimated, so the silence there is not known.",
 };
 
-/** Move one cut, named by its clip and the word before it, onto the nearer of the two beats around it that it can reach. */
-export function nudgeCut(p: Project, clipId: string, wordId: string | null, beats: readonly number[]): Nudge {
-  return nudgeIn(p, cutsOf(createTimeMap(p), p), clipId, wordId, beats);
+/** A cut with everything needed to judge a nudge without rebuilding the timeline. */
+interface Nudgeable {
+  clipId: string;
+  wordId: string | null;
+  at: number;
+  /** The piece before the cut: where it plays from and to (source ms), and where it starts on the timeline. */
+  srcStart: number;
+  srcEnd: number;
+  tlStart: number;
+  /** Where the clip's next piece starts; absent when this is the clip's last. */
+  nextStart?: number;
+  /** Where the piece after would have to start for the cut to vanish into it. */
+  joinsAt?: number;
+  /** A split half that reaches past its words is re-fitted to its neighbour by the time map: work those out in full. */
+  reaches: boolean;
 }
 
-/** nudgeCut with the cuts of `p` already worked out: rebuilding the time map for every cut that cannot move is slow. */
-function nudgeIn(p: Project, cuts: readonly Cut[], clipId: string, wordId: string | null, beats: readonly number[]): Nudge {
-  const same = (note: Exclude<NudgeNote, "no_room">): Nudge => ({ project: p, changed: false, note, reason: NUDGE_TEXT[note] });
-  const cut = cuts.find((c) => c.clipId === clipId && c.wordId === wordId);
-  if (!cut) return same("no_cut");
-  if (beats.length === 0) return same("no_beats");
-  if (onBeat(beats, cut.at)) return same("on_beat");
-  if (cut.wordId === null) return same("no_word");
-  const word = p.tokens.find((t) => t.id === cut.wordId)!;
+function nudgeables(p: Project): Nudgeable[] {
+  const tm = createTimeMap(p);
+  const clips = new Map(p.sequence.map((c) => [c.id, c]));
+  const out: Nudgeable[] = [];
+  for (let i = 0; i + 1 < tm.segments.length; i++) {
+    const a = tm.segments[i]!, b = tm.segments[i + 1]!;
+    if (a.assetId === b.assetId && a.srcEnd === b.srcStart) continue;
+    const within = a.clipId === b.clipId;
+    out.push({
+      clipId: a.clipId,
+      wordId: lastWordIn(p, a.clipId, a.srcStart, a.srcEnd)?.id ?? null,
+      at: b.tlStart,
+      srcStart: a.srcStart,
+      srcEnd: a.srcEnd,
+      tlStart: a.tlStart,
+      ...(within ? { nextStart: b.srcStart } : {}),
+      ...(a.assetId === b.assetId && sameSpeed(a.speed, b.speed) ? { joinsAt: b.srcStart } : {}),
+      reaches: !within && (clips.get(a.clipId)!.spanEnd !== undefined || clips.get(b.clipId)!.spanStart !== undefined),
+    });
+  }
+  return out;
+}
+
+const withNudge = (p: Project, clipId: string, wordId: string, end: number): Project => ({
+  ...p,
+  sequence: p.sequence.map((c) => (c.id === clipId ? { ...c, cutAt: { ...c.cutAt, [wordId]: end } } : c)),
+});
+
+type Verdict = { end: number; beat: number; moved: number } | { note: Exclude<NudgeNote, "no_room">; } | { note: "no_room"; reason: string };
+
+/** Where the piece before `cut` would have to end. `now` is the cut as it stands, after the nudges before it. */
+function judge(p: Project, cut: Nudgeable, words: ReadonlyMap<string, Token>, beats: readonly number[]): Verdict {
+  if (beats.length === 0) return { note: "no_beats" };
+  if (onBeat(beats, cut.at)) return { note: "on_beat" };
+  if (cut.wordId === null) return { note: "no_word" };
+  const word = words.get(cut.wordId)!;
   const bounds = cutBounds(p, word);
-  if (word.estimated || bounds.nextWord?.estimated) return same("estimated");
+  if (word.estimated || bounds.nextWord?.estimated) return { note: "estimated" };
+  const clip = p.sequence.find((c) => c.id === cut.clipId)!;
+  // Session 22: at speed v, `moved` ms of timeline is about moved * v of source, and whole-ms rounding can put the
+  // exact answer a step either side.
+  const speed = isNormalSpeed(clip.speed) ? undefined : clip.speed;
   const i = nearestIndex(beats, cut.at);
   const other = beats[i]! < cut.at ? i + 1 : i - 1;
   for (const beat of [beats[i]!, beats[other]]) {
     if (beat === undefined) continue;
     const moved = beat - cut.at;
-    const at = p.sequence.findIndex((c) => c.id === clipId);
-    // Session 22: at speed v, `moved` ms of timeline is about moved * v of source, and whole-ms rounding can put the
-    // exact answer a step either side.
-    const speed = p.sequence[at]!.speed;
     const guess = speed ? Math.round(unwarp(speed, Math.round(warp(speed, cut.srcEnd)) + moved)) : cut.srcEnd + moved;
     for (const end of speed ? [guess, guess - 1, guess + 1, guess - 2, guess + 2] : [guess]) {
-      if (end < bounds.lo || end > bounds.hi) continue;
-      const sequence = p.sequence.slice();
-      sequence[at] = { ...sequence[at]!, cutAt: { ...sequence[at]!.cutAt, [word.id]: end } };
-      const project: Project = { ...p, sequence, version: p.version + 1 };
-      // Only if the cut really is where it was meant to go (it is gone if the two sides now play straight through).
-      const after = cutsOf(createTimeMap(project), project).find((c) => c.clipId === clipId && c.wordId === wordId);
-      if (after?.at === beat) return { project, changed: true, beatMs: beat, movedMs: moved };
+      if (end < bounds.lo || end > bounds.hi || end <= cut.srcStart) continue;
+      // The time map takes a nudge only short of the next piece; and the cut is gone if the two sides play straight on.
+      if ((cut.nextStart !== undefined && end >= cut.nextStart) || end === cut.joinsAt) continue;
+      if (cut.tlStart + outputMs(speed, cut.srcStart, end) !== beat) continue;
+      return { end, beat, moved };
     }
   }
   // How far the cut can move, as heard (output ms).
-  const v = speedAt(p.sequence.find((c) => c.id === clipId)?.speed, cut.srcEnd);
+  const v = speedAt(clip.speed, cut.srcEnd);
   const earlier = Math.round(Math.max(0, cut.srcEnd - bounds.lo) / v), later = Math.round(Math.max(0, bounds.hi - cut.srcEnd) / v);
   const near = beats[i]! - cut.at;
   return {
-    project: p, changed: false, note: "no_room",
+    note: "no_room",
     reason: `The nearest beat is ${Math.abs(near)} ms ${near < 0 ? "earlier" : "later"}. The silence here lets the cut move ${earlier} ms earlier or ${later} ms later, so it cannot reach a beat without going into a word.`,
   };
+}
+
+const wordsOf = (p: Project): Map<string, Token> => new Map(p.tokens.map((t) => [t.id, t]));
+
+/** Move one cut, named by its clip and the word before it, onto the nearer of the two beats around it that it can reach. */
+export function nudgeCut(p: Project, clipId: string, wordId: string | null, beats: readonly number[]): Nudge {
+  const same = (note: Exclude<NudgeNote, "no_room">): Nudge => ({ project: p, changed: false, note, reason: NUDGE_TEXT[note] });
+  const cut = nudgeables(p).find((c) => c.clipId === clipId && c.wordId === wordId);
+  if (!cut) return same("no_cut");
+  const v = judge(p, cut, wordsOf(p), beats);
+  if ("note" in v) return v.note === "no_room" ? { project: p, changed: false, note: v.note, reason: v.reason } : same(v.note);
+  return { project: { ...withNudge(p, clipId, cut.wordId!, v.end), version: p.version + 1 }, changed: true, beatMs: v.beat, movedMs: v.moved };
 }
 
 export interface BeatSuggestion {
@@ -152,23 +201,40 @@ export interface BeatPlan {
  */
 export function suggestBeatCuts(p: Project, beats: readonly number[], skip: ReadonlySet<string> = new Set()): BeatPlan {
   const before = projectBeatSync(p, beats);
-  const cuts = cutsOf(createTimeMap(p), p);
+  const cuts = nudgeables(p);
+  const words = wordsOf(p);
   const run = (skipped: ReadonlySet<string>): BeatPlan => {
     let cur = p;
-    let now = cuts; // the cuts of `cur`
+    // The cuts of `cur`: a nudge lengthens or shortens one piece, so every later cut moves by that much.
+    let now = cuts.map((c) => ({ ...c }));
     const suggestions: BeatSuggestion[] = [];
-    for (const c of cuts) {
+    for (let k = 0; k < now.length; k++) {
+      const c = now[k]!;
       if (c.wordId === null) continue;
-      const r = nudgeIn(cur, now, c.clipId, c.wordId, beats);
-      if (!r.changed) continue;
+      const v = judge(cur, c, words, beats);
+      if ("note" in v) continue;
       const id = `${c.clipId}:${c.wordId}`;
       const chosen = !skipped.has(id);
-      suggestions.push({ id, clipId: c.clipId, wordId: c.wordId, word: p.tokens.find((t) => t.id === c.wordId)!.text ?? "", fromMs: r.beatMs! - r.movedMs!, toMs: r.beatMs!, chosen });
-      if (chosen) { cur = r.project; now = cutsOf(createTimeMap(cur), cur); }
+      if (chosen) {
+        const next = withNudge(cur, c.clipId, c.wordId, v.end);
+        if (c.reaches) {
+          // Only if the cut really lands there once the neighbour has been re-fitted.
+          const fresh = nudgeables(next);
+          const j = fresh.findIndex((x) => x.clipId === c.clipId && x.wordId === c.wordId);
+          if (j < 0 || fresh[j]!.at !== v.beat) continue;
+          cur = next; now = fresh; k = j;
+        } else {
+          cur = next;
+          const delta = v.beat - c.at;
+          for (let j = k + 1; j < now.length; j++) { now[j]!.at += delta; now[j]!.tlStart += delta; }
+          c.at = v.beat; c.srcEnd = v.end;
+        }
+      }
+      suggestions.push({ id, clipId: c.clipId, wordId: c.wordId, word: words.get(c.wordId)!.text ?? "", fromMs: v.beat - v.moved, toMs: v.beat, chosen });
     }
     // One undo step, one version step.
     const project = cur === p ? p : { ...cur, version: p.version + 1 };
-    return { suggestions, project, before, after: projectBeatSync(project, beats) };
+    return { suggestions, project, before, after: cur === p ? before : projectBeatSync(project, beats) };
   };
   const all = run(new Set());
   if (all.after.onBeat <= before.onBeat) return { suggestions: [], project: p, before, after: before };

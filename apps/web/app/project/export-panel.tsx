@@ -27,10 +27,12 @@ export interface ExportPanelProps {
   keyNow?: (ratio?: Ratio) => string;
   /** Session 26: the finished export whose links are showing, or null when there is none. */
   onDone?: (e: FinishedExport | null) => void;
+  /** Something in the project that the exported video would silently leave out. */
+  warning?: { text: string; fix?: { label: string; run: () => void } } | null;
 }
 
 /** Start an export of the saved project, watch it, and download the video, SRT and VTT. */
-export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16", keyNow, onDone }: ExportPanelProps) {
+export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16", keyNow, onDone, warning = null }: ExportPanelProps) {
   const [list, setList] = useState<ExportView[] | null>(null);
   const [problem, setProblem] = useState(""); // a start or retry that was refused
   const [listProblem, setListProblem] = useState(""); // the list could not be read
@@ -110,6 +112,12 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
         {!ready && <span className="muted">{whyNot}</span>}
         <span className="muted">{RATIO_SIZE[ratio].width} × {RATIO_SIZE[ratio].height}, with captions. Also gives you SRT and VTT caption files.</span>
       </div>
+      {warning && (
+        <div className="row">
+          <span className="warn" role="status" data-testid="export-warning">{warning.text}</span>
+          {warning.fix && <button className="secondary" onClick={warning.fix.run}>{warning.fix.label}</button>}
+        </div>
+      )}
       {running && running !== latest && <p className="muted" data-testid="export-other">{running.opening ? "A Hook lab export" : `A ${running.ratio ?? "9:16"} export`} is running. You can start this one when it has finished.</p>}
       {latest && (
         <p className={latest.status === "failed" ? "error" : "muted"} role="status" data-testid="export-status">{statusText(latest)}</p>

@@ -144,7 +144,7 @@ estimated (as in section 5). Pasting never moves a measured time.
 13.6 Beats [M]. Tempo and beat times from the music track; snap to beats; beat sync %.
 Nudge to beat moves a cut only inside the silence beside it, never into a word, else
 says why not. Auto-cut to beat gives suggestions to review, as in Session 10. Loop beat repeats
-playback over the beats or bar around the playhead.
+playback over the beats or bar around the playhead. A wrong tempo can be counted at half or double speed.
 13.7 Effects [M]. Punch-in, shake, glow flash, whip-pan transition, triggered by beats
 or by hits detected in the music. One function of time gives each effect; preview and
 export both use it.
@@ -155,7 +155,8 @@ transcript.
 cuts and reorders move it. Swap clip replaces a line's picture, not its voice. Speed
 per clip (0.5x to 2x) and ramps; pitch kept; time map includes speed.
 13.9 Sound effects [M]. Riser, hit, whoosh: own uploads or open-licensed sounds (licence
-recorded per file), placed on beats or cuts (or the start of the video, Session 24), mixed before loudness.
+recorded per file), placed on beats or cuts (or the start of the video, Session 24), mixed before loudness. A sound
+on a cut stays with that cut through edits, and is copied when its line is used again.
 13.10 Hook lab [M]. Three openings built from my own lines and footage: command, result
 first, object first. Each is a derived project, shown with its own checklist; Preview
 plays it without saving; Use this opening is one undo step; Export all three.

@@ -29,10 +29,10 @@ export function EffectsPanel({ project, clip, label, span, beats, missing, disab
     return (
       <div className="field">
         <label htmlFor={`fx-${kind}`}>{name}</label>
-        <select id={`fx-${kind}`} value={value} disabled={disabled || !project.music} onChange={(e) => change(clip.id, { [kind]: e.currentTarget.value === "" ? null : (e.currentTarget.value as "beat" | "hit") })}>
+        <select id={`fx-${kind}`} value={value} disabled={disabled || (!project.music && value === "")} onChange={(e) => change(clip.id, { [kind]: e.currentTarget.value === "" ? null : (e.currentTarget.value as "beat" | "hit") })}>
           <option value="">Off</option>
-          <option value="beat" disabled={!answered || beats.kind === "none"}>On the music's beats</option>
-          <option value="hit" disabled={!answered}>On hits in the music</option>
+          <option value="beat" disabled={!project.music || !answered || beats.kind === "none"}>On the music's beats</option>
+          <option value="hit" disabled={!project.music || !answered}>On hits in the music</option>
         </select>
         {value !== "" && !missing && <span className="muted" data-testid={`fx-${kind}-count`}>Fires {fires} {fires === 1 ? "time" : "times"} in this clip.</span>}
       </div>

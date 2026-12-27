@@ -1,4 +1,5 @@
 import { REFRAME_LIMITS } from "./reframe";
+import { dropStaleNudges } from "./anchors";
 import { brollAt, overlaySpans, splitOverlays, withOverlays } from "./broll";
 import { duplicateClip } from "./clips";
 import { DOCUMENT_LIMITS } from "./document";
@@ -104,7 +105,24 @@ const withoutKeys = (clip: Clip, keys: Array<keyof Clip>): Clip => {
  * as pressing Enter on that word); no break flag is stored, so reused lines are not touched. When no exact
  * split exists, here or among the unheard tokens around it, the project is returned unchanged with a reason.
  */
-export function splitClip(p: Project, clipId: string, tokenId: string, newClipId: string): TimelineResult {
+export function splitClip(input: Project, clipId: string, tokenId: string, newClipId: string): TimelineResult {
+  const p = withoutStaleNudges(input, clipId);
+  const r = splitAround(p, clipId, tokenId, newClipId);
+  return r.changed ? r : { ...r, project: input };
+}
+
+function withoutStaleNudges(p: Project, clipId: string): Project {
+  const at = p.sequence.findIndex((c) => c.id === clipId);
+  const clip = p.sequence[at];
+  if (!clip?.cutAt) return p;
+  const clean = dropStaleNudges(p, clip);
+  if (clean === clip) return p;
+  const sequence = p.sequence.slice();
+  sequence[at] = clean;
+  return { ...p, sequence };
+}
+
+function splitAround(p: Project, clipId: string, tokenId: string, newClipId: string): TimelineResult {
   const asked = splitExactlyAt(p, clipId, tokenId, newClipId);
   if (asked.note !== "timing_would_change") return asked;
   // Cut words and pauses are not heard, so the split may move among them: the same words stay on each side.
@@ -224,7 +242,13 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
  * `edge: "start"` sets the first token, `"end"` the last. Cuts and shortened pauses on tokens that fall
  * outside the new range are dropped (undo brings them back). The edge's span override is cleared.
  */
-export function trimClip(p: Project, clipId: string, edge: "start" | "end", tokenId: string): TimelineResult {
+export function trimClip(input: Project, clipId: string, edge: "start" | "end", tokenId: string): TimelineResult {
+  const p = withoutStaleNudges(input, clipId);
+  const r = trimExactly(p, clipId, edge, tokenId);
+  return r.changed ? r : { ...r, project: input };
+}
+
+function trimExactly(p: Project, clipId: string, edge: "start" | "end", tokenId: string): TimelineResult {
   const at = p.sequence.findIndex((c) => c.id === clipId);
   const clip = p.sequence[at];
   if (clip === undefined) return same(p, "unknown_clip");

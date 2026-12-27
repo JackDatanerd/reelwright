@@ -10,7 +10,7 @@ import {
   cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
   brandedStyle, endCardMs, setBrand, type BrandChange,
-  beatSync, summarize,
+  beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice,
 } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -261,7 +261,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const duckBlocks = useMemo(() => (shownProject && shownProject.music && !raw && derived.timeMap ? projectDuckBlocks(shownProject) : []), [shownProject, raw, derived.timeMap]);
   const musicNow = shownProject?.music && !raw ? shownProject.music : null;
   const musicPreview = useMusicPreview({
-    music: musicNow, blocks: duckBlocks, durationMs: derived.timeMap?.duration ?? 0, playing: player.playing && !player.buffering, at: player.at, rate: player.rate,
+    music: musicNow, blocks: duckBlocks, durationMs: (derived.timeMap?.duration ?? 0) + (shownProject ? endCardMs(shownProject) : 0), playing: player.playing && !player.buffering, at: player.at, rate: player.rate,
     fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
   });
   // Sound effects (Session 23): where each one plays, worked out the same way as for the export.
@@ -272,7 +272,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     fetchUrl: async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl,
   });
   // Beats (Session 19): derived from the music track, never saved.
-  const { beats: beatState, retry: retryBeats } = useBeats(musicNow?.assetId ?? null, async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl);
+  const { beats: heardBeats, retry: retryBeats } = useBeats(musicNow?.assetId ?? null, async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl);
+  // The track as the person says its tempo should be counted.
+  const tempo = musicNow?.tempo;
+  const beatState = useMemo(() => (heardBeats.kind !== "ready" || !tempo ? heardBeats
+    : { ...heardBeats, grid: { beats: scaleBeats(heardBeats.grid.beats, tempo), bpm: heardBeats.grid.bpm * (tempo === "double" ? 2 : 0.5) } }), [heardBeats, tempo]);
   const beats = beatState.kind === "ready" ? beatState.grid.beats : null;
   const [snapBeats, setSnapBeats] = useState(true);
   const [loopUnit, setLoopUnit] = useState<LoopUnit | null>(null);
@@ -591,6 +595,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     // One step for both, so it gets one version number.
     setHistory(commit(history, { ...next, version: history.present.version + 1 }));
   }, [history, raw, previewing, trackTimes]);
+  const chooseTempo = (next: TempoChoice | null) => {
+    if (!history || raw || previewing || heardBeats.kind !== "ready") return;
+    let p = setMusicTempo(history.present, next);
+    if (p === history.present) return;
+    // Shake and flash already on the old count move to the new one, in the same undo step.
+    if (p.music?.triggers) p = setMusicTriggers(p, { beats: scaleBeats(heardBeats.grid.beats, next ?? undefined), hits: heardBeats.hits });
+    setMsg(""); setNote("");
+    setHistory(commit(history, { ...p, version: history.present.version + 1 }));
+  };
   // Speed (Session 22): one undo step.
   const changeSpeed = useCallback((clipId: string, from: number, to: number) => {
     if (!history || raw || previewing) return;
@@ -656,9 +669,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
 
   // Sound effects (Session 23): each change is one undo step.
   const sfxDone = (r: SfxResult, done: string) => {
-    if (!history || raw || previewing) return;
+    // The newest history: finding a hit point takes a moment, and edits made meanwhile keep their own undo steps.
+    const h = histRef.current;
+    if (!h || raw || previewing) return;
     setMsg("");
-    if (r.changed) { setNote(done); setHistory(commit(history, r.project)); } else setNote(r.note && r.note !== "no_change" ? SFX_MESSAGE[r.note] : "");
+    if (r.changed) { setNote(done); setHistory(commit(h, r.project)); } else setNote(r.note && r.note !== "no_change" ? SFX_MESSAGE[r.note] : "");
   };
   const cutChoices = useMemo((): CutChoice[] => {
     if (!shownProject || raw || !derived.timeMap) return [];
@@ -669,18 +684,18 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const nearest = beats ? nearestBeat(beats, player.timelineMs) : null;
   const sfxBeat = nearest !== null && nearest < total ? nearest : null;
   const offBeat = useMemo(() => new Set(beatState.kind === "working" ? [] : sfx.placed.filter((x) => x.sfx.anchor.on === "beat" && !(beats && onBeat(beats, x.atMs))).map((x) => x.sfx.id)), [sfx, beats, beatState.kind]);
-  const placeSounds = (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number) => {
+  const placeSounds = (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number, hitUnread = false) => {
     // The newest history: finding an uploaded file's hit point takes a moment.
     const h = histRef.current;
     if (!h) return;
     const anchors: SfxAnchor[] = Array.isArray(where) ? where.map((c) => ({ on: "cut", clipId: c.clipId, wordId: c.wordId })) : "start" in where ? [{ on: "start" }] : [{ on: "beat", atMs: where.beatMs }];
-    sfxDone(addSfx(h.present, sound, anchors, gainDb), "Added the sound effect. Undo removes it.");
+    sfxDone(addSfx(h.present, sound, anchors, gainDb), hitUnread ? SFX_TEXT.readFailed : "Added the sound effect. Undo removes it.");
   };
   const findHit = async (assetId: string): Promise<number | null> => {
     try {
       const url = (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl;
       return detectHitMs(await decodeMono(url), SAMPLE_RATE);
-    } catch { setNote(SFX_TEXT.readFailed); return null; }
+    } catch { return null; }
   };
 
   // How long each shortened pause now plays, for the script.
@@ -880,8 +895,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     draftDone.current = draft.n;
     setMeasureAgain((n) => n + 1);
     const r = applyDraft(history.present, draft.assetId, draft.faces);
-    if (r.changed) setHistory(commit(history, r.project));
-    setDraftInfo({ report: r.report, note: draft.note, result: r.changed ? r.project : null, rejected: new Set(), problem: null });
+    const next = r.changed ? commit(history, r.project) : null;
+    if (next) setHistory(next);
+    // What was committed, not what the draft returned: a commit may tidy what hangs on a cut.
+    setDraftInfo({ report: r.report, note: draft.note, result: next?.present ?? null, rejected: new Set(), problem: null });
     setLeftTab("script");
     setPhoneTab("script");
   }, [draft, history, addScript]); // setters are stable
@@ -1118,7 +1135,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
             <ExportPanel ratio={ratio} onMeasured={setLastExport} projectId={projectId} ready={save === "saved" && !raw && !derived.error && !!derived.timeMap}
               whyNot={raw ? "Go back to the script to export." : derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
-              savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} />
+              savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow}
+              warning={history && missingTriggers(history.present) ? (history.present.music
+                ? { text: "Shake and flash have no times for this music, so the video would be made without them.", ...(trackTimes && !raw && !previewing ? { fix: { label: "Set them from this track", run: useTrackTimes } } : {}) }
+                : { text: "There is no music, so shake and flash will not be in the video." }) : null} />
             <p><button className="secondary" disabled={!derived.timeMap} onClick={openPost}>Export for posting…</button> <span className="muted">TikTok, Reels or Shorts: cover, text and checks.</span></p>
           </div>
         )}
@@ -1358,7 +1378,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               {musicNow && (
                 <section aria-label="Beats" data-tab="sound">
                   <h2>Beats</h2>
-                  <BeatPanel project={history.present} state={beatState} disabled={!!raw || !!previewing} retry={retryBeats} nudge={nudge} apply={applyBeatPlan}
+                  <BeatPanel project={history.present} state={beatState} disabled={!!raw || !!previewing} retry={retryBeats} setTempo={chooseTempo} nudge={nudge} apply={applyBeatPlan}
                     goTo={(ms) => void player.seek(ms)} loop={player.loop ? loopUnit : null} setLoop={chooseLoop} />
                 </section>
               )}

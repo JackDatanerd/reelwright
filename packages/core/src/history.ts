@@ -1,3 +1,4 @@
+import { reconcileCuts } from "./anchors";
 import type { Project } from "./types";
 
 // Linear undo/redo over immutable Project snapshots. Projects are never mutated, so a snapshot is
@@ -15,11 +16,14 @@ export function createHistory(initial: Project, limit = 200): History {
   return { past: [], present: initial, future: [], limit: Math.max(1, Math.floor(limit)) };
 }
 
-/** Record a new state. Committing the same object (a no-op edit) changes nothing. Clears redo. */
+/**
+ * Record a new state. Committing the same object (a no-op edit) changes nothing. Clears redo. What hangs on a cut
+ * (nudges, cut sounds) is brought into line with the edit on the way (anchors.ts).
+ */
 export function commit(h: History, next: Project): History {
   if (next === h.present) return h;
   const past = [...h.past, h.present];
-  return { past: past.length > h.limit ? past.slice(past.length - h.limit) : past, present: next, future: [], limit: h.limit };
+  return { past: past.length > h.limit ? past.slice(past.length - h.limit) : past, present: reconcileCuts(h.present, next), future: [], limit: h.limit };
 }
 
 export const canUndo = (h: History): boolean => h.past.length > 0;

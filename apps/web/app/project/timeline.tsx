@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { dragTrimToken, dropIndex, snapPoints, snapTime, framingKeys, type Ratio, type Caption, type Project, type SnapPoint, type Span, type TimeMap } from "@reelwright/core";
 import { laneGeometry } from "../../lib/music";
-import { clipLabel, trimPreview } from "../../lib/timeline";
+import { clipLabel, trimPreview, stripX } from "../../lib/timeline";
 import { clipSpeedEnds, speedText } from "./speed-panel";
 import { scrollToShow } from "../../lib/zoom";
 
@@ -52,11 +52,36 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
   const widths = useRef(new Map<string, number>());
   const total = Math.max(1, timeMap.duration);
   const scroller = useRef<HTMLDivElement>(null);
+  // Where the clips really are, so the lanes can line up with them. Null until measured (and where nothing is laid out).
+  const strip = useRef<HTMLDivElement>(null);
+  const [drawn, setDrawn] = useState<{ width: number; clips: Array<[left: number, width: number]> } | null>(null);
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const measure = () => {
+      const from = el.getBoundingClientRect().left;
+      const clips = Array.from(el.children, (c): [number, number] => { const r = c.getBoundingClientRect(); return [r.left - from, r.width]; });
+      const width = el.scrollWidth;
+      const next = width > 0 && clips.every(([, w]) => w > 0) ? { width, clips } : null;
+      setDrawn((was) => (JSON.stringify(was) === JSON.stringify(next) ? was : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [project.sequence, timeMap, zoom]);
+  const boxes = drawn && drawn.clips.length === project.sequence.length
+    ? project.sequence.map((c, i) => ({ start: timeMap.clipStart(c.id), end: timeMap.clipEnd(c.id), left: drawn.clips[i]![0], width: drawn.clips[i]![1] }))
+    : null;
+  /** Percent across the lanes at a timeline time. */
+  const across = (ms: number) => (boxes ? (stripX(boxes, ms) / drawn!.width) * 100 : (ms / total) * 100);
+  const laneWidth = boxes ? `${drawn!.width}px` : `${Math.max(1, zoom) * 100}%`;
   // When zoomed in, keep the playhead on screen. Scrolling by hand is left alone: this runs only when the playhead or the zoom moves.
   useEffect(() => {
     const el = scroller.current;
     if (!el || zoom <= 1) return;
-    const next = scrollToShow({ left: el.scrollLeft, width: el.clientWidth }, (playheadMs / total) * el.scrollWidth);
+    const next = scrollToShow({ left: el.scrollLeft, width: el.clientWidth }, (across(playheadMs) / 100) * el.scrollWidth);
     if (next !== null) el.scrollLeft = next;
   }, [playheadMs, zoom, total]);
 
@@ -91,14 +116,14 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
     <div className="timeline" role="group" aria-label="Timeline" data-testid="timeline">
       <div className="tl-scroll" ref={scroller} data-testid="timeline-scroll">
       {broll.length > 0 && (
-        <div className="tl-broll" style={{ width: `${Math.max(1, zoom) * 100}%` }} data-testid="broll-lane" role="group" aria-label="B-roll lane">
+        <div className="tl-broll" style={{ width: laneWidth }} data-testid="broll-lane" role="group" aria-label="B-roll lane">
           {broll.map((b) => (
-            <button key={b.id} className="tl-broll-bar" style={{ left: `${(b.start / total) * 100}%`, width: `${((b.end - b.start) / total) * 100}%` }}
+            <button key={b.id} className="tl-broll-bar" style={{ left: `${across(b.start)}%`, width: `${across(b.end) - across(b.start)}%` }}
               title={`${b.name}: ${seconds(b.start)} to ${seconds(b.end)}`} aria-label={`B-roll ${b.name}, ${seconds(b.start)} to ${seconds(b.end)}`} onClick={() => seek(b.start)}>{b.name}</button>
           ))}
         </div>
       )}
-      <div className="tl-strip" style={{ width: `${Math.max(1, zoom) * 100}%` }}>
+      <div className="tl-strip" ref={strip} style={{ width: `${Math.max(1, zoom) * 100}%` }}>
         {project.sequence.map((c, i) => {
           const start = timeMap.clipStart(c.id);
           const len = timeMap.clipEnd(c.id) - start;
@@ -161,20 +186,22 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
       </div>
         {music && (() => {
           const g = laneGeometry(total, music.durationMs, music.blocks);
+          const place = (pct: number) => (boxes ? across((pct / 100) * total) : pct);
+          const barPct = place(g.widthPct);
           const label = `Music: ${music.name}, ${music.gainDb} dB${music.duckOn ? ", lowered under speech" : ""}${music.durationMs !== null && music.durationMs < total ? ", ends before the video does" : ""}`;
           return (
-            <div className="tl-music" style={{ width: `${Math.max(1, zoom) * 100}%` }} data-testid="music-lane" role="img" aria-label={label}>
-              <div className="tl-music-bar" style={{ width: `${g.widthPct}%` }} data-testid="music-bar">
+            <div className="tl-music" style={{ width: laneWidth }} data-testid="music-lane" role="img" aria-label={label}>
+              <div className="tl-music-bar" style={{ width: `${barPct}%` }} data-testid="music-bar">
                 <span className="tl-music-label">♪ {music.name}</span>
-                {music.duckOn && g.ducks.map((d, i) => <span key={i} className="tl-duck" style={{ left: `${(d.leftPct / Math.max(g.widthPct, 0.01)) * 100}%`, width: `${(d.widthPct / Math.max(g.widthPct, 0.01)) * 100}%` }} />)}
+                {music.duckOn && g.ducks.map((d, i) => <span key={i} className="tl-duck" style={{ left: `${(place(d.leftPct) / Math.max(barPct, 0.01)) * 100}%`, width: `${((place(d.leftPct + d.widthPct) - place(d.leftPct)) / Math.max(barPct, 0.01)) * 100}%` }} />)}
               </div>
             </div>
           );
         })()}
         {sfx.length > 0 && (
-          <div className="tl-sfx" style={{ width: `${Math.max(1, zoom) * 100}%` }} data-testid="sfx-lane" role="group" aria-label="Sound effects lane">
+          <div className="tl-sfx" style={{ width: laneWidth }} data-testid="sfx-lane" role="group" aria-label="Sound effects lane">
             {sfx.map((s) => (
-              <button key={s.id} className="tl-sfx-mark" style={{ left: `${(s.at / total) * 100}%` }} data-ms={s.at}
+              <button key={s.id} className="tl-sfx-mark" style={{ left: `${across(s.at)}%` }} data-ms={s.at}
                 title={`${s.name} at ${seconds(s.at)}`} aria-label={`Sound effect ${s.name} at ${seconds(s.at)}`} onClick={() => seek(Math.max(0, s.at - s.hitMs))}>{s.name}</button>
             ))}
           </div>

@@ -1142,3 +1142,15 @@ held pauses marked an export out of date.
 Added: room for about two hours of speech (8 MB); "Videos in this script" with Remove script and Add to script; a warning
 from 80% full; a page newer than the server is told so instead of losing fields.
 NOT checked against real Cloudflare, Supabase or in a browser.
+
+## Section 11 (automatic edits) audit, round 1
+No migration. Redeploy the web app, the API Worker and the media-worker image.
+Fixed: moving a line could leave a clip of pure silence that clean-up could not shorten; "don't", "here's" and other
+contractions never matched the hook and opening word lists; "Dr." and "..." ended a sentence; half a sentence cut by a
+split was offered as a hook; the 7 second limit ignored speed and cuts; a riser or whoosh could land on a cut inside the
+line; emphasis missed thirteen to nineteen and suggested contractions and ordinary words as names; a rejected hook came
+back after another was used; normWord kept a closing quote and dropped Hindi vowel marks; clean-up was slow on long videos.
+Changed: silence with no word left beside it now moves with the line and is shortened (one Undo, or click the pause to
+restore it). "Object first" says when it replaces B-roll already on the line.
+Also: a template-switching property test failed now and then (it expected a useless automatic pin to come back); test only.
+NOT checked in a browser or against real services. The media-worker's ffmpeg render tests were not all run.

@@ -68,7 +68,9 @@ function pauses(p: Project): CleanupSuggestion[] {
       .map((q) => ({ clipId: clip.id, q }));
   });
   if (found.length === 0) return [];
-  const all = found.reduce((acc, f) => tightenPauses(acc, f.clipId, f.q.gapIds), p);
+  const byClip = new Map<string, string[]>();
+  for (const f of found) byClip.set(f.clipId, [...(byClip.get(f.clipId) ?? []), ...f.q.gapIds]);
+  const all = [...byClip].reduce((acc, [clipId, ids]) => tightenPauses(acc, clipId, ids), p);
   const before = createTimeMap(p);
   const after = createTimeMap(all);
   const at = new Map(p.tokens.map((t, i) => [t.id, i]));
@@ -94,7 +96,19 @@ export function suggestCleanup(p: Project, keep: ReadonlySet<string> = new Set()
 }
 
 export function applyCleanup(p: Project, chosen: readonly CleanupSuggestion[]): Project {
-  return chosen.reduce((acc, s) => (s.kind === "filler" ? removeTokens(acc, s.clipId, s.tokenIds) : tightenPauses(acc, s.clipId, s.tokenIds)), p);
+  // One edit per clip and kind: a long video has hundreds of suggestions, and each edit walks the whole transcript.
+  const group = (kind: CleanupSuggestion["kind"]) => {
+    const by = new Map<string, string[]>();
+    for (const s of chosen) {
+      if (s.kind !== kind) continue;
+      const ids = by.get(s.clipId) ?? [];
+      ids.push(...s.tokenIds);
+      by.set(s.clipId, ids);
+    }
+    return [...by];
+  };
+  const cut = group("filler").reduce((acc, [clipId, ids]) => removeTokens(acc, clipId, ids), p);
+  return group("pause").reduce((acc, [clipId, ids]) => tightenPauses(acc, clipId, ids), cut);
 }
 
 function withClip(p: Project, clipId: string, change: (c: Clip) => Set<string>): Project {

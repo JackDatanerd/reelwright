@@ -53,7 +53,8 @@ export function normWord(text: string): string {
   return text
     .toLowerCase()
     .replace(/[\u2019\u2018]/g, "'")
-    .replace(/^[^\p{L}\p{N}$\u20ac\u00a3%]+|[^\p{L}\p{N}%'$\u20ac\u00a3]+$/gu, "");
+    // \p{M}: the vowel marks that end words in Hindi and other scripts are part of the word; a closing quote is not.
+    .replace(/^[^\p{L}\p{N}$\u20ac\u00a3%]+|[^\p{L}\p{M}\p{N}%$\u20ac\u00a3]+$/gu, "");
 }
 
 export function isPunctuationOnly(text: string): boolean {

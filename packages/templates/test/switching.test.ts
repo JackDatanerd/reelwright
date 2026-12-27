@@ -170,7 +170,11 @@ describe("template switching (property)", () => {
       const own = p.tokens.find((t) => t.id === tok)!.break;
       // A word held in place by an earlier split's pin becomes the person's own choice once they act on it.
       const pinned = p.tokens.find((t) => t.id === tok)!.pin !== undefined;
-      const stored = (q: Project) => JSON.stringify(q.tokens.map((t) => (pinned && t.id === tok ? (({ pin: _p, ...rest }) => rest)(t) : t)));
+      // A pin can outlive its purpose (a later split forces a break right before it). Join and split have no reason to
+      // put such a dead pin back, so it is left out of the comparison of what is stored.
+      const unflagged = (t: Project["tokens"][number]) => (({ break: _b, pin: _p, joined: _j, ...rest }) => rest)(t);
+      const dead = new Set(p.tokens.filter((t) => t.pin !== undefined && starts({ ...p, tokens: p.tokens.map((x) => (x.id === t.id ? unflagged(x) : x)) }).join() === starts(p).join()).map((t) => t.id));
+      const stored = (q: Project) => JSON.stringify(q.tokens.map((t) => (dead.has(t.id) ? unflagged(t) : pinned && t.id === tok ? (({ pin: _p, ...rest }) => rest)(t) : t)));
       const shown = (q: Project) => JSON.stringify(captionsOf(q).map((c) => [c.text, c.start, c.end]));
       const startsNow = starts(p).includes(tok);
       const withoutOwn = starts({ ...p, tokens: p.tokens.map((t) => (t.id === tok ? (({ break: _b, ...rest }) => rest)(t) : t)) }).includes(tok);

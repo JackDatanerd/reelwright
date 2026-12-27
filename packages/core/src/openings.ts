@@ -6,10 +6,10 @@ import { addOverlay, overlaySpans, withOverlays } from "./broll";
 import { cutsOf } from "./beat-cuts";
 import type { Caption } from "./captions";
 import { setClipFx } from "./fx";
-import { HOOK_LIMITS, HOOK_MESSAGE, moveLineToStart, sentencesOf, type Sentence } from "./hook";
+import { HOOK_LIMITS, HOOK_MESSAGE, heardBefore, moveLineToStart, sentenceMs, sentencesOf, wordKey, type Sentence } from "./hook";
 import { normWord } from "./lexicon";
 import { addSfx, placeSfx } from "./sfx";
-import { createTimeMap } from "./timemap";
+import { createTimeMap, type TimeMap } from "./timemap";
 import type { Project } from "./types";
 
 export const OPENING_KINDS = ["command", "result", "object"] as const;
@@ -41,31 +41,36 @@ const RESULT_WORDS: ReadonlySet<string> = new Set(["finally", "result", "results
 const OBJECT_WORDS: ReadonlySet<string> = new Set(["this", "these", "heres"]);
 
 const textOf = (s: Sentence): string => s.words.map((w) => w.text ?? "").join(" ");
-const lineOf = (s: Sentence): OpeningLine => {
+const lineOf = (tm: TimeMap, s: Sentence): OpeningLine => {
   const first = s.words[0]!, last = s.words[s.words.length - 1]!;
-  return { clipId: s.clip.id, firstTokenId: first.id, lastTokenId: last.id, text: textOf(s), srcMs: first.start, durationMs: last.end - first.start };
+  return { clipId: s.clip.id, firstTokenId: first.id, lastTokenId: last.id, text: textOf(s), srcMs: first.start, durationMs: sentenceMs(tm, s) };
 };
 
 /** Every sentence that could open the video, in the order they play. */
-export const openingLines = (p: Project): OpeningLine[] => sentencesOf(p).map(lineOf);
+export const openingLines = (p: Project): OpeningLine[] => {
+  if (!p.sequence.length) return [];
+  const tm = createTimeMap(p);
+  return sentencesOf(p).map((s) => lineOf(tm, s));
+};
 
 /** How well a sentence fits a rule: a smaller number is better; null = it does not. */
 function rank(kind: OpeningKind, s: Sentence): { rank: number; why: string } | null {
-  const words = s.words.map((w) => normWord(w.text ?? ""));
+  const words = s.words.map((w) => wordKey(w.text ?? ""));
+  const spoken = (i: number) => normWord(s.words[i]!.text ?? ""); // with its apostrophe, for the reason shown
   if (kind === "command") {
     if (/\?["'”’)\]]*$/.test(textOf(s))) return null;
     let i = 0;
     while (i < words.length - 1 && SOFTENERS.has(words[i]!)) i++;
-    return COMMAND_WORDS.has(words[i]!) ? { rank: 0, why: `It starts with “${words[i]}”.` } : null;
+    return COMMAND_WORDS.has(words[i]!) ? { rank: 0, why: `It starts with “${spoken(i)}”.` } : null;
   }
   if (kind === "result") {
     if (s.clip.label?.toLowerCase() === "payoff") return { rank: 0, why: "It is in your Payoff line." };
     if (s.words.some((w) => /\d/.test(w.text ?? ""))) return { rank: 1, why: "It has a number." };
-    const word = words.find((w) => RESULT_WORDS.has(w));
-    return word ? { rank: 2, why: `It says “${word}”, a word a result often has.` } : null;
+    const word = words.findIndex((w) => RESULT_WORDS.has(w));
+    return word < 0 ? null : { rank: 2, why: `It says “${spoken(word)}”, a word a result often has.` };
   }
   const at = words.findIndex((w) => OBJECT_WORDS.has(w));
-  return at < 0 ? null : { rank: at === 0 ? 0 : 1, why: `It points at something (“${words[at]}”).` };
+  return at < 0 ? null : { rank: at === 0 ? 0 : 1, why: `It points at something (“${spoken(at)}”).` };
 }
 
 export interface OpeningSuggestion { line: OpeningLine; why: string }
@@ -77,19 +82,21 @@ export interface OpeningSuggestion { line: OpeningLine; why: string }
  */
 export function suggestOpenings(p: Project): Record<OpeningKind, OpeningSuggestion | null> {
   const out: Record<OpeningKind, OpeningSuggestion | null> = { command: null, result: null, object: null };
+  if (!p.sequence.length) return out;
+  const tm = createTimeMap(p);
   const sentences = sentencesOf(p);
   const taken = new Set<Sentence>();
   for (const kind of ["result", "command", "object"] as const) {
     const minWords = kind === "command" ? 2 : HOOK_LIMITS.minWords;
     const found = sentences.flatMap((s, order) => {
-      if (order === 0 || s.words.length < minWords || s.words.length > HOOK_LIMITS.maxWords) return [];
-      if (lineOf(s).durationMs > HOOK_LIMITS.maxMs) return [];
+      if (order === 0 || !s.whole || s.words.length < minWords || s.words.length > HOOK_LIMITS.maxWords) return [];
+      if (sentenceMs(tm, s) > HOOK_LIMITS.maxMs) return [];
       const r = rank(kind, s);
       return r ? [{ s, order, ...r }] : [];
     });
     found.sort((a, b) => Number(taken.has(a.s)) - Number(taken.has(b.s)) || a.rank - b.rank || a.order - b.order);
-    const best = found.find((f) => moveLineToStart(p, lineOf(f.s)).changed);
-    if (best) { out[kind] = { line: lineOf(best.s), why: best.why }; taken.add(best.s); }
+    const best = found.find((f) => moveLineToStart(p, lineOf(tm, f.s)).changed);
+    if (best) { out[kind] = { line: lineOf(tm, best.s), why: best.why }; taken.add(best.s); }
   }
   return out;
 }
@@ -113,7 +120,8 @@ export function buildOpening(p: Project, choice: OpeningChoice): OpeningResult {
   const changes: string[] = [];
   const warnings: string[] = [];
   const at = p.sequence.findIndex((c) => c.id === choice.line.clipId);
-  if (at > 0 || choice.line.firstTokenId !== p.sequence[at]!.firstTokenId) changes.push("Moves the line to 0:00.");
+  if (at > 0 || heardBefore(p, p.sequence[at]!, choice.line.firstTokenId)) changes.push("Moves the line to 0:00.");
+  if (moved.shortened) changes.push("Shortens the silence that moved with the line.");
 
   if (choice.kind === "command" && choice.punch) {
     const next = setClipFx(cur, hookClipId, { punch: true });
@@ -127,14 +135,20 @@ export function buildOpening(p: Project, choice: OpeningChoice): OpeningResult {
       id: freeId(new Set((cleared.overlays ?? []).map((o) => o.id))), clipId: hookClipId,
       firstTokenId: clip.firstTokenId, lastTokenId: clip.lastTokenId, assetId: choice.brollAssetId,
     });
-    if (r.changed) { cur = r.project; changes.push("Shows your other video over the line."); }
+    if (r.changed) {
+      if ((cur.overlays?.length ?? 0) > (cleared.overlays?.length ?? 0)) warnings.push("This replaces the B-roll already on the line.");
+      cur = r.project; changes.push("Shows your other video over the line.");
+    }
     else warnings.push("The B-roll could not be added: this project already holds as many pieces as it can.");
   }
 
   if (choice.sound) {
     let anchor: Parameters<typeof addSfx>[2][number] | null = { on: "start" };
     if (choice.kind !== "command") {
-      const cut = cutsOf(createTimeMap(cur), cur).filter((c) => c.clipId === hookClipId && c.wordId !== null).at(-1);
+      // Only the cut where the line ENDS will do: a cut inside it (a removed filler) is not "after the line".
+      const tm = createTimeMap(cur);
+      const end = tm.clipEnd(hookClipId);
+      const cut = cutsOf(tm, cur).find((c) => c.clipId === hookClipId && c.at === end && c.wordId !== null);
       anchor = cut ? { on: "cut", clipId: hookClipId, wordId: cut.wordId! } : null;
     }
     const builtin = choice.kind === "command" ? "hit" : choice.kind === "result" ? "riser" : "whoosh";

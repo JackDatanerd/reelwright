@@ -1,7 +1,8 @@
-import { restorePause, tightenPauses } from "./cleanup";
+import { playedMs, restorePause, tightenPauses } from "./cleanup";
 import { CoreError } from "./errors";
-import { normWord } from "./lexicon";
-import { createTimeMap } from "./timemap";
+import { isSentenceEnd, normWord } from "./lexicon";
+import { TIGHT_PAUSE_MS } from "./quiet";
+import { createTimeMap, type TimeMap } from "./timemap";
 import { TIMELINE_MESSAGE, reorderClip, splitClip, type TimelineNote } from "./timeline";
 import type { Clip, Project, Token } from "./types";
 
@@ -13,7 +14,7 @@ import type { Clip, Project, Token } from "./types";
 export type HookKind = "question" | "number" | "claim";
 
 export interface HookCandidate {
-  /** Stable for one clip and one first word, so a rejection can be remembered while the person edits. */
+  /** Stable for one first word, however the clips around it are split, so a rejection is remembered while the person edits. */
   id: string;
   clipId: string;
   firstTokenId: string;
@@ -35,34 +36,55 @@ export const HOOK_WORDS: ReadonlySet<string> = new Set([
 ]);
 export const HOOK_LIMITS = { minWords: 3, maxWords: 18, maxMs: 7000 } as const;
 
-const ENDS_SENTENCE = /[.?!…]["'”’)\]]*$/;
 const KIND_RANK: Record<HookKind, number> = { question: 0, number: 1, claim: 2 };
 
-export interface Sentence { clip: Clip; words: Token[] }
+export interface Sentence {
+  clip: Clip;
+  words: Token[];
+  /** False when a clip split cuts through it: the words carry on in the next clip, or began in the one before. */
+  whole: boolean;
+}
+
+/** The same rule captions use, so "Dr." and "..." do not end one. "I." does: here it is far more often "So am I." than an initial. */
+const endsSentence = (text: string, next?: string): boolean => isSentenceEnd(text, next) || /^I\.["'”’)\]]*$/.test(text);
+
+/** A word as the word lists spell it: no apostrophes, so "don't" and "here's" are found. */
+export const wordKey = (text: string): string => normWord(text).replace(/'/g, "");
 
 export function sentencesOf(p: Project): Sentence[] {
-  const out: Sentence[] = [];
+  const index = new Map(p.tokens.map((t, i) => [t.id, i]));
+  const out: Array<Sentence & { closed: boolean }> = [];
   for (const clip of p.sequence) {
-    const a = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
-    const b = p.tokens.findIndex((t) => t.id === clip.lastTokenId);
     const cut = new Set(clip.removed);
+    const words = p.tokens.slice(index.get(clip.firstTokenId), index.get(clip.lastTokenId)! + 1).filter((t) => t.kind === "word" && !cut.has(t.id));
     let cur: Token[] = [];
-    for (const t of p.tokens.slice(a, b + 1)) {
-      if (t.kind !== "word" || cut.has(t.id)) continue;
+    words.forEach((t, i) => {
       cur.push(t);
-      if (ENDS_SENTENCE.test(t.text ?? "")) { out.push({ clip, words: cur }); cur = []; }
-    }
-    if (cur.length) out.push({ clip, words: cur });
+      const closed = endsSentence(t.text ?? "", words[i + 1]?.text);
+      if (closed || i === words.length - 1) { out.push({ clip, words: cur, whole: true, closed }); cur = []; }
+    });
   }
-  return out;
+  // A sentence that runs on into the next clip, with no word of the video between, is two halves of one.
+  for (let i = 0; i + 1 < out.length; i++) {
+    const x = out[i]!, y = out[i + 1]!;
+    if (x.closed || x.clip === y.clip || x.clip.assetId !== y.clip.assetId) continue;
+    const from = index.get(x.words[x.words.length - 1]!.id)!;
+    const to = index.get(y.words[0]!.id)!;
+    const cut = new Set([...x.clip.removed, ...y.clip.removed]);
+    if (to > from && p.tokens.slice(from + 1, to).every((t) => t.kind !== "word" || cut.has(t.id))) x.whole = y.whole = false;
+  }
+  return out.map(({ closed: _c, ...s }) => s);
 }
+
+/** How long a sentence plays: cuts, shortened pauses and speed counted. */
+export const sentenceMs = (tm: TimeMap, s: Sentence): number => playedMs(tm, s.clip.id, s.words[0]!.start, s.words[s.words.length - 1]!.end);
 
 function classify(words: Token[]): { kind: HookKind; why: string } | null {
   const text = words.map((w) => w.text ?? "").join(" ");
   if (/\?["'”’)\]]*$/.test(text)) return { kind: "question", why: "It asks a question." };
   const num = words.find((w) => /\d/.test(w.text ?? ""));
-  if (num) return { kind: "number", why: `It has a number (“${(num.text ?? "").replace(/[^\p{L}\p{N}%$.,-]/gu, "")}”).` };
-  const strong = words.find((w) => HOOK_WORDS.has(normWord(w.text ?? "")));
+  if (num) return { kind: "number", why: `It has a number (“${(num.text ?? "").replace(/^[^\p{L}\p{N}$€£-]+|[^\p{L}\p{N}%]+$/gu, "")}”).` };
+  const strong = words.find((w) => HOOK_WORDS.has(wordKey(w.text ?? "")));
   if (strong) return { kind: "claim", why: `It uses a strong word (“${normWord(strong.text ?? "")}”).` };
   return null;
 }
@@ -72,7 +94,11 @@ function freeId(p: Project, base: string): string {
   for (let n = 1; ; n++) if (!used.has(`${base}-${n}`)) return `${base}-${n}`;
 }
 
-export interface HookResult { project: Project; changed: boolean; note?: TimelineNote | "already_first" | "unknown_line"; hookClipId?: string }
+export interface HookResult {
+  project: Project; changed: boolean; note?: TimelineNote | "already_first" | "unknown_line"; hookClipId?: string;
+  /** A silence with no word left beside it moved with the line, and was shortened. */
+  shortened?: boolean;
+}
 
 export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
   ...TIMELINE_MESSAGE,
@@ -91,8 +117,18 @@ export const HOOK_MESSAGE: Record<NonNullable<HookResult["note"]>, string> = {
  */
 export function acceptHook(p: Project, c: Pick<HookCandidate, "clipId" | "firstTokenId" | "lastTokenId">): HookResult {
   const clip = p.sequence.find((x) => x.id === c.clipId);
-  if (clip && p.sequence[0] === clip && c.firstTokenId === clip.firstTokenId) return { project: p, changed: false, note: "already_first" };
+  if (clip && p.sequence[0] === clip && !heardBefore(p, clip, c.firstTokenId)) return { project: p, changed: false, note: "already_first" };
   return moveLineToStart(p, c);
+}
+
+/** A word that stays, or a held silent shot: something a piece of a clip can be made of. */
+const stays = (cut: ReadonlySet<string>) => (t: Token): boolean => !cut.has(t.id) && (t.kind === "word" || t.hold === true);
+
+/** Whether anything of this clip is heard before the token. */
+export function heardBefore(p: Project, clip: Clip, tokenId: string): boolean {
+  const a = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
+  const f = p.tokens.findIndex((t) => t.id === tokenId);
+  return f > a && p.tokens.slice(a, f).some(stays(new Set(clip.removed)));
 }
 
 /**
@@ -108,6 +144,13 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
   const l = p.tokens.findIndex((t) => t.id === c.lastTokenId);
   if (f < a || l > b || f < 0 || l < f) return { project: p, changed: false, note: "unknown_line" };
 
+  // A side of the clip with nothing to hear (silence, cut words) is not split off: on its own it could never be shortened,
+  // and it would play in full. It stays part of the line.
+  const clipCut = new Set(clip.removed);
+  const heard = stays(clipCut);
+  const splitStart = p.tokens.slice(a, f).some(heard);
+  const splitEnd = p.tokens.slice(l + 1, b + 1).some(heard);
+
   // A pause that clean-up shortened cannot be split exactly (its two halves play on either side of the cut). So the pauses at the
   // two edges of the line get their full length back for the split, and are shortened again at the new clip edges afterwards.
   const tight = new Set(clip.tightened ?? []);
@@ -118,14 +161,14 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
   let hookId = clip.id;
   // Built from the line's first name, not its last: "-hook-1-hook-1-…" would outgrow the longest id a document takes.
   const stem = `${clip.id.replace(/(-hook-\d+)+$/, "").slice(0, 80)}-hook`;
-  if (f > a) {
+  if (splitStart) {
     hookId = freeId(cur, stem);
     const r = splitClip(cur, clip.id, c.firstTokenId, hookId);
     if (!r.changed) return { project: p, changed: false, note: r.note ?? "no_change" };
     cur = r.project;
   }
   const after = p.tokens[l + 1];
-  if (l < b && after) {
+  if (splitEnd && after) {
     const r = splitClip(cur, hookId, after.id, freeId(cur, stem));
     if (!r.changed) return { project: p, changed: false, note: r.note ?? "no_change" };
     cur = r.project;
@@ -147,8 +190,16 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
       if (missing.length) cur = tightenPauses(cur, piece.id, missing);
     }
   }
+  // Silence that stayed with the line now sits in the middle of the video, or in front of it: shorten it like any pause.
+  let shortened = false;
+  if (p.sequence[0] !== clip || splitStart) {
+    const silent = [...(splitStart ? [] : p.tokens.slice(a, f)), ...(splitEnd ? [] : p.tokens.slice(l + 1, b + 1))]
+      .filter((t) => t.kind === "gap" && !clipCut.has(t.id) && t.hold !== true && !tight.has(t.id) && t.end - t.start > TIGHT_PAUSE_MS)
+      .map((t) => t.id);
+    if (silent.length) { cur = tightenPauses(cur, hookId, silent); shortened = true; }
+  }
   if (cur === p) return { project: p, changed: false, note: "no_change", hookClipId: hookId };
-  return { project: cur, changed: true, hookClipId: hookId };
+  return { project: cur, changed: true, hookClipId: hookId, ...(shortened ? { shortened: true } : {}) };
 }
 
 /**
@@ -161,18 +212,20 @@ export function suggestHooks(p: Project, skip: ReadonlySet<string> = new Set(), 
   if (!timeMap) return [];
   const sentences = sentencesOf(p);
   const first = sentences[0];
+  const seen = new Set<string>(); // a reused line is the same words: offer it once
   const found: Array<HookCandidate & { order: number }> = [];
   sentences.forEach((s, order) => {
-    if (s === first) return; // the opening sentence is already the opening
+    if (s === first || !s.whole) return; // the opening is already the opening, and half a sentence is not a line
     const n = s.words.length;
     if (n < HOOK_LIMITS.minWords || n > HOOK_LIMITS.maxWords) return;
     const startMs = s.words[0]!.start;
-    const durationMs = s.words[n - 1]!.end - startMs;
+    const durationMs = sentenceMs(timeMap, s);
     if (durationMs > HOOK_LIMITS.maxMs) return;
     const why = classify(s.words);
     if (!why) return;
-    const id = `hook:${s.clip.id}:${s.words[0]!.id}`;
-    if (skip.has(id)) return;
+    const id = `hook:${s.words[0]!.id}`;
+    if (skip.has(id) || seen.has(id)) return;
+    seen.add(id);
     found.push({
       id, clipId: s.clip.id, firstTokenId: s.words[0]!.id, lastTokenId: s.words[n - 1]!.id, text: s.words.map((w) => w.text ?? "").join(" "),
       kind: why.kind, why: why.why, srcMs: startMs, durationMs, order,

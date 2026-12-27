@@ -124,7 +124,12 @@ describe("acceptHook", () => {
         expect(captionSyncProblems(r.project)).toEqual([]);
         expect(r.project.sequence.flatMap((c) => c.removed).sort()).toEqual(p.sequence.flatMap((c) => c.removed).sort());
         expect(r.project.sequence[0]!.firstTokenId).toBe(h.firstTokenId);
-        expect(r.project.sequence.flatMap((c) => c.tightened ?? []).sort()).toEqual(tight);
+        // Every shortened pause stays shortened. The only new ones are silences that had to move with the line.
+        const now = r.project.sequence.flatMap((c) => c.tightened ?? []);
+        for (const id of tight) expect(now).toContain(id);
+        const added = now.filter((id) => !tight.includes(id));
+        for (const id of added) expect(r.project.sequence[0]!.tightened).toContain(id);
+        expect(r.shortened === true).toBe(added.length > 0);
       }
     }), { numRuns: 80 });
     expect(offered).toBeGreaterThan(50); // the property is not empty

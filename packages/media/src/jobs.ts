@@ -72,8 +72,10 @@ export type TranscribeLanguage = (typeof TRANSCRIBE_LANGUAGES)[number];
 export interface TranscribeParams {
   /** null: let the provider detect the language. */
   mainLanguage: TranscribeLanguage | null;
-  /** Other languages the speaker may use. Only used to flag an unexpected detection. */
+  /** Other languages the speaker may use. */
   secondaryLanguages: TranscribeLanguage[];
+  /** Transcribe again, and put the new transcript in place of the old one. */
+  replace?: true;
 }
 
 export type TranscribeParamsCheck = { ok: true; params: TranscribeParams } | { ok: false };
@@ -84,13 +86,14 @@ const isLang = (v: unknown): v is TranscribeLanguage => typeof v === "string" &&
 export function checkTranscribeParams(body: unknown): TranscribeParamsCheck {
   if (body === undefined || body === null) return { ok: true, params: { mainLanguage: null, secondaryLanguages: [] } };
   if (typeof body !== "object" || Array.isArray(body)) return { ok: false };
-  const b = body as { mainLanguage?: unknown; secondaryLanguages?: unknown };
+  const b = body as { mainLanguage?: unknown; secondaryLanguages?: unknown; replace?: unknown };
+  if (b.replace !== undefined && typeof b.replace !== "boolean") return { ok: false };
   const main = b.mainLanguage ?? null;
   if (main !== null && !isLang(main)) return { ok: false };
   const sec = b.secondaryLanguages ?? [];
   if (!Array.isArray(sec) || sec.length > 8 || !sec.every(isLang)) return { ok: false };
   const secondaryLanguages = [...new Set(sec)].filter((l) => l !== main);
-  return { ok: true, params: { mainLanguage: main, secondaryLanguages } };
+  return { ok: true, params: { mainLanguage: main, secondaryLanguages, ...(b.replace === true ? { replace: true as const } : {}) } };
 }
 
 /** Why a transcription job failed. Stored in jobs.error; the web app turns each into a sentence. */
@@ -103,6 +106,8 @@ export type TranscribeError =
   | "transcribe_auth" // our key was refused: the owner must fix it
   | "transcribe_rejected" // the provider refused this audio
   | "transcribe_bad_response"
+  | "transcribe_timeout" // no answer in time: not tried again by itself, because each try may be billed
+  | "transcribe_quota" // our account with the provider is out of credit
   | "transcribe_unavailable" // provider down, rate limited or unreachable, after all retries
   | "storage_failed";
 

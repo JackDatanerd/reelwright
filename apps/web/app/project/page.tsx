@@ -114,10 +114,11 @@ function Inner() {
   // One player for everything (Session 6): the clip's Play button asks the editor to play it.
   const play = (assetId: string) => setRequest((r) => ({ assetId, n: (r?.n ?? 0) + 1 }));
 
-  async function transcribe(assetId: string) {
+  async function transcribe(assetId: string, replace = false) {
+    if (replace && !window.confirm("Transcribe this clip again with the languages chosen above? It costs money again, and the new transcript replaces the old one.")) return;
     setMsg("");
     try {
-      await api(`/api/assets/${assetId}/transcribe`, { method: "POST", body: { mainLanguage: main || null, secondaryLanguages: other && other !== main ? [other] : [] } });
+      await api(`/api/assets/${assetId}/transcribe`, { method: "POST", body: { mainLanguage: main || null, secondaryLanguages: other && other !== main ? [other] : [], ...(replace ? { replace: true } : {}) } });
       await load();
     } catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
   }
@@ -157,13 +158,24 @@ function Inner() {
   }
 
   function transcriptControl(a: Asset) {
+    const job = jobs.find((j) => j.asset_id === a.id); // newest first
+    const busy = job && (job.status === "queued" || job.status === "running");
     if (transcribed.includes(a.id)) {
-      return <span className="muted">Transcribed{(warnings[a.id] ?? []).map((w) => <span key={w} className="warn"> · Check: {w}</span>)}</span>;
+      if (busy) return <span className="muted">Transcribing…</span>;
+      return (
+        <>
+          <span className="muted">Transcribed{(warnings[a.id] ?? []).map((w) => <span key={w} className="warn"> · Check: {w}</span>)}</span>
+          {job?.status === "failed" && <span className="error">{explain(job.error ?? "")} The earlier transcript is kept.</span>}
+          {/* Words already in the script are a copy: they are removed there first, so no edit is lost by surprise. */}
+          <button className="secondary" disabled={inScript.includes(a.id) || drafting?.assetId === a.id} aria-label={`Transcribe ${a.filename} again`}
+            title={inScript.includes(a.id) ? "To use other languages, first remove this video's script (Script tab)." : "Transcribe again with the languages chosen above"}
+            onClick={() => void transcribe(a.id, true)}>Transcribe again</button>
+        </>
+      );
     }
     if (a.has_audio === false) return <span className="muted">No sound</span>;
     if (inScript.includes(a.id)) return <span className="muted">Script from SRT</span>;
-    const job = jobs.find((j) => j.asset_id === a.id); // newest first
-    if (job && (job.status === "queued" || job.status === "running")) return <span className="muted">Transcribing…</span>;
+    if (busy) return <span className="muted">Transcribing…</span>;
     return (
       <>
         {job?.status === "failed" && <span className="error">{explain(job.error ?? "")} </span>}

@@ -33,6 +33,9 @@ export const LIMITS = {
   maxCommandsPerDay: 50,
   /** Session 25: a spoken command (the browser stops at 15 s). */
   maxVoiceBytes: 400_000,
+  /** What a spoken command takes from the voice allowance before it is sent, and the longest that is accepted. */
+  voiceReserveMs: 20_000,
+  maxVoiceMsPerDay: 50 * 20_000,
 } as const;
 
 export const ALLOWED_EXTENSIONS = ["mp4", "mov", "webm"] as const;

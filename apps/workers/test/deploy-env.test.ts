@@ -27,6 +27,8 @@ describe("staging settings check", () => {
   });
   it("wants the command bar settings together", () => {
     expect(checkDeployEnv({ ...good, STAGING_PLANNER_PROVIDER: "openai" })).toHaveLength(1);
-    expect(checkDeployEnv({ ...good, STAGING_PLANNER_PROVIDER: "openai", STAGING_PLANNER_MODEL: "m", STAGING_PLANNER_API_KEY: "k" })).toEqual([]);
+    expect(checkDeployEnv({ ...good, STAGING_PLANNER_PROVIDER: "openai", STAGING_PLANNER_MODEL: "gpt-6-luna", STAGING_PLANNER_API_KEY: "k" })).toEqual([]);
+    // A mistyped model would deploy and then only say "not set up".
+    expect(checkDeployEnv({ ...good, STAGING_PLANNER_PROVIDER: "openai", STAGING_PLANNER_MODEL: "gpt-6-lunna", STAGING_PLANNER_API_KEY: "k" })).toEqual([expect.stringContaining("STAGING_PLANNER_MODEL")]);
   });
 });

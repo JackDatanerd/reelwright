@@ -205,6 +205,9 @@ describe("every other request", () => {
     expect(await db.hasTranscript(up)).toBe(false);
     expect(await db.createTranscript(transcript)).toBe("created");
     expect(await db.createTranscript(transcript)).toBe("exists");
+    expect(await db.createTranscript({ ...transcript, main_language: "sw", secondary_languages: ["en"] }, true)).toBe("created");
+    expect(await db.transcriptLanguages({ assetId: up })).toEqual({ main_language: "sw", secondary_languages: ["en"] });
+    expect(await db.transcriptLanguages({ projectId: project })).not.toBeNull();
     expect(await db.transcribedInProject(project)).toEqual(expect.any(Array));
     expect(await db.assetIdsInProject(project)).toContain(up);
     expect(await db.audioAssetIdsInProject(project)).toEqual([]);
@@ -249,6 +252,14 @@ describe("every other request", () => {
     const log = await db.addCommandLog({ owner_id: A, project_id: project, kind: "command", provider: "p", model: "m", outcome: "pending", input_tokens: null, output_tokens: null, audio_ms: null, cost_usd: null }, new Date().toISOString());
     await db.updateCommandLog(log, { outcome: "ok", cost_usd: 0.000123 });
     expect(await db.commandCountSince(A, new Date(0).toISOString())).toBeGreaterThan(0);
+    const counted = await db.commandCountSince(A, new Date(0).toISOString());
+    await db.updateCommandLog(log, { outcome: "unavailable" });
+    expect(await db.commandCountSince(A, new Date(0).toISOString())).toBe(counted - 1);
+    await db.updateCommandLog(log, { outcome: "timeout" });
+    expect(await db.commandCountSince(A, new Date(0).toISOString())).toBe(counted);
+    expect(await db.spend(A, "voice_ms", 20_000, 20_000)).toBeTruthy();
+    expect(await db.spend(A, "voice_ms", 1, 20_000)).toBeNull();
+    expect(await db.spend(A, "voice_ms", 1, Number.MAX_SAFE_INTEGER)).toBeTruthy();
 
     const result = { owner_id: A, project_id: project, export_id: made.id, platform: "tiktok" as const, render_key: "old", posted_on: "2026-12-01", views: 1, avg_watch_ms: 5, features: {} };
     expect(await db.savePostResult(result)).toBe("no_consent");

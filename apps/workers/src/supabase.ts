@@ -150,9 +150,13 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length > 0;
     },
-    async createTranscript(t) {
+    async transcriptLanguages(where) {
+      const by = "assetId" in where ? `asset_id=eq.${enc(where.assetId)}` : `project_id=eq.${enc(where.projectId)}&order=created_at.desc`;
+      return one<{ main_language: string | null; secondary_languages: string[] }>(await fetchImpl(rest(`transcripts?${by}&select=main_language,secondary_languages&limit=1`), { headers: svc }));
+    },
+    async createTranscript(t, replace) {
       const r = await fetchImpl(rest("transcripts?on_conflict=asset_id"), {
-        method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates,return=representation" }, body: JSON.stringify(t),
+        method: "POST", headers: { ...svc, prefer: `resolution=${replace ? "merge" : "ignore"}-duplicates,return=representation` }, body: JSON.stringify(t),
       });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length > 0 ? "created" : "exists";
@@ -220,7 +224,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (!r.ok) throw new Error(`db_${r.status}`);
     },
     async commandCountSince(ownerId, since) {
-      const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&created_at=gte.${enc(since)}&outcome=neq.limit&select=id&limit=1000`), { headers: svc });
+      const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&created_at=gte.${enc(since)}&outcome=not.in.(limit,unavailable)&select=id&limit=1000`), { headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length;
     },

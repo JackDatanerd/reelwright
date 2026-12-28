@@ -7,7 +7,7 @@ export const TRANSCRIBE_MAX_ATTEMPTS = 3;
 export type TranscribeOutcome = "ack" | "retry";
 
 /** Failures where the person got nothing and it was not their recording: the minutes go back to their day. */
-const REFUNDED = new Set<TranscribeError>(["transcribe_auth", "transcribe_unavailable", "transcribe_rejected", "storage_failed", "audio_missing", "audio_too_big", "not_ready", "no_audio"]);
+const REFUNDED = new Set<TranscribeError>(["transcribe_auth", "transcribe_unavailable", "transcribe_rejected", "transcribe_bad_response", "transcribe_timeout", "transcribe_quota", "storage_failed", "audio_missing", "audio_too_big", "not_ready", "no_audio"]);
 
 /** A failure the job may recover from by trying again. Everything else fails at once. */
 class Retryable extends Error {
@@ -23,6 +23,9 @@ export function classify(e: unknown): Retryable | Permanent {
   if (e instanceof TranscriberError) {
     if (e.code === "network") return new Retryable("transcribe_unavailable");
     if (e.code === "bad_response") return new Permanent("transcribe_bad_response");
+    // Sending it again by itself could be billed again, and again: the person decides.
+    if (e.code === "timeout") return new Permanent("transcribe_timeout");
+    if (e.reason === "quota") return new Permanent("transcribe_quota");
     const s = e.status ?? 0;
     if (s === 401 || s === 403) return new Permanent("transcribe_auth");
     if (s === 408 || s === 425 || s === 429 || s >= 500) return new Retryable("transcribe_unavailable");
@@ -33,17 +36,30 @@ export function classify(e: unknown): Retryable | Permanent {
 
 function paramsOf(job: JobRow): TranscribeParams {
   const p = job.params as Partial<TranscribeParams>;
-  return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [] };
+  return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [], ...(p.replace ? { replace: true } : {}) };
+}
+
+/** What was asked of the provider. `replace` says what to do with the answer, not what to ask. */
+const askedFor = (p: TranscribeParams): string => JSON.stringify({ mainLanguage: p.mainLanguage, secondaryLanguages: p.secondaryLanguages });
+
+/** Whether a transcribe job got its transcript in. When transcribing again, an OLD transcript being there says nothing. */
+export async function transcribed(job: JobRow, d: Deps): Promise<boolean> {
+  const params = paramsOf(job);
+  if (!params.replace) return d.db.hasTranscript(job.asset_id);
+  // A replacement is only accepted with other languages, so these being stored means the new one was saved.
+  const has = await d.db.transcriptLanguages({ assetId: job.asset_id });
+  return has !== null && has.main_language === params.mainLanguage && [...has.secondary_languages].sort().join() === [...params.secondaryLanguages].sort().join();
 }
 
 /** The paid answer already in storage for this file and these languages, or null. */
 export async function storedAnswer(d: Deps, prefix: string, params: TranscribeParams): Promise<TranscriptResult | null> {
-  const asked = JSON.stringify(params);
+  const asked = askedFor(params);
   const bytes = await d.storage.getBytes(keys.transcriptResult(prefix)).catch(() => { throw new Retryable("storage_failed"); });
   if (!bytes) return null;
   try {
     const saved = JSON.parse(new TextDecoder().decode(bytes)) as { asked?: string; result?: TranscriptResult };
-    return saved.asked === asked && Array.isArray(saved.result?.words) ? saved.result : null;
+    // An answer with no words is not used again: asking once more is the only way to a better one.
+    return saved.asked === asked && Array.isArray(saved.result?.words) && saved.result.words.length > 0 ? saved.result : null;
   } catch { return null; }
 }
 
@@ -64,10 +80,11 @@ async function recordCost(d: Deps, asset: AssetRow): Promise<void> {
 async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   if (asset.status !== "ready") throw new Permanent("not_ready");
   if (!asset.has_audio) throw new Permanent("no_audio");
-  if (await d.db.hasTranscript(asset.id)) return; // duplicate delivery after a crash: nothing left to do
+  const params = paramsOf(job);
+  // Duplicate delivery after a crash: nothing left to do. (A repeated replacement reads the stored answer: not paid twice.)
+  if (!params.replace && (await d.db.hasTranscript(asset.id))) return;
 
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
-  const params = paramsOf(job);
   // A paid answer for the same file and languages is used again, so a failure after it is never paid for twice.
   let result = await storedAnswer(d, prefix, params);
 
@@ -86,8 +103,8 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
         secondaryLanguages: params.secondaryLanguages,
       });
     } catch (e) {
-      // An answer that cannot be read was still an answer: it is billed.
-      if (e instanceof TranscriberError && e.code === "bad_response") await recordCost(d, asset);
+      // An answer that cannot be read was still an answer, and one that came too late may be billed too.
+      if (e instanceof TranscriberError && (e.code === "bad_response" || e.code === "timeout")) await recordCost(d, asset);
       throw e;
     }
     await recordCost(d, asset);
@@ -96,7 +113,7 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
     // (re-serialised JSON: same data, not the same bytes).
     // A storage blip is tried again here rather than by paying for a second call.
     await keep(d, keys.transcriptRaw(prefix), JSON.stringify(result.raw));
-    await keep(d, keys.transcriptResult(prefix), JSON.stringify({ asked: JSON.stringify(params), result: { ...result, raw: null } }));
+    await keep(d, keys.transcriptResult(prefix), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null } }));
   }
 
   const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));
@@ -108,7 +125,7 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
     provider: result.provider, model: result.model, language: result.language,
     main_language: params.mainLanguage, secondary_languages: params.secondaryLanguages,
     audio_ms: asset.duration_ms ?? 0, word_count: result.words.length, warnings: result.warnings, tokens,
-  });
+  }, params.replace === true);
 }
 
 /** Queue handler for kind = "transcribe". Same retry rules as the media job: 3 attempts, permanent errors fail at once. */

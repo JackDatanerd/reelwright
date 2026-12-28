@@ -3,6 +3,7 @@
  * before anything is uploaded. Prints setting NAMES and what is wrong, never a value.
  */
 import { pathToFileURL } from "node:url";
+import { PLANNER_MODELS } from "../../../packages/core/src/planner-models";
 
 type Env = Record<string, string | undefined>;
 
@@ -13,7 +14,7 @@ const REQUIRED = [
   "STAGING_R2_ACCESS_KEY_ID", "STAGING_R2_SECRET_ACCESS_KEY", "STAGING_ELEVENLABS_API_KEY",
 ];
 const PLANNER = ["STAGING_PLANNER_PROVIDER", "STAGING_PLANNER_MODEL", "STAGING_PLANNER_API_KEY"];
-const PROVIDERS = ["anthropic", "openai", "google"];
+const PROVIDERS = [...new Set<string>(PLANNER_MODELS.map((m) => m.provider))];
 
 /** "public" and "secret" for the new Supabase keys, or the role inside a legacy JWT key. */
 function keyKind(key: string): "public" | "secret" | "unknown" {
@@ -49,6 +50,9 @@ export function checkDeployEnv(env: Env): string[] {
   if (set.length > 0 && set.length < PLANNER.length) out.push(`the command bar needs all of ${PLANNER.join(", ")}, or none of them`);
   const provider = env.STAGING_PLANNER_PROVIDER;
   if (provider && !PROVIDERS.includes(provider)) out.push(`STAGING_PLANNER_PROVIDER must be one of ${PROVIDERS.join(", ")}`);
+  // A model without a listed price is not used, and the command bar would only say it is not set up.
+  const models = PLANNER_MODELS.filter((m) => m.provider === provider).map((m) => m.model);
+  if (models.length && env.STAGING_PLANNER_MODEL && !models.includes(env.STAGING_PLANNER_MODEL.trim())) out.push(`STAGING_PLANNER_MODEL must be one of ${models.join(", ")} for that provider`);
   return out;
 }
 

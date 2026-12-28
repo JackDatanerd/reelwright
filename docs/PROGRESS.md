@@ -1417,3 +1417,21 @@ Speed: the script is no longer rebuilt on each playhead step and off-screen line
 very long scripts (about 9,000 words).
 
 Not verified: a real Mac, a real phone, Safari, a deployed site.
+
+## Paid AI calls audit (Section 5)
+
+Fixed: a sound "after line N" could land inside the line; an empty ElevenLabs account was reported as a refused key or bad
+audio; a transcription that timed out was sent again by itself (up to three billed calls) with no record; command and
+voice timeouts recorded no cost; a cut-off or refused model reply blamed the wording; a provider outage used up the day's
+commands; an unreadable transcription was not refunded; a dropped second language was silent; untimed first words were
+placed at 0 s; OpenAI ran at a higher effort than Anthropic; a mistyped planner model deployed; voice had no length limit.
+
+Built: "Transcribe again" with other languages (the video's script is removed first); voice commands use the project's
+languages; the model sees current speeds, effects, sounds and caption choices; new commands: duplicate a line, split a
+line, cut one occurrence, words per caption, highlighting, pop, spoken-word colour.
+
+Changed on purpose: a stored "no speech" answer is no longer reused. Pressing Transcribe again asks the provider again
+and uses the day's allowance.
+
+Migration: `20270107000100_paid_calls.sql`, before deploying. Redeploy API and web. Not verified against live providers
+(including `reasoning_effort` on gpt-6-luna): run `plan-eval` and one real transcription.

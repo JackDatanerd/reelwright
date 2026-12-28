@@ -6,7 +6,7 @@ export const PLANNER_PROVIDERS = ["anthropic", "openai", "google"] as const;
 export type PlannerProvider = (typeof PLANNER_PROVIDERS)[number];
 
 export interface PlanRequest { system: string; user: string }
-export interface PlanReply { text: string; inputTokens: number; outputTokens: number }
+export interface PlanReply { text: string; inputTokens: number; outputTokens: number; /** Why there is no complete answer. */ stopped?: "length" | "refused" }
 
 export interface Planner {
   readonly provider: string;
@@ -15,13 +15,16 @@ export interface Planner {
 }
 
 export class PlannerError extends Error {
-  constructor(readonly code: "http" | "network" | "bad_response", message: string, readonly status?: number, /** Tokens the provider counted (and bills) even though there was no usable reply. */ readonly usage?: { inputTokens: number; outputTokens: number }) {
+  constructor(readonly code: "http" | "network" | "timeout" | "bad_response", message: string, readonly status?: number, /** Tokens the provider counted (and bills) even though there was no usable reply. */ readonly usage?: { inputTokens: number; outputTokens: number }) {
     super(message);
     this.name = "PlannerError";
   }
 }
 
-export interface PlannerOptions { apiKey: string; model: string; fetch?: typeof fetch; timeoutMs?: number }
+export interface PlannerOptions { apiKey: string; model: string; fetch?: typeof fetch; timeoutMs?: number; /** Wait before the one retry of a busy provider. */ retryMs?: number }
+
+/** The provider did no work and says to try again, so asking once more costs nothing. */
+const BUSY = new Set([429, 500, 502, 503, 529]);
 
 const MAX_OUTPUT_TOKENS = 4000;
 
@@ -31,7 +34,7 @@ interface Wire {
   url: (model: string) => string;
   headers: (key: string) => Record<string, string>;
   body: (model: string, r: PlanRequest) => unknown;
-  read: (j: Json) => { text: unknown; input: unknown; output: unknown };
+  read: (j: Json) => { text: unknown; input: unknown; output: unknown; stopped?: "length" | "refused" };
 }
 
 const WIRES: Record<PlannerProvider, Wire> = {
@@ -43,13 +46,21 @@ const WIRES: Record<PlannerProvider, Wire> = {
     read: (j) => ({
       text: Array.isArray(j.content) ? j.content.filter((b: Json) => b?.type === "text").map((b: Json) => b.text).join("") : undefined,
       input: j.usage?.input_tokens, output: j.usage?.output_tokens,
+      ...(j.stop_reason === "max_tokens" ? { stopped: "length" as const } : j.stop_reason === "refusal" ? { stopped: "refused" as const } : {}),
     }),
   },
   openai: {
     url: () => "https://api.openai.com/v1/chat/completions",
     headers: (key) => ({ authorization: `Bearer ${key}` }),
-    body: (model, r) => ({ model, max_completion_tokens: MAX_OUTPUT_TOKENS, response_format: { type: "json_object" }, messages: [{ role: "system", content: r.system }, { role: "user", content: r.user }] }),
-    read: (j) => ({ text: j.choices?.[0]?.message?.content, input: j.usage?.prompt_tokens, output: j.usage?.completion_tokens }),
+    // The same low effort as Anthropic's, so that the comparison of providers is even.
+    body: (model, r) => ({ model, max_completion_tokens: MAX_OUTPUT_TOKENS, ...(model === "gpt-6-luna" ? { reasoning_effort: "low" } : {}), response_format: { type: "json_object" }, messages: [{ role: "system", content: r.system }, { role: "user", content: r.user }] }),
+    read: (j) => {
+      const choice = j.choices?.[0];
+      return {
+        text: choice?.message?.content, input: j.usage?.prompt_tokens, output: j.usage?.completion_tokens,
+        ...(choice?.finish_reason === "length" ? { stopped: "length" as const } : choice?.finish_reason === "content_filter" || choice?.message?.refusal ? { stopped: "refused" as const } : {}),
+      };
+    },
   },
   google: {
     url: (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -58,7 +69,9 @@ const WIRES: Record<PlannerProvider, Wire> = {
     read: (j) => {
       const parts = j.candidates?.[0]?.content?.parts;
       const u = j.usageMetadata;
+      const why = j.candidates?.[0]?.finishReason;
       return {
+        ...(why === "MAX_TOKENS" ? { stopped: "length" as const } : why === "SAFETY" || why === "PROHIBITED_CONTENT" || why === "BLOCKLIST" || j.promptFeedback?.blockReason ? { stopped: "refused" as const } : {}),
         text: Array.isArray(parts) ? parts.filter((p: Json) => !p?.thought).map((p: Json) => p?.text ?? "").join("") : undefined,
         input: u?.promptTokenCount,
         // Thinking tokens are billed as output.
@@ -78,20 +91,28 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
     async plan(req) {
       let res: Response;
       let text: string;
-      try {
-        res = await doFetch(wire.url(opts.model), {
-          method: "POST",
-          headers: { "content-type": "application/json", ...wire.headers(opts.apiKey) },
-          body: JSON.stringify(wire.body(opts.model, req)),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
-        });
-        text = await res.text();
-      } catch (e) {
-        throw new PlannerError("network", `Could not reach ${provider}: ${e instanceof Error ? e.message : String(e)}`);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          res = await doFetch(wire.url(opts.model), {
+            method: "POST",
+            headers: { "content-type": "application/json", ...wire.headers(opts.apiKey) },
+            body: JSON.stringify(wire.body(opts.model, req)),
+            signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+          });
+          text = await res.text();
+        } catch (e) {
+          const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+          throw new PlannerError(late ? "timeout" : "network", `Could not reach ${provider}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (attempt > 1 || !BUSY.has(res.status)) break;
+        await new Promise((done) => setTimeout(done, opts.retryMs ?? 1500));
       }
       if (!res.ok) throw new PlannerError("http", `${provider} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
       let out: ReturnType<Wire["read"]>;
       try { out = wire.read(JSON.parse(text) as Json); } catch { throw new PlannerError("bad_response", `${provider} reply was not JSON`); }
+      const stopped = out.stopped ? { stopped: out.stopped } : {};
+      // A blocked or cut-off reply may carry no text at all; it was still billed, and the person is told which it was.
+      if (out.stopped && typeof out.input === "number") return { text: typeof out.text === "string" ? out.text : "", inputTokens: out.input, outputTokens: typeof out.output === "number" ? out.output : 0, ...stopped };
       if (typeof out.text !== "string" || typeof out.input !== "number" || typeof out.output !== "number") {
         const usage = typeof out.input === "number" ? { inputTokens: out.input, outputTokens: typeof out.output === "number" ? out.output : 0 } : undefined;
         throw new PlannerError("bad_response", `${provider} reply had no text or token counts`, undefined, usage);

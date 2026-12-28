@@ -59,10 +59,10 @@ describe("provider requests", () => {
     expect(await sent(422)).toEqual([["sw"], []]);
     await expect(sent(401)).rejects.toThrow(/401/);
   });
-  it("calls a timeout while reading the reply a network error", async () => {
+  it("calls a timeout while reading the reply a timeout", async () => {
     const body = new ReadableStream({ start: (c) => c.error(new DOMException("late", "TimeoutError")) });
     const t = new ScribeV3Transcriber({ apiKey: "k", fetch: async () => new Response(body) });
-    await expect(t.transcribe({ audio })).rejects.toMatchObject({ code: "network" });
+    await expect(t.transcribe({ audio })).rejects.toMatchObject({ code: "timeout" });
   });
   it("warns about a language only when the main one was chosen", () => {
     expect(parseScribeResponse({ language_code: "en", words: [] }, { secondaryLanguages: ["sw"] }).warnings).toEqual(["transcript contains no words"]);

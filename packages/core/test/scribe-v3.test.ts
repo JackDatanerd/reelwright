@@ -130,11 +130,11 @@ describe("ScribeV3Transcriber timeout", () => {
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal!.aborted).toBe(false);
   });
-  it("an aborted request is reported as a (retryable) network error", async () => {
+  it("an aborted request is reported as a timeout, which may still be billed", async () => {
     const f = (async (_u: string | URL | Request, init?: RequestInit) => new Promise<Response>((_res, rej) => init!.signal!.addEventListener("abort", () => rej(init!.signal!.reason)))) as typeof fetch;
     const err = await new ScribeV3Transcriber({ apiKey: "k", fetch: f, timeoutMs: 20 }).transcribe({ audio }).catch((e) => e);
     expect(err).toBeInstanceOf(TranscriberError);
-    expect(err.code).toBe("network");
+    expect(err.code).toBe("timeout");
   });
 });
 

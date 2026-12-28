@@ -52,7 +52,7 @@ export interface Deps {
   planner: Planner | null;
 }
 
-export type CommandOutcomeCode = "pending" | "ok" | "refused" | "bad_output" | "provider_error" | "limit";
+export type CommandOutcomeCode = "pending" | "ok" | "refused" | "bad_output" | "provider_error" | "limit" | "timeout" | "unavailable";
 /** Session 25: one row per command-bar request, for cost and the daily limit. No command text is stored. */
 export interface CommandLog {
   owner_id: string; project_id: string; kind: "command" | "voice"; provider: string; model: string; outcome: CommandOutcomeCode;
@@ -60,7 +60,7 @@ export interface CommandLog {
 }
 
 export type NewAsset = { project_id: string; owner_id: string; filename: string; content_type: string; size_bytes: number; ext: string; kind?: "audio" };
-export type UsageKind = "transcribe_ms" | "faces" | "export" | "retry";
+export type UsageKind = "transcribe_ms" | "faces" | "export" | "retry" | "voice_ms";
 
 export interface ProjectRow { id: string; owner_id: string; name: string }
 export interface AssetRow {
@@ -189,7 +189,7 @@ export interface Db {
   // Session 25. Service role.
   addCommandLog(a: CommandLog, createdAt: string): Promise<string>;
   updateCommandLog(id: string, patch: Partial<CommandLog>): Promise<void>;
-  /** Requests of this user since a time, not counting those refused for the limit. */
+  /** Requests of this user since a time, not counting those refused for the limit or never served by the provider. */
   commandCountSince(ownerId: string, since: string): Promise<number>;
 
   // Session 29. Reads with the USER's token; writes as the service role, after the caller has checked ownership.
@@ -213,7 +213,10 @@ export interface Db {
   /** Service role. */
   hasTranscript(assetId: string): Promise<boolean>;
   /** "exists" when a transcript for the asset was already stored (a duplicate delivery), which is fine. */
-  createTranscript(t: NewTranscript): Promise<"created" | "exists">;
+  /** The languages asked for: of one video's transcript, or of the newest in a project. */
+  transcriptLanguages(where: { assetId: string } | { projectId: string }): Promise<{ main_language: string | null; secondary_languages: string[] } | null>;
+  /** `replace` puts this one in place of the video's transcript; without it an existing one is kept. */
+  createTranscript(t: NewTranscript, replace?: boolean): Promise<"created" | "exists">;
   assetIdsInProject(projectId: string): Promise<string[]>;
   /**
    * Compare-and-set. expectedVersion null means "there is no document yet": insert, and conflict if one appeared.

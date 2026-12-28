@@ -20,6 +20,11 @@ export const COMMAND_TEXT: Record<string, string> = {
   planner_unavailable: "The model did not answer. Try again in a moment.",
   voice_unavailable: "The recording could not be turned into text. Try again or type it.",
   voice_too_long: "That recording is too long.",
+  voice_quota: "The transcription account is out of credit. Type the command instead.",
+  planner_timeout: "The model took too long. It may still be charged for, so try once more and then wait.",
+  planner_auth: "The command bar is not set up correctly (the model's key was refused or its account is out of credit).",
+  plan_cut_off: "The model's answer was cut off, so nothing was done. Ask for fewer changes at once.",
+  plan_refused: "The model refused that request, so nothing was done.",
 };
 export const commandError = (e: unknown): string => (e instanceof ApiError && (COMMAND_TEXT[e.code] || COMMON_TEXT[e.code])) || "Something went wrong. Try again.";
 

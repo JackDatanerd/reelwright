@@ -24,7 +24,7 @@ export interface ScribeV3Options {
   modelId?: string;
   /** Tag laughter etc. as audio events instead of forcing them into words. Default true. */
   tagAudioEvents?: boolean;
-  /** Give up on the request after this long (counts as a network error, so callers may retry). Default 8 minutes. */
+  /** Give up on the request after this long (a "timeout" error: the provider may still bill it). Default 8 minutes. */
   timeoutMs?: number;
   /** Injected for tests and mocks. Defaults to global fetch. */
   fetch?: typeof fetch;
@@ -60,6 +60,9 @@ export function parseScribeResponse(
   const time = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
   let lastEnd = 0;
   let untimed = 0;
+  /** Words at the front with no time at all: they are put where the first timed word starts. */
+  let leading = 0;
+  let timed = false;
 
   raw.words.forEach((w: unknown, i: number) => {
     if (!isRecord(w)) throw bad(`words[${i}] is not an object`);
@@ -74,6 +77,8 @@ export function parseScribeResponse(
       return;
     }
     if (start === null || end === null) untimed++;
+    if (start !== null || end !== null) timed = true;
+    else if (!timed) leading++;
     const startMs = round(start ?? end ?? lastEnd);
     const endMs = round(end ?? start ?? lastEnd);
     lastEnd = endMs / 1000;
@@ -83,7 +88,8 @@ export function parseScribeResponse(
   });
 
   // Nothing to place them by: that is not an answer we can use.
-  if (untimed > 0 && untimed === words.length) throw bad("no word has a start or end time");
+  if (words.length > 0 && !timed) throw bad("no word has a start or end time");
+  for (let i = 0; i < leading; i++) words[i] = { ...words[i]!, startMs: words[leading]!.startMs, endMs: words[leading]!.startMs };
 
   const language = typeof raw.language_code === "string" ? raw.language_code : null;
   const warnings: string[] = [];
@@ -96,6 +102,15 @@ export function parseScribeResponse(
   if (words.length === 0) warnings.push("transcript contains no words");
 
   return { provider: SCRIBE_PROVIDER, model: modelId, language, words, audioEvents, warnings, raw };
+}
+
+/** ElevenLabs says "out of credit" with 402, or with 401 or 400 and a code in the body. */
+function outOfCredit(status: number, body: string): boolean {
+  if (status === 402) return true;
+  let detail: unknown;
+  try { detail = (JSON.parse(body) as { detail?: unknown }).detail; } catch { return false; }
+  const d = isRecord(detail) ? detail : {};
+  return [d.status, d.code].some((v) => v === "quota_exceeded" || v === "insufficient_credits");
 }
 
 export class ScribeV3Transcriber implements Transcriber {
@@ -123,7 +138,10 @@ export class ScribeV3Transcriber implements Transcriber {
     } catch (e) {
       // The second-language field has not been tried against the live service. If it is what gets refused, the clip is
       // still transcribed without it. A refused request is not billed.
-      if (secondary.length && e instanceof TranscriberError && (e.status === 400 || e.status === 422)) return this.send(req, []);
+      if (secondary.length && e instanceof TranscriberError && (e.status === 400 || e.status === 422) && e.reason === undefined) {
+        const result = await this.send(req, []);
+        return { ...result, warnings: [...result.warnings, `the second language (${secondary.join(", ")}) was refused, so the clip was transcribed without it`] };
+      }
       throw e;
     }
   }
@@ -150,11 +168,12 @@ export class ScribeV3Transcriber implements Transcriber {
       });
       body = await res.text();
     } catch (e) {
-      throw new TranscriberError("network", `Could not reach ElevenLabs: ${e instanceof Error ? e.message : String(e)}`);
+      const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      throw new TranscriberError(late ? "timeout" : "network", `Could not reach ElevenLabs: ${e instanceof Error ? e.message : String(e)}`);
     }
 
     if (!res.ok) {
-      throw new TranscriberError("http", `ElevenLabs returned ${res.status}: ${body.slice(0, 300)}`, res.status);
+      throw new TranscriberError("http", `ElevenLabs returned ${res.status}: ${body.slice(0, 300)}`, res.status, outOfCredit(res.status, body) ? "quota" : undefined);
     }
     let raw: unknown;
     try {

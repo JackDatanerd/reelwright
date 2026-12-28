@@ -146,10 +146,10 @@ describe("transcription job: nothing to transcribe", () => {
     expect(job()).toMatchObject({ status: "failed", error: "no_speech" });
     expect(w.transcripts).toHaveLength(0);
     expect(w.writes).toEqual([keys.transcriptRaw(prefix), keys.transcriptResult(prefix)]);
-    // Asking again is answered from storage: silence is not paid for twice.
+    // Asking again really asks again: a stored empty answer would make "no speech" permanent.
     jobId = (await w.deps.db.createJobIfNone(assetId, U1, "transcribe", { mainLanguage: "en", secondaryLanguages: ["sw"] }))!.id;
     await handleJob({ jobId }, w.deps);
-    expect(w.transcribeCalls).toHaveLength(1);
+    expect(w.transcribeCalls).toHaveLength(2);
     expect(job()).toMatchObject({ status: "failed", error: "no_speech" });
   });
   it("an asset that is not ready fails at once without calling the provider", async () => {

@@ -10,7 +10,7 @@ export interface TranscribeRequest {
   audio: AudioInput;
   /** Main language, e.g. "en" or "sw". Omit to let the provider detect it. */
   mainLanguage?: string;
-  /** Other languages the speaker may use. Used to flag unexpected detection. */
+  /** Other languages the speaker may use. Sent to the provider, and used to flag an unexpected detection. */
   secondaryLanguages?: string[];
   /** Give up sooner than the provider adapter's default. */
   timeoutMs?: number;
@@ -40,13 +40,17 @@ export interface Transcriber {
   transcribe(req: TranscribeRequest): Promise<TranscriptResult>;
 }
 
-export type TranscriberErrorCode = "http" | "network" | "bad_response";
+/** "timeout": the request was sent and no answer came in time, so the provider may still bill it. */
+export type TranscriberErrorCode = "http" | "network" | "timeout" | "bad_response";
 
 export class TranscriberError extends Error {
   readonly code: TranscriberErrorCode;
   readonly status: number | undefined;
-  constructor(code: TranscriberErrorCode, message: string, status?: number) {
+  /** "quota": the account is out of credit, whatever HTTP status said so. */
+  readonly reason: "quota" | undefined;
+  constructor(code: TranscriberErrorCode, message: string, status?: number, reason?: "quota") {
     super(message);
+    this.reason = reason;
     this.name = "TranscriberError";
     this.code = code;
     this.status = status;

@@ -281,7 +281,13 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409); // music is never transcribed (it costs money and has no speech to edit)
     if (!asset.has_audio) return c.json({ error: "no_audio" }, 409);
-    if (await d.db.hasTranscript(asset.id)) return c.json({ error: "already_transcribed" }, 409);
+    if (await d.db.hasTranscript(asset.id)) {
+      if (!check.params.replace) return c.json({ error: "already_transcribed" }, 409);
+      // The same question would get the same transcript back.
+      const had = await d.db.transcriptLanguages({ assetId: asset.id });
+      const same = (a: readonly string[], b: readonly string[]) => [...a].sort().join() === [...b].sort().join();
+      if (had && had.main_language === check.params.mainLanguage && same(had.secondary_languages, check.params.secondaryLanguages)) return c.json({ error: "same_languages" }, 409);
+    }
 
     // Say now, before anything is paid for, when the transcript could not be saved.
     const durationMs = asset.duration_ms ?? 0;
@@ -512,14 +518,26 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "command", provider: planner.provider, model: planner.model });
     if (!id) return c.json({ error: "command_limit" }, 429);
     let reply;
-    try { reply = await planner.plan(commandPrompt(command, context.context)); } catch (e) {
+    const prompt = commandPrompt(command, context.context);
+    try { reply = await planner.plan(prompt); } catch (e) {
       // Only the code and status: a provider's error body can repeat the script.
       console.error("planner", e instanceof PlannerError ? `${e.code} ${e.status ?? ""}` : "unknown");
-      const billed = e instanceof PlannerError ? e.usage : undefined;
-      await finishCommand(d, id, { outcome: "provider_error", ...(billed ? costOf(planner, billed.inputTokens, billed.outputTokens) : {}) });
-      return c.json({ error: "planner_unavailable" }, 502);
+      const failed = e instanceof PlannerError ? e : null;
+      if (failed?.code === "timeout") {
+        // It may still be billed. The provider sent no count, so the input is estimated at four characters a token.
+        await finishCommand(d, id, { outcome: "timeout", ...costOf(planner, Math.ceil((prompt.system.length + prompt.user.length) / 4), 0) });
+        return c.json({ error: "planner_timeout" }, 504);
+      }
+      const keyRefused = failed?.status === 401 || failed?.status === 402 || failed?.status === 403;
+      const unserved = keyRefused || failed?.code === "network" || (failed?.status !== undefined && (failed.status === 429 || failed.status >= 500));
+      await finishCommand(d, id, { outcome: unserved ? "unavailable" : "provider_error", ...(failed?.usage ? costOf(planner, failed.usage.inputTokens, failed.usage.outputTokens) : {}) });
+      return c.json({ error: keyRefused ? "planner_auth" : "planner_unavailable" }, 502);
     }
     const usage = costOf(planner, reply.inputTokens, reply.outputTokens);
+    if (reply.stopped) {
+      await finishCommand(d, id, { ...usage, outcome: "bad_output" });
+      return c.json({ error: reply.stopped === "length" ? "plan_cut_off" : "plan_refused" }, 422);
+    }
     const plan = parsePlan(reply.text, parsed.project, TEMPLATES);
     await finishCommand(d, id, { ...usage, outcome: !plan.ok ? "bad_output" : plan.operations.length ? "ok" : "refused" });
     if (!plan.ok) return c.json({ error: "bad_plan" }, 422);
@@ -542,16 +560,41 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
 
     const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "voice", provider: "elevenlabs", model: "scribe_v3" });
     if (!id) return c.json({ error: "command_limit" }, 429);
+    // Voice has its own daily meter: the length of a recording is only known for certain once the provider has heard it.
+    const spent = await d.db.spend(project.owner_id, "voice_ms", LIMITS.voiceReserveMs, LIMITS.maxVoiceMsPerDay);
+    if (!spent) {
+      await finishCommand(d, id, { outcome: "limit" });
+      return c.json({ error: "command_limit" }, 429);
+    }
+    // The languages of the project's videos are the best guess at the speaker's. Commands are often given in English too.
+    const had = await d.db.transcriptLanguages({ projectId }).catch(() => null);
+    const main = had?.main_language ?? null;
+    const languages = main ? { mainLanguage: main, secondaryLanguages: [...new Set([...had!.secondary_languages, "en"])].filter((l) => l !== main) } : {};
+    const costOfVoice = (ms: number) => ({ audio_ms: ms, cost_usd: (ms / 3_600_000) * VOICE_USD_PER_HOUR });
     let result;
-    try { result = await d.transcriber.transcribe({ audio: { data, filename: `command.${mime[1]}`, mimeType: `audio/${mime[1]}` }, timeoutMs: VOICE_TIMEOUT_MS }); } catch (e) {
-      console.error("voice", e instanceof TranscriberError ? `${e.code} ${e.status ?? ""}` : "unknown");
-      await finishCommand(d, id, { outcome: "provider_error" });
-      return c.json({ error: "voice_unavailable" }, 502);
+    try { result = await d.transcriber.transcribe({ audio: { data, filename: `command.${mime[1]}`, mimeType: `audio/${mime[1]}` }, timeoutMs: VOICE_TIMEOUT_MS, ...languages }); } catch (e) {
+      const failed = e instanceof TranscriberError ? e : null;
+      console.error("voice", failed ? `${failed.code} ${failed.status ?? ""}` : "unknown");
+      // Billed, or possibly billed: the length is not known, so the most a recording should be is recorded.
+      if (failed?.code === "timeout" || failed?.code === "bad_response") {
+        await finishCommand(d, id, { outcome: failed.code === "timeout" ? "timeout" : "provider_error", ...costOfVoice(LIMITS.voiceReserveMs) });
+      } else {
+        const refused = failed?.status === 400 || failed?.status === 422;
+        await finishCommand(d, id, { outcome: refused && !failed.reason ? "provider_error" : "unavailable" });
+        await d.db.unspend(spent).catch((x) => console.error("refund", x instanceof Error ? x.message : "unknown"));
+      }
+      return c.json({ error: failed?.reason === "quota" ? "voice_quota" : "voice_unavailable" }, 502);
     }
     const reported = (result.raw as { audio_duration_secs?: unknown } | null)?.audio_duration_secs;
     const audioMs = Math.round(typeof reported === "number" ? reported * 1000 : result.words[result.words.length - 1]?.endMs ?? 0);
+    if (audioMs > LIMITS.voiceReserveMs) {
+      // The browser stops at 15 s, so this did not come from it. It was billed: all of it counts, and none of it is used.
+      await d.db.spend(project.owner_id, "voice_ms", audioMs - LIMITS.voiceReserveMs, Number.MAX_SAFE_INTEGER).catch(() => null);
+      await finishCommand(d, id, { outcome: "refused", ...costOfVoice(audioMs) });
+      return c.json({ error: "voice_too_long" }, 413);
+    }
     const text = result.words.map((w) => w.text).join(" ").trim().slice(0, COMMAND_LIMITS.maxCommandChars);
-    await finishCommand(d, id, { outcome: text ? "ok" : "refused", audio_ms: audioMs, cost_usd: (audioMs / 3_600_000) * VOICE_USD_PER_HOUR });
+    await finishCommand(d, id, { outcome: text ? "ok" : "refused", ...costOfVoice(audioMs) });
     return c.json({ text });
   });
 

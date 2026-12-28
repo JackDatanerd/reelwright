@@ -74,7 +74,7 @@ export function makeWorld() {
     async deletePostResult(owner, rid) { const i = postResults.findIndex((r) => r.id === rid && r.owner_id === owner); if (i >= 0) postResults.splice(i, 1); },
     async addCommandLog(a, createdAt) { const row = { ...a, id: id(), created_at: createdAt }; commandLog.push(row); return row.id; },
     async updateCommandLog(rowId, patch) { Object.assign(commandLog.find((x) => x.id === rowId)!, patch); },
-    async commandCountSince(owner, since) { return commandLog.filter((x) => x.owner_id === owner && x.created_at >= since && x.outcome !== "limit").length; },
+    async commandCountSince(owner, since) { return commandLog.filter((x) => x.owner_id === owner && x.created_at >= since && x.outcome !== "limit" && x.outcome !== "unavailable").length; },
     // Stand-in for row-level security: the user token decides which rows exist.
     async userProject(token, pid) { const u = uidOf(token); return projects.find((p) => p.id === pid && p.owner_id === u) ?? null; },
     async userAsset(token, aid) { const u = uidOf(token); return assets.find((a) => a.id === aid && a.owner_id === u) ?? null; },
@@ -156,8 +156,14 @@ export function makeWorld() {
     async userDocumentBackup(token, pid) { const u = uidOf(token); const d = documents.find((x) => x.project_id === pid && x.owner_id === u); return d ? backups.get(pid) ?? { previous_document: null, previous_saved_at: null } : null; },
     async userDocument(token, pid) { const u = uidOf(token); return documents.find((x) => x.project_id === pid && x.owner_id === u) ?? null; },
     async hasTranscript(aid) { return transcripts.some((t) => t.asset_id === aid); },
-    async createTranscript(t) {
-      if (transcripts.some((x) => x.asset_id === t.asset_id)) return "exists";
+    async transcriptLanguages(where) {
+      const found = "assetId" in where ? transcripts.find((t) => t.asset_id === where.assetId) : [...transcripts].reverse().find((t) => t.project_id === where.projectId);
+      return found ? { main_language: found.main_language, secondary_languages: found.secondary_languages } : null;
+    },
+    async createTranscript(t, replace) {
+      const at = transcripts.findIndex((x) => x.asset_id === t.asset_id);
+      if (at >= 0 && replace) { transcripts[at] = { ...t, id: transcripts[at]!.id }; return "created"; }
+      if (at >= 0) return "exists";
       transcripts.push({ ...t, id: id() }); return "created";
     },
     async transcribedInProject(pid) {

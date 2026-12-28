@@ -1,3 +1,4 @@
+import { transcribed } from "./transcribe";
 import { LIMITS } from "@reelwright/media";
 import { MAX_ATTEMPTS } from "./consumer";
 import { EXPORT_MAX_ATTEMPTS } from "./export";
@@ -34,7 +35,7 @@ export async function sweep(d: Deps): Promise<void> {
           if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
           await stopContainer(d, job.id);
           if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
-          if (job.kind === "transcribe" && job.spend_id && !(await d.db.hasTranscript(job.asset_id))) await d.db.unspend(job.spend_id);
+          if (job.kind === "transcribe" && job.spend_id && !(await transcribed(job, d))) await d.db.unspend(job.spend_id);
         } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
       });
     }

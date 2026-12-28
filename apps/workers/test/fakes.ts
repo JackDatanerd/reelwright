@@ -92,7 +92,7 @@ export function makeWorld() {
       const named = (v: unknown): boolean => typeof v === "object" && v !== null && Object.entries(v).some(([k, x]) => (k === "assetId" && x === aid) || named(x));
       const i = assets.findIndex((x) => x.id === aid);
       if (i < 0) return "deleted";
-      if (documents.some((r) => r.project_id === assets[i]!.project_id && named(r.document))) return "in_use";
+      if (documents.some((r) => r.project_id === assets[i]!.project_id && named(r.document)) || (await db.assetInLiveExport(aid))) return "in_use";
       assets.splice(i, 1); return "deleted";
     },
     async logTranscribeCost(c) { costs.push(c); },
@@ -121,6 +121,15 @@ export function makeWorld() {
       const t = (table === "jobs" ? jobs : exportRows).find((x) => x.id === row.id);
       if (!t || t.status !== row.status || t.attempts !== row.attempts) return false;
       Object.assign(t, patch); return true;
+    },
+    async passOn(table, rid, attempt, hop) {
+      const t = (table === "jobs" ? jobs : exportRows).find((x) => x.id === rid);
+      if (!t || t.status !== "running" || t.attempts !== attempt || (t.hop ?? 0) !== hop) return false;
+      t.hop = hop + 1; return true;
+    },
+    async assetInLiveExport(aid) {
+      const reads = (doc: any) => [...(doc?.project?.sequence ?? []), ...(doc?.project?.overlays ?? []), ...(doc?.project?.sfx ?? []), doc?.project?.music].some((x) => x?.assetId === aid);
+      return exportRows.some((e) => (e.status === "queued" || e.status === "running") && reads(e.document));
     },
     async failUnfinishedAsset(aid, error) { const a = assets.find((x) => x.id === aid); if (a && (a.status === "uploaded" || a.status === "processing")) Object.assign(a, { status: "failed", error }); },
     // `stale` stands in for touched_at being old.
@@ -177,18 +186,18 @@ export function makeWorld() {
     // Session 8. The unique index "one live export per project" is mirrored here.
     async createExportIfNone(a) {
       if (exportRows.some((e) => e.project_id === a.projectId && (e.status === "queued" || e.status === "running"))) return null;
-      const row: ExportRow = { id: id(), project_id: a.projectId, owner_id: a.ownerId, status: "queued", attempts: 0, error: null, doc_version: a.docVersion, ratio: a.ratio, opening: a.opening ?? null, document: a.document, duration_ms: null, video_bytes: null, created_at: "2026-12-14T08:00:00Z", started_at: null, finished_at: null };
+      const row: ExportRow = { id: id(), project_id: a.projectId, owner_id: a.ownerId, status: "queued", attempts: 0, error: null, doc_version: a.docVersion, ratio: a.ratio, opening: a.opening ?? null, document: a.document, duration_ms: null, video_bytes: null, created_at: "2026-12-14T08:00:00Z", started_at: null, finished_at: null, ...(a.spendId ? { spend_id: a.spendId } : {}) };
       exportRows.push(row); return { ...row };
     },
     async getExport(eid) { const e = exportRows.find((x) => x.id === eid); return e ? { ...e } : null; },
     async updateExport(eid, patch) { Object.assign(exportRows.find((x) => x.id === eid)!, patch); },
     async userExport(token, eid) { const u = uidOf(token); const e = exportRows.find((x) => x.id === eid && x.owner_id === u); return e ? statusOf(e) : null; },
     async userExports(token, pid, limit) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u).slice(-limit).reverse().map(statusOf); },
-    async requeueFailedExport(eid, attempts) {
+    async requeueFailedExport(eid, attempts, spendId) {
       const e = exportRows.find((x) => x.id === eid);
       if (!e || e.status !== "failed" || e.attempts !== attempts || e.files_removed_at) return null;
       if (exportRows.some((x) => x.project_id === e.project_id && (x.status === "queued" || x.status === "running"))) return null;
-      Object.assign(e, { status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null });
+      Object.assign(e, { status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null });
       return { ...e };
     },
     async saveDocument(a) {

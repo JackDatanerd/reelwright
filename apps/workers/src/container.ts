@@ -68,13 +68,20 @@ export class MediaContainer extends DurableObject<Env> {
       await waitHealthy(port);
       // Without this the runtime stops the container as soon as this object goes quiet between two deliveries.
       await c.setInactivityTimeout(IDLE_MS);
-      const res = await port.fetch(`http://container${path}?wait=${LIMITS.jobWaitSec * 1000}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
-      if (res.status === 202) {
-        stillWorking = true; // asked again later: the same id joins the running job
-        return { pending: true };
+      // From here the file is being worked on. A container that dies now (out of memory, say) may have died of the file,
+      // so it is an ordinary failure. One that never started throws above, and the caller gives the allowance back.
+      try {
+        const res = await port.fetch(`http://container${path}?wait=${LIMITS.jobWaitSec * 1000}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+        if (res.status === 202) {
+          stillWorking = true; // asked again later: the same id joins the running job
+          return { pending: true };
+        }
+        if (!res.ok) return null;
+        return (await res.json()) as T;
+      } catch (e) {
+        console.error("container died", e instanceof Error ? e.message : String(e));
+        return null;
       }
-      if (!res.ok) return null;
-      return (await res.json()) as T;
     } finally {
       if (!stillWorking) try { await c.destroy(); } catch { /* already gone */ }
     }

@@ -14,8 +14,11 @@ export const LIMITS = {
   maxHeight: 4096,
   /** One FFmpeg run (one whole export) in the container. It may outlast a queue delivery: see jobWaitSec. */
   ffmpegTimeoutSec: 30 * 60,
-  /** How long one queue delivery waits for the container before handing over to the next (its wall limit is 15 min). */
-  jobWaitSec: 10 * 60,
+  /**
+   * How long one queue delivery waits for the container before handing over to the next. Short, so that a long render
+   * does not hold a consumer slot that other work is waiting for, nor keep its own next message queued past the lease.
+   */
+  jobWaitSec: 20,
   /** One attempt of a job or export, across all its deliveries. */
   maxJobSec: 45 * 60,
   /** A "running" row older than this has no consumer left (15-minute limit plus a margin). */

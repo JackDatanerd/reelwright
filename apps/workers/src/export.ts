@@ -2,7 +2,7 @@ import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds,
 import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps, ExportRow } from "./env";
-import { carryOn, releasing, settle, stopContainer, take } from "./dispatch";
+import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, type Held } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
@@ -22,6 +22,15 @@ export function planFor(project: Project, ratio: Ratio) {
   return buildExportPlan(shaped, options, ratio);
 }
 
+/**
+ * The platform's own failures give the export back to the day's allowance. `ffmpeg_failed` and `timeout` can come from
+ * the project itself, and the rest are the person's to fix.
+ */
+export const EXPORT_REFUNDED = new Set<ExportError>(["plan_missing", "plan_invalid", "input_failed", "font_failed", "output_failed", "interrupted", "storage_failed",
+  // The API accepts only finished files, so one that is not there at render time was lost after that.
+  "asset_not_ready",
+]);
+
 class Stop extends Error {
   constructor(readonly code: ExportError) { super(code); }
 }
@@ -38,22 +47,25 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
     return "ack";
   }
   if (row.status === "done") return "ack"; // duplicate delivery
-  const held = await take("exports", row, msg.cont === true, d, msg.attempt);
+  const held = await take("exports", row, msg.cont === true, d, msg.attempt, msg.hop);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
   // The budget is this request's own: a Retry starts a new one, while `attempts` goes on counting.
   const used = held.attempt - (row.attempt_base ?? 0);
-  return releasing("exports", row.id, held.attempt, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(msg, row, held, used, d));
+  return releasing("exports", row.id, held.attempt, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d));
 }
 
-async function render(msg: ExportMessage, row: ExportRow, held: { attempt: number; startedMs: number }, used: number, d: Deps): Promise<Outcome> {
+async function render(row: ExportRow, held: Held, used: number, d: Deps): Promise<Outcome> {
   const { attempt } = held;
   const own = exportPrefix(row.owner_id, row.project_id, row.id);
   // A new attempt starts from nothing, not from the last one's percentage.
-  if (!msg.cont) await d.storage.delete(keys.exportProgress(own)).catch(() => {});
+  if (held.claimed) await d.storage.delete(keys.exportProgress(own)).catch(() => {});
 
   let video: { bytes: number; durationMs: number } | null = null;
   let meta: ResultsMeta | null = null;
   let code: ExportError | null = null;
+  let called = false;
+  let answered = false;
+  let threw = false;
   try {
     const parsed = parseDocument(row.document);
     if (!parsed.ok) throw new Stop("invalid_project");
@@ -86,42 +98,50 @@ async function render(msg: ExportMessage, row: ExportRow, held: { attempt: numbe
 
     const prefix = exportPrefix(row.owner_id, row.project_id, row.id);
     const textOf: TextOf = (words) => displayWords(words, template.text);
-    try {
+    // The delivery that claimed the attempt wrote these, and the container has been reading them since.
+    if (held.claimed) try {
       await d.storage.putBytes(keys.exportPlan(prefix), JSON.stringify(plan), "application/json");
       await d.storage.putBytes(keys.exportSrt(prefix), toSrt(plan.captions, textOf), "application/x-subrip; charset=utf-8");
       await d.storage.putBytes(keys.exportVtt(prefix), toVtt(plan.captions, textOf), "text/vtt; charset=utf-8");
     } catch { throw new Stop("storage_failed"); }
 
     let result;
+    called = true;
     try {
       result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs });
+      answered = !isPending(result);
     } catch (e) {
+      threw = true;
       console.error("runExport threw", e instanceof Error ? e.message : "unknown");
       throw new Stop("ffmpeg_failed");
     }
     if (isPending(result)) {
-      // Cancelled (or recovered) while we waited: stop the render instead of asking again.
-      if (!(await settle("exports", row.id, attempt, {}, d))) { await stopContainer(d, row.id); return "ack"; }
-      if (await carryOn({ exportId: row.id, attempt }, held.startedMs, d)) return "ack";
+      if ((await handOver("exports", row.id, held, d)) === "waiting") return "ack";
       await stopContainer(d, row.id);
+      answered = true; // stopped just now
       throw new Stop("timeout");
     }
     if (!result.ok) throw new Stop(result.error);
     // Believe the file, not the message: it must be in storage.
-    const head = await d.storage.head(result.outputs.videoKey);
-    if (!head || head.size === 0 || result.outputs.videoKey !== keys.exportVideo(prefix)) throw new Stop("output_failed");
+    const videoKey = result.outputs.videoKey;
+    const head = await tries(() => d.storage.head(videoKey));
+    if (!head || head.size === 0 || videoKey !== keys.exportVideo(prefix)) throw new Stop("output_failed");
     video = { bytes: head.size, durationMs: result.info.durationMs };
   } catch (e) {
+    // A blip while only re-checking a render that is under way: deliver the message again, at no cost to the export.
+    if (!(e instanceof Stop) && !called && !held.claimed) throw e;
     code = e instanceof Stop ? e.code : "interrupted";
     if (!(e instanceof Stop)) console.error("export error", e instanceof Error ? e.message : "unknown");
   }
 
   const finished = new Date(d.now()).toISOString();
   if (video) {
-    await settle("exports", row.id, attempt, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished, ...(meta ? { results_meta: meta } : {}) }, d);
+    const done = { status: "done" as const, error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished, ...(meta ? { results_meta: meta } : {}) };
+    await tries(() => settle("exports", row.id, attempt, done, d));
     return "ack";
   }
   if (!PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
-  await settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d);
+  if (!answered) await stopContainer(d, row.id);
+  if ((await firmly(held, EXPORT_MAX_ATTEMPTS, used, () => settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d))) && (threw || EXPORT_REFUNDED.has(code!))) await refund(d, row.spend_id);
   return "ack";
 }

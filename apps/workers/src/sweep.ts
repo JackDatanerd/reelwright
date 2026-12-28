@@ -1,8 +1,8 @@
 import { transcribed } from "./transcribe";
 import { LIMITS } from "@reelwright/media";
-import { MAX_ATTEMPTS } from "./consumer";
+import { MAX_ATTEMPTS, MEDIA_REFUNDED } from "./consumer";
 import { EXPORT_MAX_ATTEMPTS } from "./export";
-import { dispatch, stopContainer } from "./dispatch";
+import { dispatch, refund, stopContainer } from "./dispatch";
 import { dropUpload, finishUpload } from "./uploads";
 import type { AssetRow, Deps } from "./env";
 
@@ -34,8 +34,12 @@ export async function sweep(d: Deps): Promise<void> {
         if (job.status === "running" && job.attempts >= MAX_ATTEMPTS) {
           if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
           await stopContainer(d, job.id);
+          // Read first: a clip already given up on for the file's own fault (and only the job left open) pays nothing back.
+          const asset = job.kind === "process_media" ? await d.db.getAsset(job.asset_id) : null;
+          const fileFault = asset?.status === "failed" && !MEDIA_REFUNDED.has(asset.error ?? "");
           if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
-          if (job.kind === "transcribe" && job.spend_id && !(await transcribed(job, d))) await d.db.unspend(job.spend_id);
+          // The run died on our side, so what was paid for it goes back (unless the transcript did arrive).
+          if (!fileFault && (job.kind !== "transcribe" || !(await transcribed(job, d)))) await refund(d, job.spend_id);
         } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
       });
     }
@@ -44,7 +48,9 @@ export async function sweep(d: Deps): Promise<void> {
   await step("exports", async () => {
     for (const row of await d.db.staleExports(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
       if (row.status === "running" && row.attempts - (row.attempt_base ?? 0) >= EXPORT_MAX_ATTEMPTS) {
-        if (await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) })) await stopContainer(d, row.id);
+        if (!(await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) }))) continue;
+        await stopContainer(d, row.id);
+        await refund(d, row.spend_id);
       } else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
     }
   });

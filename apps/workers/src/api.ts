@@ -187,7 +187,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       await d.db.unspend(spent);
       return c.json({ error: "not_failed" }, 409);
     }
-    const job = await d.db.createJobIfNone(asset.id, asset.owner_id);
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "process_media", undefined, spent));
     if (job) await dispatch(d, { jobId: job.id }); // none: a job is already live, or the sweeper will make one
     return c.json({ status: "uploaded", jobId: job?.id ?? null }, 202);
   });
@@ -199,6 +199,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
     const asset = await d.db.userAsset(c.get("token"), assetId);
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    // Asked before anything is rewritten: a refused delete must leave the project as it was.
+    if (await d.db.assetInLiveExport(assetId)) return c.json({ error: "asset_in_export" }, 409);
     let documentChanged = false;
     const row = await d.db.userDocument(c.get("token"), asset.project_id);
     if (row && row.owner_id === c.get("userId")) {
@@ -218,7 +220,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     }
     const running = (await Promise.all([d.db.liveJob(assetId, "process_media"), d.db.liveJob(assetId, "faces")])).flatMap((j) => (j ? [j.id] : []));
     // A save from another tab may have put the clip into the project since it was read above.
-    if ((await d.db.deleteAsset(assetId)) === "in_use") return c.json({ error: "asset_in_use" }, 409);
+    if ((await d.db.deleteAsset(assetId)) === "in_use") return c.json({ error: (await d.db.assetInLiveExport(assetId)) ? "asset_in_export" : "asset_in_use" }, 409);
     await Promise.all(running.map((id) => stopContainer(d, id)));
     // Parts of an unfinished upload are not objects yet, so the sweeper cannot see them. After the row, so that a
     // refused delete keeps them. (If this fails, the bucket's own rule removes them after 7 days.)
@@ -328,7 +330,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409);
     const spent = await d.db.spend(asset.owner_id, "faces", 1, LIMITS.maxFaceRunsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces"));
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces", undefined, spent));
     if (!job) {
       await d.db.unspend(spent);
       return c.json({ status: "already_running", jobId: null }, 202);
@@ -691,7 +693,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if ((await d.db.storageUsed(project.owner_id)) >= LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
     const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}) }));
+    const created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}), spendId: spent }));
     if (!created) {
       await d.db.unspend(spent);
       return c.json({ error: "already_running" }, 409);
@@ -745,7 +747,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if ((await d.db.storageUsed(e.owner_id)) >= LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
     const spent = await d.db.spend(e.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const row = await refundOnError(d, spent, () => d.db.requeueFailedExport(exportId, e.attempts));
+    const row = await refundOnError(d, spent, () => d.db.requeueFailedExport(exportId, e.attempts, spent));
     if (!row) {
       await d.db.unspend(spent);
       return c.json({ error: "already_running" }, 409);

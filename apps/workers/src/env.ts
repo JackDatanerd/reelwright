@@ -85,6 +85,8 @@ export interface JobRow {
   started_at?: string | null;
   /** The allowance event this job was paid from (transcription), to give back if we fail it. */
   spend_id?: string | null;
+  /** How many times the current wait was passed to a new queue message. */
+  hop?: number;
 }
 export interface TranscriptRow {
   id: string; asset_id: string; project_id: string; owner_id: string; provider: string; model: string; language: string | null;
@@ -111,7 +113,12 @@ export interface ExportRow extends ExportStatusRow {
   document: unknown;
   /** What a post result needs, kept when the files and the document are removed. Never read by the browser. */
   results_meta?: unknown;
+  /** The allowance event this request was paid from, to give back if we fail it. */
+  spend_id?: string | null;
+  hop?: number;
 }
+/** What the sweeper needs of an export: never the document, which can be megabytes. */
+export type StaleExport = Pick<ExportRow, "id" | "status" | "attempts" | "attempt_base" | "spend_id">;
 /** Session 29: one post's results, as stored. */
 export interface PostResultRow {
   id: string; owner_id: string; project_id: string; export_id: string; platform: "tiktok" | "reels" | "shorts"; render_key: string;
@@ -133,7 +140,9 @@ export interface Db {
   markUploaded(id: string, etag: string | null): Promise<boolean>;
   /** failed -> uploaded, only if it is still failed. */
   retryAsset(id: string): Promise<boolean>;
-  /** Deletes the row unless the saved project names the clip. Checked and deleted in one step. */
+  /** Whether a queued or running export reads this file. */
+  assetInLiveExport(assetId: string): Promise<boolean>;
+  /** Deletes the row unless the saved project names the clip. Nor while an export reads it. Checked and deleted in one step. */
   deleteAsset(id: string): Promise<"deleted" | "in_use">;
   /** The cost record of one paid transcription call. */
   logTranscribeCost(c: { owner_id: string; project_id: string; duration_ms: number }): Promise<void>;
@@ -153,12 +162,14 @@ export interface Db {
   claimExport(id: string, attempts: number, leaseBefore: string, startedAt: string): Promise<boolean>;
   /** Changes a stale row only if it still has the status and attempts it was read with. */
   updateIfUnchanged(table: "jobs" | "exports", row: { id: string; status: string; attempts: number }, patch: Record<string, unknown>): Promise<boolean>;
+  /** hop -> hop + 1 while this attempt still runs the row; false if another delivery did it, or the row moved. */
+  passOn(table: "jobs" | "exports", id: string, attempt: number, hop: number): Promise<boolean>;
   /** Fails an asset that is still waiting for processing; a ready one is left alone. */
   failUnfinishedAsset(id: string, error: string): Promise<void>;
 
   // The sweeper (sweep.ts). Service role.
   staleJobs(queuedBefore: string, runningBefore: string, limit: number): Promise<JobRow[]>;
-  staleExports(queuedBefore: string, runningBefore: string, limit: number): Promise<ExportRow[]>;
+  staleExports(queuedBefore: string, runningBefore: string, limit: number): Promise<StaleExport[]>;
   /** Uploaded clips old enough that they should have a processing job by now. */
   uploadedAssets(before: string, limit: number): Promise<AssetRow[]>;
   /** Clips marked processing that nothing has touched for that long. */
@@ -224,14 +235,14 @@ export interface Db {
    */
   // Session 8. Service role unless it says "user".
   /** null when the project already has a live export (the database refuses a second one). */
-  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string; opening?: string }): Promise<ExportRow | null>;
+  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string; opening?: string; spendId?: string }): Promise<ExportRow | null>;
   getExport(id: string): Promise<ExportRow | null>;
   updateExport(id: string, patch: Record<string, unknown>): Promise<void>;
   /** Reads with the USER's token (row-level security decides what exists). */
   userExport(token: string, id: string): Promise<ExportStatusRow | null>;
   userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
   /** Failed -> queued with a fresh budget (`attempts` is the row's, and stays). null if it moved or the project has another live export. */
-  requeueFailedExport(id: string, attempts: number): Promise<ExportRow | null>;
+  requeueFailedExport(id: string, attempts: number, spendId?: string): Promise<ExportRow | null>;
   saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused" | "unknown_asset">;
 }
 

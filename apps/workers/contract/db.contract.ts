@@ -122,6 +122,18 @@ describe("background work finishes", () => {
     expect(sql(`select status || ' ' || coalesce(error, '-') || ' ' || (results_meta -> 'features' is not null) from public.exports where id = '${created.id}'`)).toBe("done - true");
   });
 
+  it("passes the wait on once, and keeps what an export was paid from", async () => {
+    const made = (await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: serializeDocument(script(asset, 1)), ratio: "9:16", spendId: "11111111-1111-4111-8111-111111111111" }))!;
+    expect(await db.claimExport(made.id, 0, new Date(0).toISOString(), new Date().toISOString())).toBe(true);
+    expect(await db.passOn("exports", made.id, 1, 0)).toBe(true);
+    expect(await db.passOn("exports", made.id, 1, 0)).toBe(false);
+    expect((await db.getExport(made.id))?.hop).toBe(1);
+    expect(await db.assetInLiveExport(asset)).toBe(true);
+    expect(await db.deleteAsset(asset)).toBe("in_use");
+    const stale = await db.staleExports(new Date().toISOString(), new Date(Date.now() + 60_000).toISOString(), 5);
+    expect(stale).toEqual([{ id: made.id, status: "running", attempts: 1, attempt_base: 0, spend_id: "11111111-1111-4111-8111-111111111111" }]);
+  });
+
   it("the sweeper gives a dead delivery's job to a new one", async () => {
     sql(`update public.assets set status = 'uploaded' where id = '${asset}'`);
     const job = (await db.createJobIfNone(asset, A))!;
@@ -161,6 +173,16 @@ describe("two writers at once", () => {
     await holding();
     expect(await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: 0, version: 1, document: stored(1) })).toBe("unknown_asset");
     await deleting;
+  });
+
+  it("a delete waits for an export that is being queued, and then refuses", async () => {
+    const queued = JSON.stringify(stored(1));
+    const exporting = sqlLater(`begin; insert into public.exports (project_id, owner_id, doc_version, document, ratio) values ('${project}', '${A}', 1, '${queued}', '9:16'); select pg_sleep(2); commit`);
+    await holding();
+    expect(await db.deleteAsset(asset)).toBe("in_use");
+    await exporting;
+    expect(await db.assetInLiveExport(asset)).toBe(true);
+    sql(`delete from public.exports where project_id = '${project}'`);
   });
 });
 
@@ -229,6 +251,7 @@ describe("every other request", () => {
     expect(await db.userExports(tokenA, project, 30)).toHaveLength(1);
     expect(await db.claimExport(made.id, 0, new Date(0).toISOString(), new Date().toISOString())).toBe(true);
     await db.updateExport(made.id, { status: "failed" });
+    expect(await db.passOn("exports", made.id, 1, 0)).toBe(false); // not running
     expect(await db.requeueFailedExport(made.id, 0)).toBeNull(); // it has moved on since it was read
     expect(await db.requeueFailedExport(made.id, 1)).toMatchObject({ status: "queued", attempts: 1, attempt_base: 1 });
     expect((await db.userExport(tokenA, made.id))?.attempt_base).toBe(1);
@@ -240,6 +263,7 @@ describe("every other request", () => {
     expect(await db.storageUsed(A)).toBeGreaterThan(0);
     expect(await db.removeExport(made.id, B)).toBe(false);
     expect(await db.removeExport(made.id, A)).toBe(true);
+    expect(await db.assetInLiveExport(up)).toBe(false);
     const paid = (await db.createJobIfNone(up, A, "transcribe", undefined, "11111111-1111-4111-8111-111111111111"))!;
     expect((await db.getJob(paid.id))?.spend_id).toBe("11111111-1111-4111-8111-111111111111");
 

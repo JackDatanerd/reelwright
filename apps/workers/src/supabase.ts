@@ -90,11 +90,15 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       // "Is it still mine?" is asked with nothing to change. PostgREST writes nothing and returns nothing for an empty
       // body, so write the status it already has: that also marks the row as alive.
       const body = Object.values(patch).some((v) => v !== undefined) ? patch : { status: row.status };
-      return patched(`${table}?id=eq.${enc(row.id)}&status=eq.${row.status}&attempts=eq.${row.attempts}`, body);
+      return patched(`${table}?id=eq.${enc(row.id)}&status=eq.${row.status}&attempts=eq.${row.attempts}&select=id`, body);
     },
+    async passOn(table, id, attempt, hop) {
+      return patched(`${table}?id=eq.${enc(id)}&status=eq.running&attempts=eq.${attempt}&hop=eq.${hop}&select=id`, { hop: hop + 1 });
+    },
+    async assetInLiveExport(assetId) { return rpc<boolean>("asset_in_live_export", { p_asset: assetId }); },
     async failUnfinishedAsset(id, error) { await patched(`assets?id=eq.${enc(id)}&status=in.(uploaded,processing)`, { status: "failed", error }); },
     async staleJobs(q, r, limit) { return list(`jobs?${stale(q, r)}&select=*&limit=${limit}`); },
-    async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=*&limit=${limit}`); },
+    async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=id,status,attempts,attempt_base,spend_id&limit=${limit}`); },
     async uploadedAssets(before, limit) { return list(`assets?status=eq.uploaded&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
     async processingAssets(before, limit) { return list(`assets?status=eq.processing&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
     async uploadingAssets(before, limit) { return list(`assets?status=eq.uploading&created_at=lt.${enc(before)}&order=created_at.desc&select=*&limit=${limit}`); },
@@ -184,7 +188,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async createExportIfNone(a) {
       const r = await fetchImpl(rest("exports"), {
         method: "POST", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ project_id: a.projectId, owner_id: a.ownerId, doc_version: a.docVersion, document: a.document, ratio: a.ratio, ...(a.opening ? { opening: a.opening } : {}) }),
+        body: JSON.stringify({ project_id: a.projectId, owner_id: a.ownerId, doc_version: a.docVersion, document: a.document, ratio: a.ratio, ...(a.opening ? { opening: a.opening } : {}), ...(a.spendId ? { spend_id: a.spendId } : {}) }),
       });
       if (r.status === 409) return null; // unique index: this project already has a live export
       return one<ExportRow>(r);
@@ -204,11 +208,11 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (!r.ok) throw new Error(`db_${r.status}`);
       return (await r.json()) as ExportStatusRow[];
     },
-    async requeueFailedExport(id, attempts) {
+    async requeueFailedExport(id, attempts, spendId) {
       // One statement: only a row that is still failed changes. The unique index refuses it if another export of the project is live (409).
       const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed&attempts=eq.${attempts}&files_removed_at=is.null`), {
         method: "PATCH", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null }),
+        body: JSON.stringify({ status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null }),
       });
       if (r.status === 409) return null;
       return one<ExportRow>(r);

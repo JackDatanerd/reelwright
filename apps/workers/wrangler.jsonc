@@ -31,7 +31,7 @@
             "max_batch_timeout": 1,
             "max_retries": 3,
             "dead_letter_queue": "reelwright-media-staging-dlq",
-            // A delivery can wait up to 10 minutes on one render, so two of these would hold everyone else up.
+            // Media and export deliveries wait only briefly (LIMITS.jobWaitSec); a transcription holds its slot until it answers.
             "max_concurrency": 10
           }
         ]

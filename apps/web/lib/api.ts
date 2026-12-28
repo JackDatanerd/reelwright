@@ -141,6 +141,7 @@ export const ERROR_TEXT: Record<string, string> = {
   daily_limit: "You have reached today's limit for this. Try again tomorrow.",
   project_full: "This project has no room for another transcript. Remove a video's script (Script tab), or start a new project.",
   asset_in_use: "This file is used in the project. Remove it from the timeline, music or sounds first.",
+  asset_in_export: "An export that is still being made uses this file. Wait for it to finish, or cancel it, then delete.",
   auth_unavailable: "Sign-in cannot be checked right now. Try again in a moment.",
   conflict: "The project changed in another tab. Reload and try again.",
 };

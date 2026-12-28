@@ -204,9 +204,11 @@ describe("transcription job: dispatch", () => {
     await setup();
     w.setTranscriber(async () => good());
     const media = (await w.deps.db.createJobIfNone(assetId, U1))!; // different kind: allowed beside the transcribe job
+    const clipRow = w.assets.find((a) => a.id === assetId)!;
     w.setRunner(async (r) => ({ ok: true, info: { durationMs: 1, width: 1, height: 1, fps: 30, hasAudio: true, rotation: 0, videoCodec: "h264", audioCodec: "aac" }, outputs: { proxyKey: keys.proxy(r.prefix), audioKey: keys.audio(r.prefix), waveformKey: keys.waveform(r.prefix) } }));
     await handleJob({ jobId }, w.deps);
     expect(w.runs).toHaveLength(0);
+    clipRow.status = "uploaded"; // a clip waiting to be processed: a ready one is never processed again
     await handleJob({ jobId: media.id }, w.deps);
     expect(w.runs).toHaveLength(1);
   });

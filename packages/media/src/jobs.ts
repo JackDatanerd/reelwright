@@ -8,12 +8,15 @@ export interface JobMessage {
   cont?: true;
   /** Which attempt is being continued, so that a late message cannot drive a newer one. */
   attempt?: number;
+  /** How many times this attempt's wait has been passed on: a second copy of a message is recognised by it. */
+  hop?: number;
 }
 /** Queue message for an export (Session 8). */
 export interface ExportMessage {
   exportId: string;
   cont?: true;
   attempt?: number;
+  hop?: number;
 }
 export type QueueMessage = JobMessage | ExportMessage;
 export const isExportMessage = (m: QueueMessage): m is ExportMessage => "exportId" in m;

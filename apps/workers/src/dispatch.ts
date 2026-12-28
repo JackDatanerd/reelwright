@@ -13,22 +13,26 @@ export const claimJob = (job: JobRow, d: Deps) => d.db.claimJob(job.id, job.atte
 export const claimExport = (row: ExportRow, d: Deps) => d.db.claimExport(row.id, row.attempts, ...times(d));
 
 /** Seconds before the next delivery asks the container again. */
-const ASK_AGAIN_SEC = 5;
+const ASK_AGAIN_SEC = 15;
+
+/** One delivery's hold on a row. `hop` counts the times the wait was handed to another message. */
+export interface Held { attempt: number; startedMs: number; claimed: boolean; hop: number }
 
 /**
  * The delivery's right to work on a row. A new attempt claims it. A continuation (`cont`) picks up the attempt that is
  * already running: nothing is counted again. Null = not ours.
  */
-export async function take(table: "jobs" | "exports", row: JobRow | ExportRow, cont: boolean, d: Deps, continuing?: number): Promise<{ attempt: number; startedMs: number; claimed: boolean } | null> {
+export async function take(table: "jobs" | "exports", row: JobRow | ExportRow, cont: boolean, d: Deps, continuing?: number, hop?: number): Promise<Held | null> {
   if (cont && row.status === "running") {
     if (continuing !== undefined && continuing !== row.attempts) return null; // a message of an earlier attempt
+    if (hop !== undefined && hop < (row.hop ?? 0)) return null; // a second copy of a message that was already passed on
     // Touches the row, so the sweeper sees it is alive.
     if (!(await d.db.updateIfUnchanged(table, row, { status: "running" }))) return null;
-    return { attempt: row.attempts, startedMs: row.started_at ? Date.parse(row.started_at) : d.now(), claimed: false };
+    return { attempt: row.attempts, startedMs: row.started_at ? Date.parse(row.started_at) : d.now(), claimed: false, hop: hop ?? row.hop ?? 0 };
   }
   const attempt = row.attempts + 1; // read once: the row may be updated in place by the store
   const ok = table === "jobs" ? await claimJob(row as JobRow, d) : await claimExport(row as ExportRow, d);
-  return ok ? { attempt, startedMs: d.now(), claimed: true } : null;
+  return ok ? { attempt, startedMs: d.now(), claimed: true, hop: row.hop ?? 0 } : null;
 }
 
 /**
@@ -44,14 +48,53 @@ export async function releasing<T>(table: "jobs" | "exports", id: string, attemp
 }
 
 /**
- * The container is still working. Hands the wait to a new queue message and returns true; returns false when the
- * attempt has had its whole time.
+ * The container is still working: hand the wait to a new queue message. "waiting": nothing more for this delivery to
+ * do. "out_of_time": the attempt has had its whole time. A database blip here is not the job's failure: the next
+ * delivery checks ownership again.
  */
-export async function carryOn(message: QueueMessage, startedMs: number, d: Deps): Promise<boolean> {
-  if (d.now() - startedMs >= LIMITS.maxJobSec * 1000) return false;
+export async function handOver(table: "jobs" | "exports", id: string, held: Held, d: Deps): Promise<"waiting" | "out_of_time"> {
+  // Before `hop` moves: nothing after it may fail, or a redelivery of this message would be taken for a second copy.
+  if (d.now() - held.startedMs >= LIMITS.maxJobSec * 1000) return "out_of_time";
+  let hop: number | undefined = held.hop + 1;
+  try {
+    // Only one delivery can move `hop` on, so a message delivered twice does not become two chains.
+    if (!(await d.db.passOn(table, id, held.attempt, held.hop))) {
+      const row = table === "jobs" ? await d.db.getJob(id) : await d.db.getExport(id);
+      // Cancelled or gone: stop the work. Otherwise another delivery or a newer attempt has it.
+      if (!row || row.status === "failed") await stopContainer(d, id);
+      return "waiting";
+    }
+  } catch (e) {
+    console.error("hand over", e instanceof Error ? e.message : "unknown");
+    hop = undefined; // not known whether it was written
+  }
+  const message = { ...(table === "jobs" ? { jobId: id } : { exportId: id }), cont: true as const, attempt: held.attempt, ...(hop === undefined ? {} : { hop }) };
   // A queue that refuses is not fatal: the row stops being touched and the sweeper takes over.
-  try { await d.enqueue({ ...message, cont: true }, ASK_AGAIN_SEC); } catch (e) { console.error("enqueue", e instanceof Error ? e.message : "unknown"); }
-  return true;
+  try { await d.enqueue(message, ASK_AGAIN_SEC); } catch (e) { console.error("enqueue", e instanceof Error ? e.message : "unknown"); }
+  return "waiting";
+}
+
+/** For a read or an idempotent write that must not be lost to one blip after the work has been done. */
+export async function tries<T>(work: () => Promise<T>): Promise<T> {
+  for (let n = 1; ; n++) {
+    try { return await work(); } catch (e) {
+      if (n >= 3) throw e;
+      await new Promise((r) => setTimeout(r, 200 * n));
+    }
+  }
+}
+
+/**
+ * A write after the work. While the claim can still be given back (`releasing`), a blip is left to the queue's redelivery.
+ * On the last attempt and on a follow-up message there is nothing to give back, so it is tried again here: otherwise
+ * the sweeper would record a timeout instead of what happened.
+ */
+export const firmly = <T>(held: Held, maxAttempts: number, used: number, work: () => Promise<T>): Promise<T> =>
+  held.claimed && used < maxAttempts ? work() : tries(work);
+
+/** Gives back what was taken from the day's allowance. Never fatal: the job's outcome is already written. */
+export async function refund(d: Deps, spendId: string | null | undefined): Promise<void> {
+  if (spendId) await d.db.unspend(spendId).catch((e) => console.error("refund", e instanceof Error ? e.message : "unknown"));
 }
 
 /**

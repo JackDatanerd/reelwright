@@ -1,6 +1,6 @@
 import { faceSampleMs } from "@reelwright/core";
 import { assetPrefix, isPending, keys, type FacesError } from "@reelwright/media";
-import { carryOn, releasing, settle, stopContainer, take } from "./dispatch";
+import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, type Held } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
 
 // Session 14: the queue handler for kind = "faces". Same shape as the media and transcription handlers: three tries for
@@ -8,45 +8,57 @@ import type { AssetRow, Deps, JobRow } from "./env";
 
 export const FACES_MAX_ATTEMPTS = 3;
 const PERMANENT = new Set<FacesError>(["not_ready", "not_video", "proxy_missing", "bad_request", "timeout", "detector_failed"]);
+/** The platform's own failures give the run back. `ffmpeg_failed` and `timeout` can come from the file. */
+const REFUNDED = new Set<FacesError>(["proxy_missing", "bad_request", "detector_failed", "storage_failed", "output_failed"]);
 
-export async function handleFaces(job: JobRow, d: Deps, cont = false, continuing?: number): Promise<"ack" | "retry"> {
+export async function handleFaces(job: JobRow, d: Deps, cont = false, continuing?: number, hop?: number): Promise<"ack" | "retry"> {
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
-  const held = await take("jobs", job, cont, d, continuing);
+  const held = await take("jobs", job, cont, d, continuing, hop);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
   return releasing("jobs", job.id, held.attempt, held.claimed && held.attempt < FACES_MAX_ATTEMPTS, d, () => find(job, asset, held, d));
 }
 
-async function find(job: JobRow, asset: AssetRow, held: { attempt: number; startedMs: number }, d: Deps): Promise<"ack" | "retry"> {
+async function find(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promise<"ack" | "retry"> {
   const { attempt } = held;
 
   let error: FacesError | null = null;
+  let answered = false;
+  let threw = false;
   if (asset.status !== "ready") error = "not_ready";
   else if (asset.kind === "audio") error = "not_video";
   else {
     const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
     const durationMs = asset.duration_ms ?? 0;
+    let r: Awaited<ReturnType<Deps["runFaces"]>>;
     try {
-      const r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs });
-      if (isPending(r)) {
-        if (!(await settle("jobs", job.id, attempt, {}, d))) { await stopContainer(d, job.id); return "ack"; }
-        if (await carryOn({ jobId: job.id, attempt }, held.startedMs, d)) return "ack";
-        await stopContainer(d, job.id);
-        error = "timeout";
-      } else if (!r.ok) error = r.error;
-      else if (!(await d.storage.head(keys.faces(prefix)))?.size) error = "output_failed"; // believe the file, not the message
+      r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs });
+      answered = !isPending(r);
     } catch (e) {
-      error = "ffmpeg_failed";
+      r = { ok: false, error: "ffmpeg_failed" };
+      threw = true;
       console.error("runFaces threw", e instanceof Error ? e.message : "unknown");
+    }
+    if (isPending(r)) {
+      if ((await handOver("jobs", job.id, held, d)) === "waiting") return "ack";
+      await stopContainer(d, job.id);
+      answered = true; // stopped just now
+      error = "timeout";
+    } else if (!r.ok) error = r.error;
+    else {
+      // Believe the file, not the message.
+      try { if (!(await tries(() => d.storage.head(keys.faces(prefix))))?.size) error = "output_failed"; }
+      catch { error = "storage_failed"; }
     }
   }
 
   const finished = new Date(d.now()).toISOString();
   if (error === null) {
-    await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d);
+    await firmly(held, FACES_MAX_ATTEMPTS, attempt, () => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
     return "ack";
   }
   if (!PERMANENT.has(error) && attempt < FACES_MAX_ATTEMPTS) return (await settle("jobs", job.id, attempt, { status: "queued", error }, d)) ? "retry" : "ack";
-  await settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d);
+  if (!answered) await stopContainer(d, job.id);
+  if ((await firmly(held, FACES_MAX_ATTEMPTS, attempt, () => settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d))) && (threw || REFUNDED.has(error))) await refund(d, job.spend_id);
   return "ack";
 }

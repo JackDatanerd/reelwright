@@ -1453,3 +1453,25 @@ Face tracks saved before this keep the old timing until faces are found again.
 
 Not verified: real Cloudflare and R2, the Docker image itself, real phone recordings, a browser preview. Rendering was
 tested on a conda build of FFmpeg 5.1.2 (no zscale or libvorbis there) and on 6.1.
+
+## Background jobs (audit of Section 4, round 2)
+
+Migration: `20270108000100_background_jobs.sql`, before deploying. Redeploy the API Worker (with its container class)
+and the web app.
+
+Fixed: a database blip while a container worked was recorded as an FFmpeg failure; a later delivery could process a
+finished clip again and fail it; blips used up attempts; some failures left a container running; a busy queue could
+fail healthy jobs (a delivery now waits 20 s for a container, not 10 min); the sweeper loaded whole export documents;
+old progress showed on a new attempt; a message delivered twice made two chains.
+
+Built: exports, face runs and media retries that fail on our side give the day's allowance back; a file cannot be
+deleted while a waiting or running export reads it.
+
+Known limits: a Worker that dies between passing a wait on and sending the message leaves the row to the sweeper (16
+min); two copies of one message running at the same instant both ask the container.
+
+Verified: typecheck; Worker, database and real Postgres + PostgREST contract tests. Not verified: real Cloudflare
+(containers have never run there), Supabase, queue behaviour under load, web end-to-end tests.
+
+Your checks, on staging: run the migration; export a long video and watch it finish; cancel one mid-render and check
+the container stops; start more exports than Cloudflare will run containers and see what error and refund result.

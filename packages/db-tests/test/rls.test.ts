@@ -652,3 +652,26 @@ describe("earlier copy of a saved project", () => {
     expect(await rows(B, "authenticated", `select previous_document from public.project_documents where project_id = '${p}'`)).toHaveLength(0);
   });
 });
+
+describe("background jobs (round 2)", () => {
+  const C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  it("keeps a file that a waiting or running export reads, and only then", async () => {
+    await db.exec(`insert into auth.users (id) values ('${C}')`);
+    const project = (await db.query<{ id: string }>(`insert into public.projects (owner_id, name) values ('${C}', 'p') returning id`)).rows[0]!.id;
+    const asset = async () => (await db.query<{ id: string }>(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext, status) values ('${project}', '${C}', 'a.mp4', 'video/mp4', 5, 'mp4', 'ready') returning id`)).rows[0]!.id;
+    const [clip, sound, words] = [await asset(), await asset(), await asset()];
+    const document = JSON.stringify({ schemaVersion: 1, project: { sequence: [{ assetId: clip }], music: { assetId: sound }, tokens: [{ assetId: words }] } });
+    await db.query(`insert into public.exports (project_id, owner_id, doc_version, document) values ('${project}', '${C}', 1, '${document}')`);
+    const remove = async (id: string) => (await rows(null, "service_role", `select public.delete_asset('${id}') as r`))[0]!.r;
+    expect(await remove(clip)).toBe("in_use");
+    expect(await remove(sound)).toBe("in_use");
+    expect(await remove(words)).toBe("deleted");
+    await db.query(`update public.exports set status = 'failed' where project_id = '${project}'`);
+    expect(await remove(clip)).toBe("deleted");
+  });
+
+  it("does not let a browser ask which files an export reads, or read what an export was paid from", async () => {
+    await expect(as(A, "authenticated", "select public.asset_in_live_export(gen_random_uuid())")).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", "select spend_id from public.exports")).rejects.toThrow(/permission denied/);
+  });
+});

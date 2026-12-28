@@ -1,3 +1,4 @@
+import { takenClipIds } from "./clips";
 import { playedMs, restorePause, tightenPauses } from "./cleanup";
 import { CoreError } from "./errors";
 import { isSentenceEnd, normWord } from "./lexicon";
@@ -90,7 +91,7 @@ function classify(words: Token[]): { kind: HookKind; why: string } | null {
 }
 
 function freeId(p: Project, base: string): string {
-  const used = new Set(p.sequence.map((c) => c.id));
+  const used = takenClipIds(p);
   for (let n = 1; ; n++) if (!used.has(`${base}-${n}`)) return `${base}-${n}`;
 }
 

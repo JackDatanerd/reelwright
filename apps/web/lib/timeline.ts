@@ -1,9 +1,9 @@
 // Session 12: timeline helpers that need no React, so they can be tested.
-import { TIMELINE_MESSAGE, createTimeMap, trimClip, type Project, type TimeMap, type TimelineResult } from "@reelwright/core";
+import { TIMELINE_MESSAGE, createTimeMap, takenClipIds, trimClip, type Project, type TimeMap, type TimelineResult } from "@reelwright/core";
 
 /** The smallest unused id of the form clip-N, so ids stay short and never collide. */
 export function newClipId(p: Project): string {
-  const used = new Set(p.sequence.map((c) => c.id));
+  const used = takenClipIds(p);
   for (let n = p.sequence.length + 1; ; n++) if (!used.has(`clip-${n}`)) return `clip-${n}`;
 }
 

@@ -101,6 +101,18 @@ export function restoreTokens(p: Project, clipId: string, tokenIds: readonly str
   return replaceClip(p, at, { ...clip, removed });
 }
 
+/**
+ * Every clip id something still points to: the lines themselves, and the sounds, B-roll and cover left behind by a line
+ * that was removed. A new line must take none of them, or it would inherit what the old one had.
+ */
+export function takenClipIds(p: Project): Set<string> {
+  const used = new Set(p.sequence.map((c) => c.id));
+  for (const s of p.sfx ?? []) if (s.anchor.on === "cut") used.add(s.anchor.clipId);
+  for (const o of p.overlays ?? []) used.add(o.clipId);
+  if (p.publish?.cover) used.add(p.publish.cover.clipId);
+  return used;
+}
+
 /** Reuse a line: a second, independent clip of the same range. Starts with the same cuts. */
 export function duplicateClip(p: Project, clipId: string, newId: string, atIndex?: number): Project {
   const { clip, at } = findClip(p, clipId);

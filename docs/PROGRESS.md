@@ -1,3 +1,17 @@
+# Timeline and cuts (audit of Section 9, round 2)
+
+No migration. Redeploy the web app (core changed, so the API Worker and media-worker images as usual too).
+
+Fixed: join dropped or changed the second line's framing; a new line could take a removed line's id and, with it, that
+line's sounds (doubled when a line was used again); S could make an empty line; join threw on hidden B-roll; join said
+B-roll would move when a split had only marked it at the line edge; split left the cover on the other half; a same-speed
+change after a trim made an empty undo step; split and "use again" could take a project past what a save accepts;
+dragging a line rebuilt the time map on every movement.
+
+Changed: join now says "framed differently" for two Fill positions that do not form one path.
+
+Not verified: browser (Playwright) tests; the full media-worker suite (only the reframe and speed-ramp export tests ran).
+
 # Saved documents (audit of Section 8, round 1)
 
 ONE MIGRATION, run it first: `20270105000100_document_backup.sql`. Then the API Worker, then the web app. Redeploy the media-worker too (core changed).

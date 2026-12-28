@@ -192,7 +192,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
                 e.preventDefault();
                 const r = e.currentTarget.getBoundingClientRect();
                 const ms = start + (r.width > 0 ? ((e.clientX - r.left) / r.width) * len : 0);
-                const index = dropIndex(project, drop.from, ms);
+                const index = dropIndex(project, drop.from, ms, timeMap);
                 if (index !== drop.index) setDrop({ from: drop.from, index });
               }}
               onDrop={(e) => { e.preventDefault(); if (drop) reorder(drop.from, drop.index); setDrop(null); }}

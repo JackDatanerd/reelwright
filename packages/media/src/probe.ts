@@ -1,4 +1,4 @@
-import { AUDIO_LIMITS, LIMITS } from "./limits";
+import { AUDIO_LIMITS, DURATION_TOLERANCE_MS, LIMITS } from "./limits";
 import type { JobError, MediaInfo } from "./jobs";
 import type { HdrTransfer, SourceMatrix } from "./ffmpeg";
 
@@ -43,11 +43,19 @@ function pixelAspect(s: Stream): number {
 
 const hdrOf = (s: Stream): HdrTransfer | null => (s.color_transfer === "arib-std-b67" || s.color_transfer === "smpte2084" ? s.color_transfer : null);
 
-/** The length the header claims, in seconds; 0 when it claims none (browser recordings) or nonsense. */
-function headerSeconds(...claims: Array<string | undefined>): number {
-  const n = Number(claims.find((c) => c !== undefined) ?? NaN);
+/**
+ * The length the header claims, in seconds; 0 when it claims none (browser recordings) or nonsense.
+ * A file whose clock does not start at zero (a piece cut out of a longer recording) reports for the whole file the
+ * time at which it ENDS, so the time it starts at is taken off. A stream's own duration is already a length.
+ */
+function headerSeconds(format: { duration?: string; start_time?: string } | undefined, stream: string | undefined): number {
+  const start = Number(format?.start_time ?? 0);
+  const n = format?.duration !== undefined ? Number(format.duration) - (start > 0 ? start : 0) : Number(stream ?? NaN);
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
+
+/** Whether a claimed length is over a limit given in whole seconds. */
+const overLimit = (seconds: number, limitSec: number): boolean => seconds * 1000 > limitSec * 1000 + DURATION_TOLERANCE_MS;
 
 /**
  * Parse `ffprobe -print_format json -show_streams -show_format` output.
@@ -60,7 +68,7 @@ function headerSeconds(...claims: Array<string | undefined>): number {
  */
 export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok: false; error: JobError } {
   if (typeof json !== "object" || json === null) return { ok: false, error: "probe_failed" };
-  const j = json as { streams?: Stream[]; format?: { duration?: string; format_name?: string } };
+  const j = json as { streams?: Stream[]; format?: { duration?: string; start_time?: string; format_name?: string } };
   if (!Array.isArray(j.streams)) return { ok: false, error: "probe_failed" };
   // Only the containers we accept; blocks playlists, concat scripts and exotic demuxers.
   const names = (j.format?.format_name ?? "").split(",");
@@ -70,12 +78,12 @@ export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok:
   const a = j.streams.find((s) => s.codec_type === "audio");
   const rotation = rotationOf(v);
   const swap = rotation === 90 || rotation === 270;
-  const durSec = headerSeconds(j.format?.duration, v.duration);
+  const durSec = headerSeconds(j.format, v.duration);
   const shown = Math.max(1, Math.round(v.width * pixelAspect(v)));
   const width = swap ? v.height : shown;
   const height = swap ? shown : v.height;
   if (width > LIMITS.maxWidth || height > LIMITS.maxHeight) return { ok: false, error: "too_big_dimensions" };
-  if (durSec > LIMITS.maxDurationSec) return { ok: false, error: "too_long" };
+  if (overLimit(durSec, LIMITS.maxDurationSec)) return { ok: false, error: "too_long" };
   return {
     ok: true,
     info: {
@@ -116,15 +124,15 @@ const ALLOWED_AUDIO_DEMUXERS = ["mp3", "mov", "mp4", "m4a", "wav", "ogg"];
  */
 export function parseAudioProbe(json: unknown): { ok: true; info: MediaInfo } | { ok: false; error: JobError } {
   if (typeof json !== "object" || json === null) return { ok: false, error: "probe_failed" };
-  const j = json as { streams?: Stream[]; format?: { duration?: string; format_name?: string } };
+  const j = json as { streams?: Stream[]; format?: { duration?: string; start_time?: string; format_name?: string } };
   if (!Array.isArray(j.streams)) return { ok: false, error: "probe_failed" };
   const names = (j.format?.format_name ?? "").split(",");
   if (!names.some((n) => ALLOWED_AUDIO_DEMUXERS.includes(n))) return { ok: false, error: "not_audio" };
   if (j.streams.some((s) => s.codec_type === "video" && !s.disposition?.attached_pic)) return { ok: false, error: "not_audio" };
   const a = j.streams.find((s) => s.codec_type === "audio");
   if (!a) return { ok: false, error: "no_audio_stream" };
-  const durSec = headerSeconds(j.format?.duration, a.duration);
+  const durSec = headerSeconds(j.format, a.duration);
   // An mp3 without a header for it gets a guess from the first frame's bit rate, which can be far off either way.
-  if (!names.includes("mp3") && durSec > AUDIO_LIMITS.maxDurationSec) return { ok: false, error: "too_long" };
+  if (!names.includes("mp3") && overLimit(durSec, AUDIO_LIMITS.maxDurationSec)) return { ok: false, error: "too_long" };
   return { ok: true, info: { durationMs: Math.round(durSec * 1000), width: 0, height: 0, fps: 0, hasAudio: true, rotation: 0, videoCodec: "none", audioCodec: a.codec_name ?? null } };
 }

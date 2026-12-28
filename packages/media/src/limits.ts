@@ -72,3 +72,9 @@ export function checkUploadRequest(filename: string, contentType: string, size: 
   if (size > (kind === "video" ? LIMITS.maxUploadBytes : AUDIO_LIMITS.maxUploadBytes)) return { ok: false, reason: "too_large" };
   return { ok: true, ext, contentType: ct, kind };
 }
+
+/**
+ * Encoders and recorders pad by some milliseconds: a file of exactly the limit is not "too long". Used by the early
+ * check on the header and by the check on what actually decoded, which must agree.
+ */
+export const DURATION_TOLERANCE_MS = 500;

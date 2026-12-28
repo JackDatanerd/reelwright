@@ -6,7 +6,7 @@ export interface ExecResult { code: number | null; timedOut: boolean; stdout: Bu
  * Run a binary with fixed args: no shell, empty environment (PATH only), hard timeout,
  * and a cap on captured output so a hostile file cannot exhaust memory through logs.
  */
-export function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: { timeoutMs: number; maxStdout?: number; cwd?: string }): Promise<ExecResult> {
+export function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: { timeoutMs: number; maxStdout?: number; cwd?: string; onStdout?: (text: string) => void }): Promise<ExecResult> {
   return new Promise((resolve) => {
     const maxOut = opts.maxStdout ?? 64 * 1024 * 1024;
     const child = spawn(bin, args, { shell: false, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -17,11 +17,14 @@ export function run(bin: "ffmpeg" | "ffprobe", args: string[], opts: { timeoutMs
     let overflow = false;
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, opts.timeoutMs);
     child.stdout.on("data", (d: Buffer) => {
+      // Someone is reading it as it comes (progress lines): nothing is kept.
+      if (opts.onStdout) { opts.onStdout(d.toString("utf8")); return; }
       outLen += d.length;
       if (outLen > maxOut) { overflow = true; child.kill("SIGKILL"); return; }
       out.push(d);
     });
-    child.stderr.on("data", (d: Buffer) => { if (err.length < 8000) err += d.toString("utf8"); });
+    // The END is kept: the line that says why it stopped comes last, after any number of complaints about frames.
+    child.stderr.on("data", (d: Buffer) => { err = (err + d.toString("utf8")).slice(-8000); });
     child.on("error", () => { clearTimeout(timer); resolve({ code: -1, timedOut, stdout: Buffer.alloc(0), stderr: "spawn_error" }); });
     child.on("close", (code) => {
       clearTimeout(timer);

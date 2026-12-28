@@ -67,6 +67,8 @@ async function process(job: JobRow, asset: AssetRow, held: { attempt: number; st
 
   // Is this attempt still the current one? If not, its answer must not touch the clip either.
   if (!(await settle("jobs", job.id, attempt, {}, d))) return "ack";
+  // The report was only for while it ran: a later attempt must not start by showing this one's.
+  await d.storage.delete(keys.mediaProgress(prefix)).catch(() => {});
   // The files the answer promises must be there.
   let derivedBytes = 0;
   if (result.ok) {

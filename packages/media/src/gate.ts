@@ -84,10 +84,10 @@ export interface GateRules {
   writeKeys: readonly string[];
 }
 
-/** Media job (Session 4): read the one original under the job's prefix, write the three derived files. `prefix` comes from the Worker (trusted), never from the container. */
+/** Media job (Session 4): read the one original under the job's prefix, write the derived files and the progress report. `prefix` comes from the Worker (trusted), never from the container. */
 export function handleStorageGate(req: Request, bucket: BucketLike, prefix: string, originalKey: string): Promise<Response> {
   if (!keyAllowed(prefix, originalKey)) return Promise.resolve(json({ error: "forbidden" }, 403));
-  return handleGate(req, bucket, { readKeys: [originalKey], writeKeys: [keys.proxy(prefix), keys.audio(prefix), keys.waveform(prefix)] });
+  return handleGate(req, bucket, { readKeys: [originalKey], writeKeys: [keys.proxy(prefix), keys.audio(prefix), keys.waveform(prefix), keys.mediaProgress(prefix)] });
 }
 
 /** Face job (Session 14): read the one proxy under the asset's prefix, write the one faces file. */

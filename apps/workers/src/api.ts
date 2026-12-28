@@ -600,14 +600,27 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
 
   // ---- Session 8: export ----
 
-  /** The renderer's own report, if it has written one. */
-  const progressOf = async (d: Deps, e: { id: string; project_id: string; owner_id: string }): Promise<number | null> => {
+  /** A container's own report of how far it is, if it has written one. */
+  const percentIn = async (d: Deps, key: string): Promise<number | null> => {
     try {
-      const bytes = await d.storage.getBytes(keys.exportProgress(exportPrefix(e.owner_id, e.project_id, e.id)));
+      const bytes = await d.storage.getBytes(key);
       const percent = bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as { percent?: unknown }).percent : null;
       return typeof percent === "number" && percent >= 0 && percent <= 100 ? Math.floor(percent) : null;
     } catch { return null; }
   };
+  const progressOf = (d: Deps, e: { id: string; project_id: string; owner_id: string }): Promise<number | null> =>
+    percentIn(d, keys.exportProgress(exportPrefix(e.owner_id, e.project_id, e.id)));
+
+  // How far the processing of one upload is.
+  app.get("/api/assets/:assetId/progress", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "processing") return c.json({ percent: null });
+    return c.json({ percent: await percentIn(d, keys.mediaProgress(assetPrefix(asset.owner_id, asset.project_id, asset.id))) });
+  });
 
   const exportView = (e: { id: string; status: string; attempts: number; attempt_base?: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null; files_removed_at?: string | null }) => ({
     id: e.id, status: e.status, attempts: e.attempts - (e.attempt_base ?? 0), error: e.error, docVersion: e.doc_version, ratio: e.ratio, opening: e.opening ?? null,

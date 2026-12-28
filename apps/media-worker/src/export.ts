@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_FILE_MS, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch,
+  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, type PictureHold, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch,
   type ExportRequest, type ExportRunResult, type HdrTransfer, type ExportSegmentInput, type Loudness, type MixInput, type SegmentFx, type SourceMatrix,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
@@ -143,8 +143,8 @@ function writeSfxTrack(output: string, voices: readonly SfxVoice[], total: numbe
  * duration cannot say how far the picture goes (a browser recording has none, and it can be wrong), and a variable-rate
  * picture can only be cut correctly knowing where its frames are.
  */
-async function pictureTimes(path: string): Promise<Float64Array | null> {
-  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", "v:0", "-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", path], { timeoutMs: 120_000, maxStdout: 32 * 1024 * 1024 });
+async function pictureTimes(path: string, stream: "V:0" | "a:0" = "V:0"): Promise<Float64Array | null> {
+  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", stream, "-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", path], { timeoutMs: 120_000, maxStdout: 32 * 1024 * 1024 });
   if (r.timedOut || r.code !== 0) return null;
   try {
     const j = JSON.parse(r.stdout.toString("utf8")) as { packets?: Array<{ pts_time?: string }>; format?: { start_time?: string } };
@@ -152,6 +152,40 @@ async function pictureTimes(path: string): Promise<Float64Array | null> {
     const times = Float64Array.from((j.packets ?? []).map((p) => (Number(p.pts_time) - from) * 1000).filter(Number.isFinite));
     return times.length ? times.sort() : null;
   } catch { return null; }
+}
+
+/** A piece that runs this far past the last frame's start needs that frame held (the graph's own padding covers less). */
+const PAST_PICTURE_MS = 300;
+/** Sound going on this far past the last frame's start means the picture ends before the sound does. */
+const SOUND_PAST_PICTURE_MS = 400;
+
+/**
+ * A voice piece whose picture ends before the piece does (a recording whose screen stopped changing, say): the clip is
+ * as long as its sound, so the last frame stays up for the rest, as it does in the preview. `openMs` is where the input
+ * is opened. A piece that starts on the last frame needs it too: one frame alone does not survive the graph.
+ */
+function voiceHold(times: Float64Array, openMs: number, srcStartMs: number, srcEndMs: number): PictureHold | undefined {
+  const last = times[times.length - 1]!;
+  if (srcEndMs <= last + PAST_PICTURE_MS && srcStartMs < last - 100) return undefined;
+  return { lastMs: last - openMs, forMs: Math.max(0, srcEndMs - openMs) + 1000 };
+}
+
+/**
+ * The same for B-roll, but only as far as its file goes: past the END of the file the voice's picture comes back, past
+ * the end of its picture while its (muted) sound goes on the last frame stays, as the preview shows it.
+ */
+function brollHold(times: Float64Array, soundEndMs: number, openMs: number, srcStartMs: number, lengthMs: number): PictureHold | undefined {
+  const last = times[times.length - 1]!;
+  if (soundEndMs <= last + SOUND_PAST_PICTURE_MS) return undefined;
+  if (srcStartMs + lengthMs <= last + PAST_PICTURE_MS && srcStartMs < last - 100) return undefined;
+  return { lastMs: last - openMs, forMs: Math.min(srcStartMs + lengthMs + 1000, soundEndMs) - openMs };
+}
+
+/** How many frames a rendered piece of picture really holds; null when that cannot be read. */
+async function frameCount(path: string): Promise<number | null> {
+  const r = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", path], { timeoutMs: 60_000, maxStdout: 1 << 16 });
+  const n = Number(r.stdout.toString("utf8").trim().split(/[,\n]/)[0]);
+  return r.code === 0 && Number.isInteger(n) ? n : null;
 }
 
 /**
@@ -180,7 +214,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array }>();
+    const local = new Map<string, { path: string; hasAudio: boolean; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
@@ -207,7 +241,9 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       if (!info.ok) return fail("input_failed");
       const times = await pictureTimes(path);
       if (times === null) return fail("input_failed");
-      local.set(id, { path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
+      // Only B-roll needs to know how far its file's sound goes (see `brollHold`).
+      const sound = info.info.hasAudio && (plan.broll ?? []).some((b) => b.assetId === id) ? await pictureTimes(path, "a:0") : null;
+      local.set(id, { soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
     }
 
     await progress(10);
@@ -225,13 +261,20 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
           if (!isStill(now)) fx.push({ frame: k, ...now });
         }
       }
-      // Session 21: B-roll on this segment's frames. Past the end of its video there is nothing to lay over.
+      // Session 21: B-roll on this segment's frames. Past the end of its file there is nothing to lay over.
       const broll = brollRuns(plan.broll ?? [], frames, (k) => schedule.planTimeMs(schedule.segmentFirstFrame[i]! + k))
-        .filter((r) => { const t = local.get(r.assetId)!.times; return r.srcStart <= t[t.length - 1]!; })
-        .map((r) => { const b = local.get(r.assetId)!; return { path: b.path, from: r.from, to: r.to, srcStartMs: r.srcStart, preMs: holdFrame(b.times, r.srcStart), ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}), ...(b.matrix ? { matrix: b.matrix } : {}) }; });
+        .filter((r) => { const b = local.get(r.assetId)!; const last = b.times[b.times.length - 1]!; return r.srcStart <= (b.soundEndMs > last + SOUND_PAST_PICTURE_MS ? b.soundEndMs : last); })
+        .map((r) => {
+          const b = local.get(r.assetId)!;
+          const open = holdFrame(b.times, r.srcStart);
+          const hold = brollHold(b.times, b.soundEndMs, r.srcStart - open, r.srcStart, ((r.to - r.from) * 1000) / plan.fps);
+          return { path: b.path, from: r.from, to: r.to, srcStartMs: r.srcStart, preMs: open, ...(hold ? { hold } : {}), ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}), ...(b.matrix ? { matrix: b.matrix } : {}) };
+        });
       // The input already opens `lead` early; only a frame that began before that needs an earlier opening.
-      const preMs = Math.max(0, holdFrame(l.times, s.srcStart) - (s.speed ? 0 : s.lead));
-      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
+      const lead = s.speed ? 0 : s.lead;
+      const preMs = Math.max(0, holdFrame(l.times, s.srcStart) - lead);
+      const hold = voiceHold(l.times, s.srcStart - lead - preMs, s.srcStart, Math.max(s.srcEnd, s.srcStart + (frames * 1000) / plan.fps));
+      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -277,6 +320,9 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const frames = captionFrames({ captions: plan.captions, captionStyle: plan.captionStyle, size: shape, fps: plan.fps, frames: count, timeOf: (k) => schedule.planTimeMs(first + k) });
       const r = await ffmpeg(chunkArgs(batch, graphPath, video, sound, { ...shape, frames: count }), deadline, log, frames);
       if (r.code !== 0) return failed(r.code);
+      // FFmpeg also succeeds when a piece came out short, which would shift every later picture against its sound.
+      const got = await frameCount(video);
+      if (got !== count) { log(`${name}: ${got ?? "unknown"} frames, wanted ${count}`); return fail("ffmpeg_failed"); }
       videos.push(video);
       await progress(10 + (75 * (first + count)) / Math.max(1, schedule.frames));
       sounds.push({ path: sound, leadMs: batch[0]!.leadMs, tailMs: batch[batch.length - 1]!.tailMs });

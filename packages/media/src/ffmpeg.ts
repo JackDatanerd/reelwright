@@ -42,25 +42,42 @@ export const tonemapFilter = (trc: HdrTransfer): string =>
 /** Make pixels square (anamorphic sources). A no-op when they already are. */
 const SQUARE = "scale=w='max(2,round(iw*sar))':h=ih,setsar=1";
 
+export interface ProxyOptions {
+  hdr?: HdrTransfer | null;
+  /** Colours that are not BT.709 yet (see `sourceMatrix`): converted, so the preview shows what an export will. */
+  matrix?: SourceMatrix | null;
+  /** The picture ends this long before the sound does: its last frame is held for that long. */
+  holdSec?: number;
+  /** Report how far the encode is on stdout (FFmpeg's `-progress` lines). */
+  progress?: boolean;
+}
+
 /**
  * Proxy: H.264 + AAC, constant 30 fps, short side <= 720, rotation baked in (ffmpeg autorotates),
  * square pixels, even dimensions, keyframe every 1 s and faststart so browsers can seek.
  * Constant frame rate keeps preview time = media time (SPEC 7 "normalise frame rate").
  */
-export function proxyArgs(input: string, output: string, o: { hdr?: HdrTransfer | null } = {}): string[] {
+export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): string[] {
   // One scale from the stored pixels to the display shape (sample aspect applied), short side <= 720, both sides even.
   const k = `min(1,${PROXY_HEIGHT}/min(iw*sar,ih))`;
   const vf = [
+    // RGB is turned into YUV with the matrix the file will be tagged with, not FFmpeg's default BT.601.
+    ...(o.matrix === "rgb" ? [RGB_TO_709, "format=yuv420p"] : []),
     `scale=w='max(2,2*trunc(iw*sar*${k}/2+0.5))':h='max(2,2*trunc(ih*${k}/2+0.5))'`,
     "setsar=1",
     ...(o.hdr ? [tonemapFilter(o.hdr)] : []),
     `fps=fps=${PROXY_FPS}:start_time=0`,
+    ...(o.holdSec ? [`tpad=stop_mode=clone:stop_duration=${o.holdSec.toFixed(3)}`] : []),
     "format=yuv420p",
+    ...(o.matrix === "bt601" ? ["colormatrix=bt601:bt709"] : []),
+    ...(o.matrix ? [TAG_709] : []),
   ].join(",");
   return [
     ...COMMON,
+    ...(o.progress ? ["-progress", "pipe:1", "-nostats"] : []),
     ...SOURCE(input),
-    "-map", "0:v:0",
+    // "V": video that is not a cover picture or a thumbnail.
+    "-map", "0:V:0",
     "-map", "0:a:0?",
     "-vf", vf,
     "-af", audioFromZero(48000),
@@ -74,6 +91,7 @@ export function proxyArgs(input: string, output: string, o: { hdr?: HdrTransfer 
     "-c:a", "aac",
     "-b:a", "128k",
     "-ar", "48000",
+    ...(o.matrix ? TAG_709_ARGS : []),
     "-movflags", "+faststart",
     "-map_metadata", "-1",
     output,
@@ -160,6 +178,8 @@ export interface ExportSegmentInput {
   matrix?: SourceMatrix;
   /** How far before the input's usual opening point it is opened, to reach the frame on screen at the cut (`holdFrame`). */
   preMs?: number;
+  /** Present when the piece runs past the end of its file's picture: the last frame is held. */
+  hold?: PictureHold;
 }
 export interface SegmentBroll {
   /** Local file of the B-roll video. */
@@ -174,6 +194,7 @@ export interface SegmentBroll {
   hdr?: HdrTransfer;
   matrix?: SourceMatrix;
   preMs?: number;
+  hold?: PictureHold;
 }
 
 const num = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""));
@@ -341,7 +362,23 @@ const sec = (ms: number): string => (ms / 1000).toFixed(3);
  * that starts after the cut keeps its offset, so it stays with its sound; `fps=...:start_time=0` holds the first
  * frame over the gap.
  */
-const fromCut = (atMs: number): string => `setpts='max(0,PTS-${sec(atMs)}/TB)'`;
+const fromCut = (atMs: number, hold?: PictureHold): string => {
+  const shift = `max(0,PTS-${sec(atMs)}/TB)`;
+  if (!hold) return `setpts='${shift}'`;
+  // The cut runs past the last picture. One copy of that frame is added and moved out to where the piece ends; `fps`
+  // then holds the last real frame up to it. `ld(1)` remembers that the real one has been seen, so only the copy moves.
+  const last = ((hold.lastMs - 0.5) / 1000).toFixed(4);
+  const end = sec(Math.max(0, hold.forMs - atMs));
+  return `tpad=stop_mode=clone:stop=1,setpts='if(gte(PTS*TB,${last}),if(ld(1),max(${shift},${end}/TB),${shift}+0*st(1,1)),${shift})'`;
+};
+
+/** A cut that runs past the end of its picture (the sound goes on). Both are in the source's time. */
+export interface PictureHold {
+  /** When the last frame begins, from where the input is opened. */
+  lastMs: number;
+  /** Where the held picture stops, from where the input is opened. */
+  forMs: number;
+}
 
 /**
  * How long before `cutMs` the picture on screen at `cutMs` began (whole ms, 0 when it starts there or nothing is on
@@ -406,10 +443,10 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const pre = s.preMs ?? 0;
     const rgb = s.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
     const picture = rgb + (s.speed
-      ? `${fromCut(pre)},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
-      : `${fromCut(pre + s.leadMs)},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`));
+      ? `${fromCut(pre, s.hold)},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
+      : `${fromCut(pre + s.leadMs, s.hold)},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`));
     const voice =
-      `[${i}:v:0]` + picture +
+      `[${i}:V:0]` + picture +
       `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p${toBt709(s.matrix)}`;
     const effects = s.fx?.length ? fxFilters(s.fx, W) : "";
     if (!s.broll?.length) parts.push(`${voice}${effects ? `,${effects}` : ""}[v${i}]`);
@@ -425,7 +462,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
           ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic${tonemap},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
           : `scale=${W}:${H}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=bicubic,crop=${W}:${H}${tonemap}`);
         const bRgb = b.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
-        parts.push(`[${brollInput++}:v:0]${bRgb}${fromCut(b.preMs ?? 0)},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p${toBt709(b.matrix)},settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
+        parts.push(`[${brollInput++}:V:0]${bRgb}${fromCut(b.preMs ?? 0, b.hold)},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p${toBt709(b.matrix)},settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
         const out = `u${i}_${k}`;
         parts.push(`[${under}][b${i}_${k}]overlay=0:0:eof_action=pass:format=yuv420[${out}]`);
         under = out;

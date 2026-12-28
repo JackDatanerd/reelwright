@@ -18,6 +18,8 @@ export const keys = {
   proxy: (p: string) => `${p}proxy.mp4`,
   audio: (p: string) => `${p}audio.m4a`,
   waveform: (p: string) => `${p}waveform.json`,
+  /** How far the processing of an upload is, written by the container as it goes. */
+  mediaProgress: (p: string) => `${p}progress.json`,
   /** Session 14: where faces were found over time (core's FaceTrack). Written by the container, read back by the Worker for the browser. */
   faces: (p: string) => `${p}faces.json`,
   /** The transcription provider's response, kept as received (SPEC 9). Written by the Worker, never by the container. */

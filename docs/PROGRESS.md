@@ -1435,3 +1435,21 @@ and uses the day's allowance.
 
 Migration: `20270107000100_paid_calls.sql`, before deploying. Redeploy API and web. Not verified against live providers
 (including `reasoning_effort` on gpt-6-luna): run `plan-eval` and one real transcription.
+
+## Media intake (audit of Section 6)
+
+No migration of its own. Redeploy the media-worker image, the API Worker and the web app.
+
+Fixed: a picture track that ended before the sound (a screen recording of a still screen) exported short, reported
+success, and put every later picture out of step with its sound; a cut past the picture's end failed; clips a fraction
+over ten minutes were refused despite the allowance; a short clip whose timestamps start late was called too long; face
+positions were stamped up to half a sampling step early; face finding blamed the file when ffprobe could not run; RGB
+and BT.601 sources previewed in other colours than they export; an empty sound track was offered for transcription.
+
+Built: processing progress on the project screen ("Preparing… 42%"); the end of FFmpeg's errors is what gets logged;
+cover pictures are never mapped as video. Exports now fail, instead of succeeding, if a rendered piece is short of frames.
+
+Face tracks saved before this keep the old timing until faces are found again.
+
+Not verified: real Cloudflare and R2, the Docker image itself, real phone recordings, a browser preview. Rendering was
+tested on a conda build of FFmpeg 5.1.2 (no zscale or libvorbis there) and on 6.1.

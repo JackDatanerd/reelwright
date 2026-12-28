@@ -2,24 +2,24 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, waveformFile, waveformPcmArgs,
-  keyAllowed, type JobError, type RunRequest, type RunResult,
+  LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, sourceMatrix, waveformFile, waveformPcmArgs,
+  DURATION_TOLERANCE_MS, keyAllowed, type JobError, type ProxyOptions, type RunRequest, type RunResult,
 } from "@reelwright/media";
 import { run } from "./exec";
 import type { Storage } from "./storage";
 
 const fail = (error: JobError): RunResult => ({ ok: false, error });
 
-/** Encoders pad by some milliseconds: a clip of exactly the limit is not "too long". */
-const TOLERANCE_MS = 500;
-const maxMs = LIMITS.maxDurationSec * 1000 + TOLERANCE_MS;
+const maxMs = LIMITS.maxDurationSec * 1000 + DURATION_TOLERANCE_MS;
+/** A picture that stops this much before its sound is held on its last frame. Less than this, players cover. */
+const SHORT_PICTURE_SEC = 0.5;
 /** Less picture or sound than this is not a clip. */
 const MIN_MS = 100;
 
 async function probe(path: string): Promise<{ ok: true; json: unknown } | { ok: false; error: JobError }> {
   const pr = await run("ffprobe", ffprobeArgs(path), { timeoutMs: 60_000, maxStdout: 4 * 1024 * 1024 });
   if (pr.timedOut) return { ok: false, error: "timeout" };
-  if (pr.code === -1) return { ok: false, error: "ffmpeg_failed" }; // could not start: not the file's fault
+  if (pr.code === -1 || pr.code === null) return { ok: false, error: "ffmpeg_failed" }; // could not start, or was killed: not the file's fault
   if (pr.code !== 0) return { ok: false, error: "probe_failed" };
   try { return { ok: true, json: JSON.parse(pr.stdout.toString("utf8")) }; } catch { return { ok: false, error: "probe_failed" }; }
 }
@@ -43,27 +43,74 @@ async function pcm(input: string): Promise<{ ok: true; bytes: Uint8Array } | { o
   return { ok: true, bytes: new Uint8Array(wx.stdout.buffer, wx.stdout.byteOffset, wx.stdout.length) };
 }
 
+/**
+ * How far the job is, for the person waiting. Reports go one at a time and only forwards; one that cannot be written
+ * never fails the job. `done()` waits for the last, so none lands after the answer.
+ */
+function progressReport(req: RunRequest, storage: Storage, pauseMs = 2000) {
+  let last = 0;
+  let at = 0;
+  let sending: Promise<unknown> | null = null;
+  return {
+    at(percent: number): void {
+      const p = Math.min(99, Math.floor(percent));
+      const now = Date.now();
+      if (sending || p <= last || (p - last < 10 && now - at < pauseMs)) return;
+      last = p;
+      at = now;
+      sending = storage.uploadBytes(keys.mediaProgress(req.prefix), new TextEncoder().encode(JSON.stringify({ percent: p })), "application/json")
+        .catch(() => { /* only a report */ })
+        .finally(() => { sending = null; });
+    },
+    async done(): Promise<void> { await sending; },
+  };
+}
+type Report = ReturnType<typeof progressReport>;
+
+/** Encode the proxy, moving the report from `from` to `to` percent as FFmpeg says how far it is. */
+async function encodeProxy(input: string, proxy: string, o: ProxyOptions, claimedMs: number, report: Report, [from, to]: [number, number]) {
+  return run("ffmpeg", proxyArgs(input, proxy, { ...o, progress: true }), {
+    timeoutMs: LIMITS.ffmpegTimeoutSec * 1000,
+    onStdout: (text) => {
+      const us = [...text.matchAll(/^out_time_us=(\d+)$/gm)].pop()?.[1];
+      // A browser recording claims no length: there is then nothing to measure against.
+      if (us !== undefined && claimedMs > 0) report.at(from + (to - from) * Math.min(1, Number(us) / 1000 / claimedMs));
+    },
+  });
+}
+
+/** Seconds by which the proxy's picture ends before the file does. */
+function pictureShortfall(probed: unknown): number {
+  const j = probed as { streams?: Array<{ codec_type?: string; duration?: string }>; format?: { duration?: string } };
+  const total = Number(j.format?.duration ?? NaN);
+  const picture = Number(j.streams?.find((s) => s.codec_type === "video")?.duration ?? NaN);
+  return Number.isFinite(total) && Number.isFinite(picture) ? total - picture : 0;
+}
+
 /** Probe, make proxy/audio/waveform, upload. All files live in a fresh temp dir that is always removed. */
 export async function processMedia(req: RunRequest, storage: Storage, log: (m: string) => void = () => {}): Promise<RunResult> {
   if (!keyAllowed(req.prefix, req.originalKey)) return fail("probe_failed");
   const dir = await mkdtemp(join(tmpdir(), "rw-job-"));
   const t = LIMITS.ffmpegTimeoutSec * 1000;
+  const report = progressReport(req, storage);
   try {
     const input = join(dir, "input");
     const fetched = await fetchOriginal(req, storage, input, log);
     if (fetched) return fail(fetched);
+    report.at(10);
 
     const pr = await probe(input);
     if (!pr.ok) return fail(pr.error);
-    if (req.kind === "audio") return await processMusic(req, pr.json, input, dir, storage, log);
+    if (req.kind === "audio") return await processMusic(req, pr.json, input, dir, storage, log, report);
     const p = parseProbe(pr.json);
     if (!p.ok) return fail(p.error);
     log(`probe ok ${p.info.width}x${p.info.height} claims ${p.info.durationMs}ms audio=${p.info.hasAudio}${p.info.hdr ? ` hdr=${p.info.hdr}` : ""}`);
 
     const proxy = join(dir, "proxy.mp4");
-    const px = await run("ffmpeg", proxyArgs(input, proxy, { hdr: p.info.hdr ?? null }), { timeoutMs: t });
+    const look: ProxyOptions = { hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json) };
+    const px = await encodeProxy(input, proxy, look, p.info.durationMs, report, [10, 70]);
     if (px.timedOut) return fail("timeout");
-    if (px.code !== 0) { log(px.stderr.slice(0, 500)); return fail("ffmpeg_failed"); }
+    if (px.code !== 0) { log(px.stderr.slice(-500)); return fail("ffmpeg_failed"); }
 
     // The length is what actually decoded, not what the header said.
     const made = await probe(proxy);
@@ -73,18 +120,36 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     if (measured > maxMs) return fail("too_long");
     const info = { ...p.info, durationMs: Math.min(measured, LIMITS.maxDurationSec * 1000) };
 
+    // The clip is as long as its sound. A picture that stops first (a screen recording of a still screen) is made
+    // again with its last frame held to the end, so the preview, face finding and exports all see the same thing.
+    const short = pictureShortfall(made.json);
+    if (short > SHORT_PICTURE_SEC) {
+      log(`picture ends ${short.toFixed(1)}s early: holding its last frame`);
+      const again = await encodeProxy(input, proxy, { ...look, holdSec: short }, measured, report, [70, 80]);
+      if (again.timedOut) return fail("timeout");
+      if (again.code !== 0) { log(again.stderr.slice(-500)); return fail("ffmpeg_failed"); }
+    }
+    report.at(80);
+
     let audioKey: string | null = null;
     let waveformKey: string | null = null;
     const audio = join(dir, "audio.m4a");
     let peaks: number[] | null = null;
     if (info.hasAudio) {
-      const ax = await run("ffmpeg", audioArgs(input, audio), { timeoutMs: t });
-      if (ax.timedOut) return fail("timeout");
-      if (ax.code !== 0) { log(ax.stderr.slice(0, 500)); return fail("ffmpeg_failed"); }
       const w = await pcm(input);
       if (!w.ok) return fail(w.error);
-      peaks = pcmToPeaks(w.bytes);
+      if (w.bytes.length === 0) {
+        // A sound track with nothing in it is no sound: nothing to draw, to play or to pay to transcribe.
+        info.hasAudio = false;
+        info.audioCodec = null;
+      } else {
+        const ax = await run("ffmpeg", audioArgs(input, audio), { timeoutMs: t });
+        if (ax.timedOut) return fail("timeout");
+        if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail("ffmpeg_failed"); }
+        peaks = pcmToPeaks(w.bytes);
+      }
     }
+    report.at(90);
 
     try {
       const proxyKey = keys.proxy(req.prefix);
@@ -101,21 +166,24 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
       return fail("output_failed");
     }
   } finally {
+    await report.done();
     await rm(dir, { recursive: true, force: true });
   }
 }
 
 /** Session 13: a music file. No proxy: a playable stereo copy for the preview and a waveform, both under the asset's prefix. */
-async function processMusic(req: RunRequest, probed: unknown, input: string, dir: string, storage: Storage, log: (m: string) => void): Promise<RunResult> {
+async function processMusic(req: RunRequest, probed: unknown, input: string, dir: string, storage: Storage, log: (m: string) => void, report: Report): Promise<RunResult> {
   const p = parseAudioProbe(probed);
   if (!p.ok) return fail(p.error);
   const t = LIMITS.ffmpegTimeoutSec * 1000;
   const audio = join(dir, "audio.m4a");
   const ax = await run("ffmpeg", musicPreviewArgs(input, audio), { timeoutMs: t });
   if (ax.timedOut) return fail("timeout");
-  if (ax.code !== 0) { log(ax.stderr.slice(0, 500)); return fail("ffmpeg_failed"); }
+  if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail("ffmpeg_failed"); }
+  report.at(60);
   const w = await pcm(input);
   if (!w.ok) return fail(w.error);
+  report.at(90);
   const measured = Math.round((w.bytes.length / 2 / WAVEFORM_RATE) * 1000);
   if (measured === 0) return fail("no_audio_stream");
   if (measured > maxMs) return fail("too_long");

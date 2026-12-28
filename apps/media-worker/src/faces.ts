@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FACE_TRACK_LIMITS, parseFaceTrack, type FaceFrame } from "@reelwright/core";
 import { LIMITS, ffprobeArgs, isUuid, keyAllowed, keys, type FacesError, type FacesRequest, type FacesRunResult } from "@reelwright/media";
+import { run } from "./exec";
 import type { FaceDetector } from "./face-detector";
 import type { Storage } from "./storage";
 
@@ -21,17 +22,6 @@ export interface FacesDeps {
 
 const fail = (error: FacesError): FacesRunResult => ({ ok: false, error });
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
-  return new Promise((res) => {
-    const c = spawn(cmd, args, { shell: false, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
-    let out = "";
-    const timer = setTimeout(() => c.kill("SIGKILL"), timeoutMs);
-    c.stdout.on("data", (d) => { if (out.length < 1_000_000) out += d; });
-    c.on("close", (code) => { clearTimeout(timer); res({ code, stdout: out }); });
-    c.on("error", () => { clearTimeout(timer); res({ code: -1, stdout: "" }); });
-  });
-}
-
 export async function analyzeFaces(req: FacesRequest, storage: Storage, d: FacesDeps): Promise<FacesRunResult> {
   if (!isUuid(req.jobId) || typeof req.prefix !== "string" || typeof req.proxyKey !== "string") return fail("bad_request");
   if (!keyAllowed(req.prefix, req.proxyKey) || req.proxyKey !== keys.proxy(req.prefix)) return fail("bad_request");
@@ -47,21 +37,26 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
       return fail(gone ? "proxy_missing" : "storage_failed");
     }
 
-    const pr = await run("ffprobe", ffprobeArgs(input), 60_000);
+    const pr = await run("ffprobe", ffprobeArgs(input), { timeoutMs: 60_000, maxStdout: 4 * 1024 * 1024 });
+    // Too slow on our own small proxy, unable to start, or killed: the machine's trouble, so it is tried again.
+    if (pr.timedOut || pr.code === -1 || pr.code === null) return fail("ffmpeg_failed");
     let w = 0; let h = 0;
     try {
-      const v = (JSON.parse(pr.stdout) as { streams?: Array<{ codec_type?: string; width?: number; height?: number }> }).streams?.find((s) => s.codec_type === "video");
+      const v = (JSON.parse(pr.stdout.toString("utf8")) as { streams?: Array<{ codec_type?: string; width?: number; height?: number }> }).streams?.find((s) => s.codec_type === "video");
       w = v?.width ?? 0; h = v?.height ?? 0;
     } catch { /* handled below */ }
-    if (pr.code !== 0 || w < 16 || h < 16) return fail("not_video");
+    if (pr.code !== 0 || w < 16 || h < 16) { if (pr.stderr) d.log(pr.stderr.slice(-500)); return fail("not_video"); }
     const fw = FRAME_W;
     const fh = Math.max(2, 2 * Math.round(((fw * h) / w) / 2));
     const frameBytes = fw * fh * 3;
 
     try { await d.detector.init(); } catch (e) { d.log(`detector init failed: ${(e as Error).message}`); return fail("detector_failed"); }
 
-    const args = ["-nostdin", "-v", "error", "-i", input, "-an", "-sn", "-vf", `fps=1000/${req.sampleMs},scale=${fw}:${fh}:flags=bilinear`, "-frames:v", String(FACE_TRACK_LIMITS.maxFrames), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
-    const child = spawn("ffmpeg", args, { shell: false, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
+    // `round=up` makes frame n the picture on screen at n × sampleMs. The default takes one from up to half a step later.
+    const args = ["-nostdin", "-v", "error", "-i", input, "-an", "-sn", "-vf", `fps=1000/${req.sampleMs}:start_time=0:round=up,scale=${fw}:${fh}:flags=bilinear`, "-frames:v", String(FACE_TRACK_LIMITS.maxFrames), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+    const child = spawn("ffmpeg", args, { shell: false, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
+    let errors = "";
+    child.stderr.on("data", (e: Buffer) => { errors = (errors + e.toString("utf8")).slice(-8000); });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, Math.max(1000, deadline - Date.now()));
     const closed = new Promise<number | null>((res) => { child.on("close", (c) => res(c)); child.on("error", () => res(-1)); });
@@ -92,7 +87,7 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
     clearTimeout(timer);
     if (timedOut) return fail("timeout");
     if (detectorError) return fail("detector_failed");
-    if (code !== 0 || frames.length === 0) return fail("ffmpeg_failed");
+    if (code !== 0 || frames.length === 0) { d.log(`ffmpeg ${code}: ${errors.slice(-500)}`); return fail("ffmpeg_failed"); }
     d.log(`faces: ${frames.length} frames, ${withFace} with a face`);
 
     const parsed = parseFaceTrack({ v: 1, width: fw, height: fh, durationMs: req.durationMs, sampleMs: req.sampleMs, frames, detector: d.detector.name });

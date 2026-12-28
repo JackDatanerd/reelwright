@@ -25,6 +25,7 @@ function Inner() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [msg, setMsg] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
+  const [prepared, setPrepared] = useState<Record<string, number>>({}); // how far each clip being processed is
   const [sending, setSending] = useState<string | null>(null); // the file record this tab is uploading to
   const uploadStop = useRef<AbortController | null>(null);
   // Set when the last read did not work: what was already on screen stays, and it is read again.
@@ -71,6 +72,13 @@ function Inner() {
     }
     setAssets((a.data ?? []) as Asset[]);
     setLoadProblem(j.error || t.error ? "network" : "");
+    // Only a report: a clip whose number cannot be read just says "Preparing…".
+    const busy = ((a.data ?? []) as Asset[]).filter((x) => x.status === "processing");
+    const read = await Promise.all(busy.map(async (x) => {
+      try { return [x.id, (await api<{ percent: number | null }>(`/api/assets/${x.id}/progress`)).percent] as const; }
+      catch { return [x.id, null] as const; }
+    }));
+    setPrepared(Object.fromEntries(read.filter((r): r is readonly [string, number] => typeof r[1] === "number")));
   }, [id]);
   useEffect(() => { void load(); }, [load]);
   // A read that failed is tried again, and at once when the connection or the tab comes back.
@@ -184,7 +192,7 @@ function Inner() {
     );
   }
 
-  const waiting = (a: Asset) => a.status !== "uploading" ? "Preparing…" : a.id === sending ? "Uploading…" : "Upload not finished. If it stopped, choose the same file again to continue.";
+  const waiting = (a: Asset) => a.status !== "uploading" ? `Preparing…${a.status === "processing" && prepared[a.id] !== undefined ? ` ${prepared[a.id]}%` : ""}` : a.id === sending ? "Uploading…" : "Upload not finished. If it stopped, choose the same file again to continue.";
   const problem = loadProblem && (
     <p className="error" role="alert">
       {loadProblem === "signed_out" ? <>You are signed out. <a href="/" target="_blank" rel="noopener">Sign in in a new tab</a>, then come back here.</>

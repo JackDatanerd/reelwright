@@ -604,3 +604,27 @@ describe("claims, retention and clips in use", () => {
     await expect(sa(`insert into public.projects (owner_id, name) values ('${F}', 'one too many')`)).rejects.toThrow(/too_many_projects/);
   });
 });
+
+describe("API audit: deleting an export, and what counts as used", () => {
+  const F = "a0d17000-0000-4000-8000-00000000f00d";
+  const one = async (sql: string) => (await rows(null, "service_role", sql))[0]!;
+
+  it("removing an export frees its quota and queues its files; only its owner's, only when it has ended", async () => {
+    await db.exec(`insert into auth.users (id) values ('${F}')`);
+    const project = (await one(`insert into public.projects (owner_id, name) values ('${F}', 'f') returning id`)).id;
+    await db.exec(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${project}','${F}','c.mp4','video/mp4',100,'mp4')`);
+    const e = (await one(`insert into public.exports (project_id, owner_id, doc_version, document) values ('${project}','${F}',1,'{"schemaVersion":1}') returning id`)).id;
+    const gone = async (owner: string) => (await one(`select public.remove_export('${e}','${owner}') as ok`)).ok;
+    const used = async () => Number((await one(`select public.storage_used('${F}') as n`)).n);
+    expect(await gone(F)).toBe(false);
+    await as(null, "service_role", `update public.exports set status = 'done', video_bytes = 50, results_meta = '{}' where id = '${e}'`);
+    expect(await used()).toBe(150);
+    expect(await gone(A)).toBe(false);
+    expect(await gone(F)).toBe(true);
+    expect(await used()).toBe(100);
+    expect((await one(`select document from public.exports where id = '${e}'`)).document).toEqual({ schemaVersion: 0 });
+    expect(Number((await one(`select count(*) as n from public.storage_deletions where prefix like '%${e}/'`)).n)).toBe(2);
+    await expect(as(F, "authenticated", `select public.storage_used('${F}')`)).rejects.toThrow(/permission denied/);
+    await as(F, "authenticated", "select attempt_base from public.exports");
+  });
+});

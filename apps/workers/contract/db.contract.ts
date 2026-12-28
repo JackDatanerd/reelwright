@@ -226,10 +226,19 @@ describe("every other request", () => {
     expect(await db.userExports(tokenA, project, 30)).toHaveLength(1);
     expect(await db.claimExport(made.id, 0, new Date(0).toISOString(), new Date().toISOString())).toBe(true);
     await db.updateExport(made.id, { status: "failed" });
-    expect((await db.requeueFailedExport(made.id))?.status).toBe("queued");
+    expect(await db.requeueFailedExport(made.id, 0)).toBeNull(); // it has moved on since it was read
+    expect(await db.requeueFailedExport(made.id, 1)).toMatchObject({ status: "queued", attempts: 1, attempt_base: 1 });
+    expect((await db.userExport(tokenA, made.id))?.attempt_base).toBe(1);
     expect(await db.staleExports(new Date(Date.now() + 60_000).toISOString(), new Date().toISOString(), 5)).toHaveLength(1);
     await db.updateExport(made.id, { status: "done" });
     await db.pruneExports(new Date().toISOString(), new Date().toISOString(), 5);
+    expect(await db.liveContainerIds(A)).toEqual(expect.any(Array));
+    expect(await db.processingAssets(new Date().toISOString(), 5)).toEqual(expect.any(Array));
+    expect(await db.storageUsed(A)).toBeGreaterThan(0);
+    expect(await db.removeExport(made.id, B)).toBe(false);
+    expect(await db.removeExport(made.id, A)).toBe(true);
+    const paid = (await db.createJobIfNone(up, A, "transcribe", undefined, "11111111-1111-4111-8111-111111111111"))!;
+    expect((await db.getJob(paid.id))?.spend_id).toBe("11111111-1111-4111-8111-111111111111");
 
     const spent = await db.spend(A, "faces", 1, 5);
     expect(spent).toBeTruthy();

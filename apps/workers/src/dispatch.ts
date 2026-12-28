@@ -19,15 +19,28 @@ const ASK_AGAIN_SEC = 5;
  * The delivery's right to work on a row. A new attempt claims it. A continuation (`cont`) picks up the attempt that is
  * already running: nothing is counted again. Null = not ours.
  */
-export async function take(table: "jobs" | "exports", row: JobRow | ExportRow, cont: boolean, d: Deps): Promise<{ attempt: number; startedMs: number } | null> {
+export async function take(table: "jobs" | "exports", row: JobRow | ExportRow, cont: boolean, d: Deps, continuing?: number): Promise<{ attempt: number; startedMs: number; claimed: boolean } | null> {
   if (cont && row.status === "running") {
+    if (continuing !== undefined && continuing !== row.attempts) return null; // a message of an earlier attempt
     // Touches the row, so the sweeper sees it is alive.
     if (!(await d.db.updateIfUnchanged(table, row, { status: "running" }))) return null;
-    return { attempt: row.attempts, startedMs: row.started_at ? Date.parse(row.started_at) : d.now() };
+    return { attempt: row.attempts, startedMs: row.started_at ? Date.parse(row.started_at) : d.now(), claimed: false };
   }
   const attempt = row.attempts + 1; // read once: the row may be updated in place by the store
   const ok = table === "jobs" ? await claimJob(row as JobRow, d) : await claimExport(row as ExportRow, d);
-  return ok ? { attempt, startedMs: d.now() } : null;
+  return ok ? { attempt, startedMs: d.now(), claimed: true } : null;
+}
+
+/**
+ * Runs the work of a claimed attempt. If it throws (a database or storage blip), the claim is given back so that the
+ * queue's own retry can take the row at once, instead of finding it `running` and leaving it to the sweeper.
+ * `again` is false for a continuation (its redelivery simply continues) and for the last attempt (the sweeper ends it).
+ */
+export async function releasing<T>(table: "jobs" | "exports", id: string, attempt: number, again: boolean, d: Deps, work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch (e) {
+    if (again) await settle(table, id, attempt, { status: "queued" }, d).catch(() => false);
+    throw e;
+  }
 }
 
 /**

@@ -14,7 +14,14 @@ const partCount = (size: number) => Math.ceil(size / LIMITS.uploadPartBytes);
 const partSize = (size: number, n: number) => Math.min(LIMITS.uploadPartBytes, size - (n - 1) * LIMITS.uploadPartBytes);
 
 /** Pure HTTP layer: all I/O goes through `Deps`, so it is tested without Cloudflare or Supabase. */
-export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
+export interface ApiOptions {
+  /** False = this caller has sent too many requests for now. */
+  allow?: (address: string) => Promise<boolean>;
+  /** Missing settings, by name; /health fails while there are any. */
+  problems?: () => string[];
+}
+
+export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], opts: ApiOptions = {}) {
   const app = new Hono<Ctx>();
 
   app.use("*", async (c, next) => {
@@ -28,9 +35,20 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     c.res.headers.set("cache-control", "no-store");
   });
 
-  app.get("/health", (c) => c.json({ ok: true }));
+  app.get("/health", (c) => {
+    const missing = opts.problems?.() ?? [];
+    if (!missing.length) return c.json({ ok: true });
+    console.error("config missing", missing.join(" "));
+    return c.json({ ok: false, error: "not_configured" }, 503);
+  });
 
   app.use("/api/*", async (c, next) => {
+    // Before anything is asked of the sign-in service: a flood of made-up tokens must not use up its limits.
+    const address = c.req.header("cf-connecting-ip");
+    if (address && opts.allow && !(await opts.allow(address))) {
+      c.header("retry-after", "60");
+      return c.json({ error: "rate_limited" }, 429);
+    }
     const h = c.req.header("authorization") ?? "";
     const m = /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(h);
     if (!m) return c.json({ error: "unauthorized" }, 401);
@@ -183,7 +201,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!head || (asset.source_etag && head.etag !== asset.source_etag)) return c.json({ error: "upload_missing" }, 409);
     const spent = await d.db.spend(asset.owner_id, "retry", 1, LIMITS.maxMediaRetriesPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    if (!(await d.db.retryAsset(asset.id))) {
+    if (!(await refundOnError(d, spent, () => d.db.retryAsset(asset.id)))) {
       await d.db.unspend(spent);
       return c.json({ error: "not_failed" }, 409);
     }
@@ -214,8 +232,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
         documentChanged = true;
       }
     }
+    const running = (await Promise.all([d.db.liveJob(assetId, "process_media"), d.db.liveJob(assetId, "faces")])).flatMap((j) => (j ? [j.id] : []));
     // A save from another tab may have put the clip into the project since it was read above.
     if ((await d.db.deleteAsset(assetId)) === "in_use") return c.json({ error: "asset_in_use" }, 409);
+    await Promise.all(running.map((id) => stopContainer(d, id)));
     // Parts of an unfinished upload are not objects yet, so the sweeper cannot see them. After the row, so that a
     // refused delete keeps them. (If this fails, the bucket's own rule removes them after 7 days.)
     if (asset.status === "uploading" && asset.upload_id) {
@@ -232,7 +252,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     let body: { confirm?: unknown } | null = null;
     if (raw !== "too_large") try { body = JSON.parse(raw); } catch { /* refused below */ }
     if (body?.confirm !== "delete") return c.json({ error: "bad_request" }, 400);
+    // Read first: the rows are gone afterwards. Failing to read them must not keep the account alive.
+    const running = await d.db.liveContainerIds(c.get("userId")).catch(() => []);
     await d.db.deleteUser(c.get("userId"));
+    await Promise.all(running.map((id) => stopContainer(d, id)));
     return c.json({ deleted: true });
   });
 
@@ -283,7 +306,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     const stored = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), check.params).catch(() => null);
     const spent = await d.db.spend(asset.owner_id, "transcribe_ms", stored ? 0 : durationMs, LIMITS.maxTranscribeMsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params);
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params, spent));
     if (!job) {
       await d.db.unspend(spent);
       return c.json({ status: "already_running", jobId: null }, 202); // a live transcription job exists
@@ -315,7 +338,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409);
     const spent = await d.db.spend(asset.owner_id, "faces", 1, LIMITS.maxFaceRunsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const job = await d.db.createJobIfNone(asset.id, asset.owner_id, "faces");
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces"));
     if (!job) {
       await d.db.unspend(spent);
       return c.json({ status: "already_running", jobId: null }, 202);
@@ -523,8 +546,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     } catch { return null; }
   };
 
-  const exportView = (e: { id: string; status: string; attempts: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null; files_removed_at?: string | null }) => ({
-    id: e.id, status: e.status, attempts: e.attempts, error: e.error, docVersion: e.doc_version, ratio: e.ratio, opening: e.opening ?? null,
+  const exportView = (e: { id: string; status: string; attempts: number; attempt_base?: number; error: string | null; doc_version: number; ratio: string; opening: string | null; duration_ms: number | null; video_bytes: number | null; created_at: string; finished_at: string | null; files_removed_at?: string | null }) => ({
+    id: e.id, status: e.status, attempts: e.attempts - (e.attempt_base ?? 0), error: e.error, docVersion: e.doc_version, ratio: e.ratio, opening: e.opening ?? null,
     durationMs: e.duration_ms, videoBytes: e.video_bytes, createdAt: e.created_at, finishedAt: e.finished_at, expired: !!e.files_removed_at,
   });
 
@@ -587,9 +610,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_FILE_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
+    if ((await d.db.storageUsed(project.owner_id)) >= LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
     const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const created = await d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}) });
+    const created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}) }));
     if (!created) {
       await d.db.unspend(spent);
       return c.json({ error: "already_running" }, 409);
@@ -640,15 +664,32 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (e.status !== "failed") return c.json({ error: "not_failed" }, 409);
     if (e.files_removed_at) return c.json({ error: "export_expired" }, 410);
+    if ((await d.db.storageUsed(e.owner_id)) >= LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
     const spent = await d.db.spend(e.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const row = await d.db.requeueFailedExport(exportId);
+    const row = await refundOnError(d, spent, () => d.db.requeueFailedExport(exportId, e.attempts));
     if (!row) {
       await d.db.unspend(spent);
       return c.json({ error: "already_running" }, 409);
     }
     await dispatch(d, { exportId });
     return c.json({ exportId, status: "queued" }, 202);
+  });
+
+  // Delete a finished or failed export's files, to free space. The row stays, so saved post results keep their video.
+  app.delete("/api/exports/:exportId", async (c) => {
+    const d = getDeps();
+    const exportId = c.req.param("exportId");
+    if (!isUuid(exportId)) return c.json({ error: "not_found" }, 404);
+    const e = await d.db.userExport(c.get("token"), exportId);
+    if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (e.status !== "done" && e.status !== "failed") return c.json({ error: "still_running" }, 409);
+    // Already removed (a second click, or retention got there first) is what was asked for.
+    if (!e.files_removed_at && !(await d.db.removeExport(exportId, e.owner_id))) {
+      const now = await d.db.userExport(c.get("token"), exportId);
+      if (now && !now.files_removed_at) return c.json({ error: "still_running" }, 409);
+    }
+    return c.json({ deleted: true });
   });
 
   // Short-lived signed links to the three files of a finished export.
@@ -755,6 +796,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     return c.json({ error: "internal" }, 500);
   });
   return app;
+}
+
+/** What was taken from the day's allowance goes back when the work it paid for could not even be recorded. */
+async function refundOnError<T>(d: Deps, spent: string, work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch (e) {
+    await d.db.unspend(spent).catch(() => {});
+    throw e;
+  }
 }
 
 /** A spoken command has a person waiting on it. */

@@ -12,7 +12,7 @@ import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
 import { TEMPO_CHOICES, type TempoChoice } from "./beats";
 import { MAX_WORD_CHARS } from "./tokens";
-import type { Clip, MusicSettings, Project, Publish, Token, Overlay, Sfx } from "./types";
+import type { AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, MusicSettings, Project, Publish, PublishCover, Token, Overlay, Sfx } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
 // browser through the API with an optimistic version check, so it must be parsed as UNTRUSTED input:
@@ -241,6 +241,23 @@ const TOKEN_KEYS: Record<keyof Token, true> = { id: true, assetId: true, kind: t
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
 const CLIP_KEYS: Record<keyof Clip, true> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, reframeAt: true, speed: true, fx: true };
 
+const AUDIO_KEYS: Record<keyof AudioSettings, true> = { loudness: true, denoise: true };
+const MUSIC_KEYS: Record<keyof MusicSettings, true> = { assetId: true, gainDb: true, duck: true, triggers: true, tempo: true };
+const DUCK_KEYS: Record<keyof MusicSettings["duck"], true> = { on: true, amountDb: true };
+const TRIGGER_KEYS: Record<keyof NonNullable<MusicSettings["triggers"]>, true> = { beats: true, hits: true };
+const OVERLAY_KEYS: Record<keyof Overlay, true> = { id: true, clipId: true, firstTokenId: true, lastTokenId: true, assetId: true, srcStartMs: true, fromStart: true, toEnd: true, fit: true };
+const SFX_KEYS: Record<keyof Sfx, true> = { id: true, builtin: true, assetId: true, licence: true, hitMs: true, anchor: true, gainDb: true };
+const ANCHOR_KEYS = { on: true, clipId: true, wordId: true, atMs: true };
+const PUBLISH_KEYS: Record<keyof Publish, true> = { title: true, caption: true, hashtags: true, cover: true, coverTitle: true };
+const COVER_KEYS: Record<keyof PublishCover, true> = { clipId: true, assetId: true, srcMs: true, card: true };
+const BRAND_KEYS: Record<keyof Brand, true> = { colors: true, font: true, logo: true, endCard: true };
+const COLOR_KEYS: Record<keyof BrandColors, true> = { text: true, accent: true, outline: true, panel: true };
+const END_CARD_KEYS: Record<keyof BrandEndCard, true> = { lines: true, ms: true };
+const FX_KEYS: Record<keyof ClipFx, true> = { punch: true, whip: true, shake: true, flash: true };
+const SPEED_KEYS = { t: true, pct: true };
+const PATH_KEYS = { keys: true };
+const POINT_KEYS = { t: true, x: true, y: true };
+
 /**
  * Names of fields in a document that this code does not know, and so would drop when saving. That happens when the
  * page is newer than the server, and the person has to be told.
@@ -254,7 +271,29 @@ export function unknownFields(input: unknown): string[] {
   if (!isRecord(p)) return [];
   look(p, PROJECT_KEYS, "");
   if (Array.isArray(p.tokens)) for (const t of p.tokens) look(t, { ...TOKEN_KEYS, ...RETIRED_TOKEN_KEYS }, "tokens.");
-  if (Array.isArray(p.sequence)) for (const c of p.sequence) look(c, CLIP_KEYS, "sequence.");
+  const each = (v: unknown, known: object, prefix: string, then?: (x: Record<string, unknown>) => void) => {
+    if (Array.isArray(v)) for (const x of v) { look(x, known, prefix); if (then && isRecord(x)) then(x); }
+  };
+  const inside = (v: unknown, known: object, prefix: string, then?: (x: Record<string, unknown>) => void) => {
+    look(v, known, prefix);
+    if (then && isRecord(v)) then(v);
+  };
+  const path = (v: unknown, prefix: string) => inside(v, PATH_KEYS, prefix, (f) => each(f.keys, POINT_KEYS, `${prefix}keys.`));
+  each(p.sequence, CLIP_KEYS, "sequence.", (c) => {
+    look(c.fx, FX_KEYS, "sequence.fx.");
+    each(c.speed, SPEED_KEYS, "sequence.speed.");
+    path(c.reframe, "sequence.reframe.");
+    if (isRecord(c.reframeAt)) {
+      look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt.");
+      for (const r of OTHER_RATIOS) path(c.reframeAt[r], "sequence.reframeAt.");
+    }
+  });
+  look(p.audio, AUDIO_KEYS, "audio.");
+  inside(p.music, MUSIC_KEYS, "music.", (m) => { look(m.duck, DUCK_KEYS, "music.duck."); look(m.triggers, TRIGGER_KEYS, "music.triggers."); });
+  each(p.overlays, OVERLAY_KEYS, "overlays.");
+  each(p.sfx, SFX_KEYS, "sfx.", (x) => look(x.anchor, ANCHOR_KEYS, "sfx.anchor."));
+  inside(p.publish, PUBLISH_KEYS, "publish.", (x) => look(x.cover, COVER_KEYS, "publish.cover."));
+  inside(p.brand, BRAND_KEYS, "brand.", (b) => { look(b.colors, COLOR_KEYS, "brand.colors."); look(b.endCard, END_CARD_KEYS, "brand.endCard."); });
   return [...out].slice(0, 20);
 }
 

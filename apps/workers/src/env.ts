@@ -18,6 +18,17 @@ export interface Env {
   PLANNER_PROVIDER?: string;
   PLANNER_MODEL?: string;
   PLANNER_API_KEY?: string; // secret
+  /** Requests per caller address (wrangler "ratelimits"). Absent in local runs: nothing is limited. */
+  RATE_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+}
+
+const REQUIRED = ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "R2_ACCOUNT_ID", "R2_BUCKET_NAME", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "ALLOWED_ORIGINS", "ELEVENLABS_API_KEY"] as const;
+
+/** Names (never values) of settings that are missing or still hold a placeholder. */
+export function configProblems(env: Partial<Env>): string[] {
+  const unset = REQUIRED.filter((k) => !env[k]?.trim() || env[k]!.includes("REPLACE"));
+  const bindings = (["BUCKET", "MEDIA_QUEUE", "MEDIA_CONTAINER"] as const).filter((k) => !env[k]);
+  return [...unset, ...bindings];
 }
 
 /** Everything the API and queue consumer need from the outside world; faked in tests. */
@@ -70,6 +81,8 @@ export interface JobRow {
   /** Only transcription jobs carry params (language choice). */
   params: Partial<TranscribeParams> | Record<string, never>;
   started_at?: string | null;
+  /** The allowance event this job was paid from (transcription), to give back if we fail it. */
+  spend_id?: string | null;
 }
 export interface TranscriptRow {
   id: string; asset_id: string; project_id: string; owner_id: string; provider: string; model: string; language: string | null;
@@ -88,6 +101,8 @@ export interface ExportStatusRow {
   duration_ms: number | null; video_bytes: number | null; created_at: string; started_at: string | null; finished_at: string | null;
   /** Set when retention removed the files. */
   files_removed_at?: string | null;
+  /** `attempts` when the current request began (a Retry); it never goes down. */
+  attempt_base?: number;
 }
 export interface ExportRow extends ExportStatusRow {
   /** Snapshot of the project document taken when Export was pressed. Written by the Worker only. */
@@ -118,6 +133,12 @@ export interface Db {
   deleteAsset(id: string): Promise<"deleted" | "in_use">;
   /** The cost record of one paid transcription call. */
   logTranscribeCost(c: { owner_id: string; project_id: string; duration_ms: number }): Promise<void>;
+  /** Ids of this user's queued and running work that may own a container. */
+  liveContainerIds(ownerId: string): Promise<string[]>;
+  /** Bytes that count towards the storage quota. */
+  storageUsed(ownerId: string): Promise<number>;
+  /** Removes a finished or failed export's files; the row stays. False if it is live or already removed. */
+  removeExport(id: string, ownerId: string): Promise<boolean>;
   deleteUser(id: string): Promise<void>;
   /** The new event's id, or null when it would pass the daily limit. */
   spend(ownerId: string, kind: UsageKind, amount: number, limit: number): Promise<string | null>;
@@ -136,6 +157,8 @@ export interface Db {
   staleExports(queuedBefore: string, runningBefore: string, limit: number): Promise<ExportRow[]>;
   /** Uploaded clips old enough that they should have a processing job by now. */
   uploadedAssets(before: string, limit: number): Promise<AssetRow[]>;
+  /** Clips marked processing that nothing has touched for that long. */
+  processingAssets(before: string, limit: number): Promise<AssetRow[]>;
   deleteAbandonedUploads(createdBefore: string): Promise<void>;
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
   finishDeletion(id: number): Promise<void>;
@@ -148,7 +171,7 @@ export interface Db {
   audioAssetIdsInProject(projectId: string): Promise<string[]>;
   getAsset(id: string): Promise<AssetRow | null>;
   updateAsset(id: string, patch: Partial<Omit<AssetRow, "id">>): Promise<void>;
-  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams): Promise<JobRow | null>; // null when a live job of that kind already exists
+  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams, spendId?: string): Promise<JobRow | null>; // null when a live job of that kind already exists
   getJob(id: string): Promise<JobRow | null>;
   /** The queued or running job of this kind for a file, if there is one. */
   liveJob(assetId: string, kind: JobRow["kind"]): Promise<JobRow | null>;
@@ -166,9 +189,9 @@ export interface Db {
   giveResultConsent(ownerId: string): Promise<void>;
   /** Deletes the consent row, and with it every result (database cascade). */
   withdrawResultConsent(ownerId: string): Promise<void>;
-  /** One row per project, app and video: entering it again replaces the numbers. "no_consent" if consent is gone. */
   /** Move a saved result of one video from an older fingerprint to the present one. */
   rekeyPostResult(ownerId: string, projectId: string, platform: string, from: string, to: string): Promise<void>;
+  /** One row per project, app and video: entering it again replaces the numbers. "no_consent" if consent is gone. */
   savePostResult(r: NewPostResult): Promise<"saved" | "no_consent">;
   deletePostResult(ownerId: string, id: string): Promise<void>;
 
@@ -193,8 +216,8 @@ export interface Db {
   /** Reads with the USER's token (row-level security decides what exists). */
   userExport(token: string, id: string): Promise<ExportStatusRow | null>;
   userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
-  /** Failed -> queued, attempts 0. null if it is not failed any more or the project has another live export. */
-  requeueFailedExport(id: string): Promise<ExportRow | null>;
+  /** Failed -> queued with a fresh budget (`attempts` is the row's, and stays). null if it moved or the project has another live export. */
+  requeueFailedExport(id: string, attempts: number): Promise<ExportRow | null>;
   saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused" | "unknown_asset">;
 }
 

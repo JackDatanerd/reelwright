@@ -115,7 +115,7 @@ describe("GET exports, retry, downloads", () => {
     w.queue.length = 0;
     const r = await call("POST", `/api/exports/${id}/retry`, U1);
     expect(r.status).toBe(202);
-    expect(w.exportRows[0]).toMatchObject({ status: "queued", error: null, attempts: 0 });
+    expect(w.exportRows[0]).toMatchObject({ status: "queued", error: null, attempts: 3, attempt_base: 3 });
     expect(w.exportRows[0]!.document).toEqual(doc(3)); // the same snapshot
     expect(w.queue).toEqual([{ exportId: id }]);
     // Twice in a row: the second finds it no longer failed.

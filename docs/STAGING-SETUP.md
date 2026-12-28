@@ -63,6 +63,7 @@ but it cannot see a migration that only changes rules (policies, grants, limits)
    - `20270101000100_document_room.sql`
    - `20270102000100_resumable_uploads.sql`
    - `20270103000100_audit_claims_retention.sql`
+   - `20270104000100_api_audit.sql` (run it **before** deploying: the new API needs its columns and functions)
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API Keys: copy the project URL, the **publishable** key (`sb_publishable_...`) and a **secret** key (`sb_secret_...`). Older projects may show `anon` and `service_role` instead, which also work, but Supabase is retiring them. The publishable key goes in the `..._ANON_KEY` settings below and the secret key in `..._SERVICE_ROLE_KEY`; the secret one goes only into GitHub secrets.

@@ -7,7 +7,7 @@ import { handleExport } from "./export";
 import { sweep } from "./sweep";
 import { createDb } from "./supabase";
 import { createStore } from "./r2";
-import type { Deps, Env } from "./env";
+import { configProblems, type Deps, type Env } from "./env";
 
 export { MediaContainer } from "./container";
 export { StorageGate } from "./gate";
@@ -31,7 +31,12 @@ function depsFor(env: Env): Deps {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const app = createApi(() => depsFor(env), () => env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean));
+    const limiter = env.RATE_LIMITER;
+    const app = createApi(() => depsFor(env), () => (env.ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean), {
+      problems: () => configProblems(env),
+      // A limiter that cannot be reached lets the request through: sign-in still decides what it may do.
+      ...(limiter ? { allow: (key: string) => limiter.limit({ key }).then((r) => r.success, () => true) } : {}),
+    });
     return app.fetch(request, env, ctx);
   },
   /** Every few minutes (wrangler "triggers"): recover stuck work and remove deleted files. */

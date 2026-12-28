@@ -1,7 +1,7 @@
 import { faceSampleMs } from "@reelwright/core";
 import { assetPrefix, isPending, keys, type FacesError } from "@reelwright/media";
-import { carryOn, settle, stopContainer, take } from "./dispatch";
-import type { Deps, JobRow } from "./env";
+import { carryOn, releasing, settle, stopContainer, take } from "./dispatch";
+import type { AssetRow, Deps, JobRow } from "./env";
 
 // Session 14: the queue handler for kind = "faces". Same shape as the media and transcription handlers: three tries for
 // trouble that may pass, an immediate failure for trouble that will not.
@@ -9,11 +9,15 @@ import type { Deps, JobRow } from "./env";
 export const FACES_MAX_ATTEMPTS = 3;
 const PERMANENT = new Set<FacesError>(["not_ready", "not_video", "proxy_missing", "bad_request", "timeout", "detector_failed"]);
 
-export async function handleFaces(job: JobRow, d: Deps, cont = false): Promise<"ack" | "retry"> {
+export async function handleFaces(job: JobRow, d: Deps, cont = false, continuing?: number): Promise<"ack" | "retry"> {
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
-  const held = await take("jobs", job, cont, d);
+  const held = await take("jobs", job, cont, d, continuing);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  return releasing("jobs", job.id, held.attempt, held.claimed && held.attempt < FACES_MAX_ATTEMPTS, d, () => find(job, asset, held, d));
+}
+
+async function find(job: JobRow, asset: AssetRow, held: { attempt: number; startedMs: number }, d: Deps): Promise<"ack" | "retry"> {
   const { attempt } = held;
 
   let error: FacesError | null = null;
@@ -26,7 +30,7 @@ export async function handleFaces(job: JobRow, d: Deps, cont = false): Promise<"
       const r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs });
       if (isPending(r)) {
         if (!(await settle("jobs", job.id, attempt, {}, d))) { await stopContainer(d, job.id); return "ack"; }
-        if (await carryOn({ jobId: job.id }, held.startedMs, d)) return "ack";
+        if (await carryOn({ jobId: job.id, attempt }, held.startedMs, d)) return "ack";
         await stopContainer(d, job.id);
         error = "timeout";
       } else if (!r.ok) error = r.error;

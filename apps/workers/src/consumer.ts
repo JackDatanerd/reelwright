@@ -1,9 +1,9 @@
 import type { JobMessage, RunResult } from "@reelwright/media";
 import { assetPrefix, isPending, keys } from "@reelwright/media";
-import type { Deps } from "./env";
+import type { AssetRow, Deps, JobRow } from "./env";
 import { handleFaces } from "./faces";
 import { handleTranscribe } from "./transcribe";
-import { carryOn, settle, stopContainer, take } from "./dispatch";
+import { carryOn, releasing, settle, stopContainer, take } from "./dispatch";
 
 const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "too_long", "too_big_dimensions", "upload_missing",
   "timeout", // a second run of the same file would take just as long
@@ -15,19 +15,32 @@ export type Outcome = "ack" | "retry";
 /** Process one queue message. Returns whether the message should be acknowledged or retried. */
 export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   const job = await d.db.getJob(msg.jobId);
-  if (!job) return "ack"; // deleted meanwhile (e.g. project removed)
-  if (job.status === "done" || job.status === "failed") return "ack"; // duplicate delivery
+  // Deleted meanwhile (e.g. the project, straight from the browser) or closed: nothing may be left running for it.
+  if (!job || job.status === "failed") {
+    if (msg.cont) await stopContainer(d, msg.jobId);
+    return "ack";
+  }
+  if (job.status === "done") return "ack"; // duplicate delivery
   if (job.kind === "transcribe") return handleTranscribe(job, d);
-  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true);
+  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true, msg.attempt);
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
 
-  const held = await take("jobs", job, msg.cont === true, d);
+  const held = await take("jobs", job, msg.cont === true, d, msg.attempt);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  return releasing("jobs", job.id, held.attempt, held.claimed && held.attempt < MAX_ATTEMPTS, d, () => process(job, asset, held, d));
+}
+
+async function process(job: JobRow, asset: AssetRow, held: { attempt: number; startedMs: number }, d: Deps): Promise<Outcome> {
   const { attempt } = held;
   // An earlier run stored the result and then could not close the job: a finished clip is never processed again.
   if (asset.status === "ready" && attempt > 1) {
     await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: new Date(d.now()).toISOString() }, d);
+    return "ack";
+  }
+  // Likewise a clip that was already given up on, by a run that then could not close the job.
+  if (asset.status === "failed" && attempt > 1) {
+    await settle("jobs", job.id, attempt, { status: "failed", error: asset.error ?? "ffmpeg_failed", finished_at: new Date(d.now()).toISOString() }, d);
     return "ack";
   }
   await d.db.updateAsset(asset.id, { status: "processing" });
@@ -44,7 +57,7 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
       const out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
       if (!isPending(out)) result = out;
       else if (!(await settle("jobs", job.id, attempt, {}, d))) { await stopContainer(d, job.id); return "ack"; }
-      else if (await carryOn({ jobId: job.id }, held.startedMs, d)) return "ack";
+      else if (await carryOn({ jobId: job.id, attempt }, held.startedMs, d)) return "ack";
       else { await stopContainer(d, job.id); result = { ok: false, error: "timeout" }; }
     }
   } catch (e) {

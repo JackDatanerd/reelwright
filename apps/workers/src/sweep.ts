@@ -26,17 +26,21 @@ export async function sweep(d: Deps): Promise<void> {
 
   await step("jobs", async () => {
     for (const job of await d.db.staleJobs(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
-      if (job.status === "running" && job.attempts >= MAX_ATTEMPTS) {
-        if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) continue;
-        await stopContainer(d, job.id);
-        if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
-      } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
+      // Each row on its own: one that fails must not hold up the rest.
+      await step("job", async () => {
+        if (job.status === "running" && job.attempts >= MAX_ATTEMPTS) {
+          if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
+          await stopContainer(d, job.id);
+          if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
+          if (job.kind === "transcribe" && job.spend_id && !(await d.db.hasTranscript(job.asset_id))) await d.db.unspend(job.spend_id);
+        } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
+      });
     }
   });
 
   await step("exports", async () => {
     for (const row of await d.db.staleExports(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
-      if (row.status === "running" && row.attempts >= EXPORT_MAX_ATTEMPTS) {
+      if (row.status === "running" && row.attempts - (row.attempt_base ?? 0) >= EXPORT_MAX_ATTEMPTS) {
         if (await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) })) await stopContainer(d, row.id);
       } else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
     }
@@ -47,6 +51,13 @@ export async function sweep(d: Deps): Promise<void> {
     for (const a of await d.db.uploadedAssets(ago(QUEUED_STALE_SEC), BATCH)) {
       const job = await d.db.createJobIfNone(a.id, a.owner_id);
       if (job) await dispatch(d, { jobId: job.id });
+    }
+  });
+
+  // A clip left "processing" with no job behind it (the second of two writes failed): fail it, so Try again is offered.
+  await step("stranded", async () => {
+    for (const a of await d.db.processingAssets(ago(LIMITS.runningLeaseSec), BATCH)) {
+      if (!(await d.db.liveJob(a.id, "process_media"))) await d.db.failUnfinishedAsset(a.id, "timeout");
     }
   });
 

@@ -51,7 +51,10 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   daily_limit: "You have reached today's export limit. Try again tomorrow.",
   not_failed: "That export is not in a failed state.",
   not_ready: "That export is not finished yet.",
-  files_removed: "A newer video replaced this one, so its files were removed.",
+  files_removed: "The files of this video were removed.",
+  storage_quota: "You have used all your storage. Delete finished videos, clips or projects to make room.",
+  still_running: "That export is still running. Cancel it first.",
+  rate_limited: "Too many requests. Wait a minute and try again.",
   export_expired: "That export is too old to try again. Start a new one.",
   not_running: "That export has already finished.",
   network: "Network error. Check your connection and try again.",
@@ -59,6 +62,9 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
 export const explainExport = (code: string | null | undefined): string => (code && (EXPORT_ERROR_TEXT[code] || COMMON_TEXT[code])) || "Something went wrong with the export. Try again.";
 
 export const isLive = (e: Pick<ExportView, "status"> | undefined | null): boolean => !!e && (e.status === "queued" || e.status === "running");
+
+/** A finished video whose files are gone (deleted, or replaced) is no longer one to show. */
+export const isListed = (e: Pick<ExportView, "status" | "expired">): boolean => !(e.status === "done" && e.expired);
 
 /** One line saying where an export stands. */
 export function statusText(e: ExportView): string {

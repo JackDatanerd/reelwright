@@ -2,7 +2,7 @@ import { LIMITS } from "@reelwright/media";
 import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
 
 /** The columns of `exports` the browser may select (not `document`). */
-const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at,files_removed_at";
+const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at,files_removed_at,attempt_base";
 
 /** The sign-in service could not be asked. */
 export class AuthUnavailable extends Error {
@@ -41,11 +41,11 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
 
   return {
     async verifyUser(token) {
-      const r = await fetchImpl(`${url}/auth/v1/user`, { headers: user(token) });
       // "Cannot say" is not "not signed in": the caller answers 503, not 401.
-      if (r.status === 429 || r.status >= 500) throw new AuthUnavailable();
+      const r = await fetchImpl(`${url}/auth/v1/user`, { headers: user(token) }).catch(() => { throw new AuthUnavailable(); });
+      if (r.status === 408 || r.status === 429 || r.status >= 500) throw new AuthUnavailable();
       if (!r.ok) return null;
-      const j = (await r.json()) as { id?: string };
+      const j = (await r.json().catch(() => { throw new AuthUnavailable(); })) as { id?: string };
       return typeof j.id === "string" ? j.id : null;
     },
     async userProject(token, id) {
@@ -69,6 +69,13 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (r.status === 409) r = await post(null); // the project was deleted while the provider worked; the money was still spent
       if (!r.ok) throw new Error(`db_${r.status}`);
     },
+    async liveContainerIds(ownerId) {
+      const live = `owner_id=eq.${enc(ownerId)}&status=in.(queued,running)&select=id&limit=1000`;
+      const [jobs, exports] = await Promise.all([list<{ id: string }>(`jobs?kind=neq.transcribe&${live}`), list<{ id: string }>(`exports?${live}`)]);
+      return [...jobs, ...exports].map((x) => x.id);
+    },
+    async storageUsed(ownerId) { return Number(await rpc<number>("storage_used", { p_owner: ownerId })); },
+    async removeExport(id, ownerId) { return rpc<boolean>("remove_export", { p_id: id, p_owner: ownerId }); },
     async deleteUser(id) {
       const r = await fetchImpl(`${url}/auth/v1/admin/users/${enc(id)}`, { method: "DELETE", headers: svc });
       if (!r.ok && r.status !== 404) throw new Error(`auth_${r.status}`);
@@ -87,6 +94,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async staleJobs(q, r, limit) { return list(`jobs?${stale(q, r)}&select=*&limit=${limit}`); },
     async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=*&limit=${limit}`); },
     async uploadedAssets(before, limit) { return list(`assets?status=eq.uploaded&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
+    async processingAssets(before, limit) { return list(`assets?status=eq.processing&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
     async deleteAbandonedUploads(before) { await remove(`assets?status=eq.uploading&created_at=lt.${enc(before)}`); },
     async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix&limit=${limit}`); },
     async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
@@ -101,10 +109,10 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = await fetchImpl(rest(`assets?id=eq.${enc(id)}`), { method: "PATCH", headers: svc, body: JSON.stringify(patch) });
       if (!r.ok) throw new Error(`db_${r.status}`);
     },
-    async createJobIfNone(assetId, ownerId, kind = "process_media", params) {
+    async createJobIfNone(assetId, ownerId, kind = "process_media", params, spendId) {
       const r = await fetchImpl(rest("jobs"), {
         method: "POST", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ asset_id: assetId, owner_id: ownerId, kind, ...(params ? { params } : {}) }),
+        body: JSON.stringify({ asset_id: assetId, owner_id: ownerId, kind, ...(params ? { params } : {}), ...(spendId ? { spend_id: spendId } : {}) }),
       });
       if (r.status === 409) return null; // unique index: a live job already exists
       return one<JobRow>(r);
@@ -182,11 +190,11 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (!r.ok) throw new Error(`db_${r.status}`);
       return (await r.json()) as ExportStatusRow[];
     },
-    async requeueFailedExport(id) {
+    async requeueFailedExport(id, attempts) {
       // One statement: only a row that is still failed changes. The unique index refuses it if another export of the project is live (409).
-      const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed&files_removed_at=is.null`), {
+      const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed&attempts=eq.${attempts}&files_removed_at=is.null`), {
         method: "PATCH", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ status: "queued", error: null, attempts: 0, started_at: null, finished_at: null }),
+        body: JSON.stringify({ status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null }),
       });
       if (r.status === 409) return null;
       return one<ExportRow>(r);
@@ -258,7 +266,8 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
         throw new Error("db_409");
       }
       if (r.status === 400) {
-        const { code } = (await r.json().catch(() => ({}))) as { code?: string };
+        const { code, message } = (await r.json().catch(() => ({}))) as { code?: string; message?: string };
+        if (message === "unknown_asset") return "unknown_asset";
         if (code === "23514" || code === "22P05") return "refused";
       }
       if (!r.ok) throw new Error(`db_${r.status}`);

@@ -1,10 +1,13 @@
 import { TranscriberError, holdSoundPauses, transcriptTokens, type TranscriptResult } from "@reelwright/core";
 import { LIMITS, assetPrefix, keys, type TranscribeError, type TranscribeParams } from "@reelwright/media";
-import { claimJob } from "./dispatch";
+import { claimJob, releasing, settle } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
 
 export const TRANSCRIBE_MAX_ATTEMPTS = 3;
 export type TranscribeOutcome = "ack" | "retry";
+
+/** Failures where the person got nothing and it was not their recording: the minutes go back to their day. */
+const REFUNDED = new Set<TranscribeError>(["transcribe_auth", "transcribe_unavailable", "transcribe_rejected", "storage_failed", "audio_missing", "audio_too_big", "not_ready", "no_audio"]);
 
 /** A failure the job may recover from by trying again. Everything else fails at once. */
 class Retryable extends Error {
@@ -114,7 +117,10 @@ export async function handleTranscribe(job: JobRow, d: Deps): Promise<Transcribe
   if (!asset) return "ack";
   const attempt = job.attempts + 1;
   if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  return releasing("jobs", job.id, attempt, attempt < TRANSCRIBE_MAX_ATTEMPTS, d, () => finish(job, asset, attempt, d));
+}
 
+async function finish(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Promise<TranscribeOutcome> {
   let failure: Retryable | Permanent | null = null;
   try {
     await run(job, asset, d);
@@ -126,13 +132,15 @@ export async function handleTranscribe(job: JobRow, d: Deps): Promise<Transcribe
 
   const finished = new Date(d.now()).toISOString();
   if (failure === null) {
-    await d.db.updateJob(job.id, { status: "done", error: null, finished_at: finished });
+    await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d);
     return "ack";
   }
   if (failure instanceof Retryable && attempt < TRANSCRIBE_MAX_ATTEMPTS) {
-    await d.db.updateJob(job.id, { status: "queued", error: failure.code });
-    return "retry";
+    return (await settle("jobs", job.id, attempt, { status: "queued", error: failure.code }, d)) ? "retry" : "ack";
   }
-  await d.db.updateJob(job.id, { status: "failed", error: failure.code, finished_at: finished });
+  // Only the attempt that closes the job gives anything back, and a delete cannot happen twice.
+  if ((await settle("jobs", job.id, attempt, { status: "failed", error: failure.code, finished_at: finished }, d)) && job.spend_id && REFUNDED.has(failure.code)) {
+    await d.db.unspend(job.spend_id).catch((e) => console.error("refund", e instanceof Error ? e.message : "unknown"));
+  }
   return "ack";
 }

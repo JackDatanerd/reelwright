@@ -1,8 +1,8 @@
 import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, resultsMeta, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type ResultsMeta, type TextOf } from "@reelwright/core";
 import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
-import type { Deps } from "./env";
-import { carryOn, settle, stopContainer, take } from "./dispatch";
+import type { Deps, ExportRow } from "./env";
+import { carryOn, releasing, settle, stopContainer, take } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
@@ -32,10 +32,20 @@ class Stop extends Error {
  */
 export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome> {
   const row = await d.db.getExport(msg.exportId);
-  if (!row) return "ack"; // project deleted meanwhile
-  if (row.status === "done" || row.status === "failed") return "ack"; // duplicate delivery
-  const held = await take("exports", row, msg.cont === true, d);
+  // Project deleted meanwhile, or cancelled: nothing may be left rendering for it.
+  if (!row || row.status === "failed") {
+    if (msg.cont) await stopContainer(d, msg.exportId);
+    return "ack";
+  }
+  if (row.status === "done") return "ack"; // duplicate delivery
+  const held = await take("exports", row, msg.cont === true, d, msg.attempt);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  // The budget is this request's own: a Retry starts a new one, while `attempts` goes on counting.
+  const used = held.attempt - (row.attempt_base ?? 0);
+  return releasing("exports", row.id, held.attempt, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(msg, row, held, used, d));
+}
+
+async function render(msg: ExportMessage, row: ExportRow, held: { attempt: number; startedMs: number }, used: number, d: Deps): Promise<Outcome> {
   const { attempt } = held;
   const own = exportPrefix(row.owner_id, row.project_id, row.id);
   // A new attempt starts from nothing, not from the last one's percentage.
@@ -92,7 +102,7 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
     if (isPending(result)) {
       // Cancelled (or recovered) while we waited: stop the render instead of asking again.
       if (!(await settle("exports", row.id, attempt, {}, d))) { await stopContainer(d, row.id); return "ack"; }
-      if (await carryOn({ exportId: row.id }, held.startedMs, d)) return "ack";
+      if (await carryOn({ exportId: row.id, attempt }, held.startedMs, d)) return "ack";
       await stopContainer(d, row.id);
       throw new Stop("timeout");
     }
@@ -111,7 +121,7 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
     await settle("exports", row.id, attempt, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished, ...(meta ? { results_meta: meta } : {}) }, d);
     return "ack";
   }
-  if (!PERMANENT.has(code!) && attempt < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
+  if (!PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
   await settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d);
   return "ack";
 }

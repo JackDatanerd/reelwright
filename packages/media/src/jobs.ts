@@ -6,11 +6,14 @@ export interface JobMessage {
   jobId: string;
   /** Asking again after a container that was still working: not a new attempt. */
   cont?: true;
+  /** Which attempt is being continued, so that a late message cannot drive a newer one. */
+  attempt?: number;
 }
 /** Queue message for an export (Session 8). */
 export interface ExportMessage {
   exportId: string;
   cont?: true;
+  attempt?: number;
 }
 export type QueueMessage = JobMessage | ExportMessage;
 export const isExportMessage = (m: QueueMessage): m is ExportMessage => "exportId" in m;

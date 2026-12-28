@@ -187,3 +187,25 @@ describe("export per shape (Session 17)", () => {
     expect((screen.getByRole("button", { name: "Export video" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("deleting a finished video", () => {
+  const done = () => ex({ status: "done", attempts: 1, durationMs: 1000, videoBytes: 10 });
+  it("asks first, then removes it from the panel", async () => {
+    let gone = false;
+    world.handler = (c) => {
+      if (c.method === "DELETE") { gone = true; return { deleted: true }; }
+      if (c.path.endsWith("/exports")) return { exports: [{ ...done(), expired: gone }] };
+      return { videoUrl: "https://r2.test/v", srtUrl: "https://r2.test/s", vttUrl: "https://r2.test/t", expiresInSec: 60 };
+    };
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await panel();
+    const button = await screen.findByRole("button", { name: "Delete video" });
+    fireEvent.click(button);
+    expect(world.calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Download video (MP4)" })).toBeNull());
+    expect(world.calls.filter((c) => c.method === "DELETE")).toEqual([{ method: "DELETE", path: "/api/exports/e1" }]);
+    expect(screen.queryByTestId("export-status")).toBeNull();
+    confirm.mockRestore();
+  });
+});

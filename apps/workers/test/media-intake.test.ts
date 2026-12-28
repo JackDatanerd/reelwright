@@ -24,7 +24,7 @@ describe("a job longer than one queue delivery", () => {
     let calls = 0;
     w.setRunner(async () => (++calls < 3 ? { pending: true as const } : okResult));
     expect(await handleJob({ jobId: job.id }, w.deps)).toBe("ack");
-    expect(w.queue.at(-1)).toEqual({ jobId: job.id, cont: true });
+    expect(w.queue.at(-1)).toEqual({ jobId: job.id, cont: true, attempt: 1 });
     expect(await handleJob({ jobId: job.id, cont: true }, w.deps)).toBe("ack");
     expect(await handleJob({ jobId: job.id, cont: true }, w.deps)).toBe("ack");
     expect(calls).toBe(3);

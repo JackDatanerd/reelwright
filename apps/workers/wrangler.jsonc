@@ -19,6 +19,8 @@
         "R2_BUCKET_NAME": "reelwright-staging",
         "ALLOWED_ORIGINS": "https://reelwright-web-staging.REPLACE.workers.dev"
       },
+      // Requests per caller address per minute, checked before sign-in. Generous: many people can share one address.
+      "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 600, "period": 60 } }],
       "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "reelwright-staging" }],
       "queues": {
         "producers": [{ "binding": "MEDIA_QUEUE", "queue": "reelwright-media-staging" }],

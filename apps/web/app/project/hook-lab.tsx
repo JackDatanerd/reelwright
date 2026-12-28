@@ -10,7 +10,7 @@ import { firstVoiceMs,brandedStyle,
 import { drawCaption, type Ctx2D } from "@reelwright/renderer";
 import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById, type Template } from "@reelwright/templates";
 import { api, ApiError } from "../../lib/api";
-import { explainExport, isLive, statusText, type ExportView } from "../../lib/exports";
+import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
 import { grabFrames } from "../../lib/frame-source";
 import { liveMeasureDeps } from "../../lib/measure-live";
 import { hookPieces, measureHook } from "../../lib/measure";
@@ -259,10 +259,17 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
     const t = live ? setInterval(() => void read(), 3000) : null;
     return () => { stop = true; if (t) clearInterval(t); };
   }, [fetchList, live, states, asked]);
-  const latest = (kind: OpeningKind) => list.find((e) => e.opening === kind && (e.ratio ?? "9:16") === ratio);
+  const latest = (kind: OpeningKind) => list.find((e) => isListed(e) && e.opening === kind && (e.ratio ?? "9:16") === ratio);
   const retry = async (kind: OpeningKind, id: string) => {
     exports.forget(kind);
     try { await api(`/api/exports/${id}/retry`, { method: "POST" }); setListProblem(""); }
+    catch (e) { setListProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+    setAsked((n) => n + 1);
+  };
+
+  const remove = async (id: string) => {
+    if (!window.confirm("Delete this video and its caption files? This cannot be undone.")) return;
+    try { await api(`/api/exports/${id}`, { method: "DELETE" }); setListProblem(""); }
     catch (e) { setListProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
     setAsked((n) => n + 1);
   };
@@ -340,6 +347,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
               <button className="secondary" disabled={!result?.ok || !result.changed} aria-label={`Preview ${OPENING_NAME[kind]}`} onClick={() => result?.ok && onPreview(kind, result.project)}>Preview</button>
             </div>
             <OpeningExport kind={kind} item={latest(kind)} queued={exports.ratio === ratio ? queue[kind] : undefined} savedVersion={savedVersion()} />
+            {latest(kind)?.status === "done" && <button className="secondary" aria-label={`Delete the exported ${OPENING_NAME[kind]} video`} onClick={() => void remove(latest(kind)!.id)}>Delete video</button>}
             {latest(kind)?.status === "failed" && !latest(kind)?.expired && !running && <button className="secondary" onClick={() => void retry(kind, latest(kind)!.id)}>Try the export again</button>}
           </section>
         ))}

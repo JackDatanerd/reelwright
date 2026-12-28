@@ -92,6 +92,19 @@ export function makeWorld() {
       assets.splice(i, 1); return "deleted";
     },
     async logTranscribeCost(c) { costs.push(c); },
+    async liveContainerIds(owner) {
+      const live = (s: string) => s === "queued" || s === "running";
+      return [...jobs.filter((j) => j.owner_id === owner && j.kind !== "transcribe" && live(j.status)), ...exportRows.filter((e) => e.owner_id === owner && live(e.status))].map((x) => x.id);
+    },
+    async storageUsed(owner) {
+      return assets.filter((a) => a.owner_id === owner && (a.status !== "failed" || (TRANSIENT_JOB_ERRORS as readonly string[]).includes(a.error ?? ""))).reduce((n, a) => n + a.size_bytes + (a.derived_bytes ?? 0), 0)
+        + exportRows.filter((e) => e.owner_id === owner && e.status === "done" && !e.files_removed_at).reduce((n, e) => n + (e.video_bytes ?? 0), 0);
+    },
+    async removeExport(eid, owner) {
+      const e = exportRows.find((x) => x.id === eid && x.owner_id === owner);
+      if (!e || (e.status !== "done" && e.status !== "failed") || e.files_removed_at) return false;
+      e.files_removed_at = "2026-12-27T00:00:00Z"; return true;
+    },
     async deleteUser(uid) { deletedUsers.push(uid); },
     async spend(owner, kind, amount, limit) {
       if (spends.filter((x) => x.owner === owner && x.kind === kind).reduce((n, x) => n + x.amount, 0) + amount > limit) return null;
@@ -110,6 +123,7 @@ export function makeWorld() {
     async staleJobs() { return jobs.filter((j) => stale.has(j.id) && (j.status === "queued" || j.status === "running")).map((j) => ({ ...j })); },
     async staleExports() { return exportRows.filter((e) => stale.has(e.id) && (e.status === "queued" || e.status === "running")).map((e) => ({ ...e })); },
     async uploadedAssets() { return assets.filter((a) => a.status === "uploaded" && stale.has(a.id)); },
+    async processingAssets() { return assets.filter((a) => a.status === "processing" && stale.has(a.id)); },
     async deleteAbandonedUploads() { for (let i = assets.length - 1; i >= 0; i--) if (assets[i]!.status === "uploading" && stale.has(assets[i]!.id)) assets.splice(i, 1); },
     async dueDeletions() { return deletions.map((x) => ({ ...x })); },
     async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
@@ -118,9 +132,9 @@ export function makeWorld() {
     async pruneExports(superseded, failed, limit) { prunes.push({ superseded, failed, limit }); },
     async getAsset(aid) { return assets.find((a) => a.id === aid) ?? null; },
     async updateAsset(aid, patch) { Object.assign(assets.find((a) => a.id === aid)!, patch); },
-    async createJobIfNone(aid, owner, kind = "process_media", params) {
+    async createJobIfNone(aid, owner, kind = "process_media", params, spendId) {
       if (jobs.some((j) => j.asset_id === aid && j.kind === kind && (j.status === "queued" || j.status === "running"))) return null;
-      const j: JobRow = { id: id(), asset_id: aid, owner_id: owner, kind, status: "queued", attempts: 0, params: params ?? {} };
+      const j: JobRow = { id: id(), asset_id: aid, owner_id: owner, kind, status: "queued", attempts: 0, params: params ?? {}, ...(spendId ? { spend_id: spendId } : {}) };
       jobs.push(j); return j;
     },
     async getJob(jid) { return jobs.find((j) => j.id === jid) ?? null; },
@@ -153,11 +167,11 @@ export function makeWorld() {
     async updateExport(eid, patch) { Object.assign(exportRows.find((x) => x.id === eid)!, patch); },
     async userExport(token, eid) { const u = uidOf(token); const e = exportRows.find((x) => x.id === eid && x.owner_id === u); return e ? statusOf(e) : null; },
     async userExports(token, pid, limit) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u).slice(-limit).reverse().map(statusOf); },
-    async requeueFailedExport(eid) {
+    async requeueFailedExport(eid, attempts) {
       const e = exportRows.find((x) => x.id === eid);
-      if (!e || e.status !== "failed" || e.files_removed_at) return null;
+      if (!e || e.status !== "failed" || e.attempts !== attempts || e.files_removed_at) return null;
       if (exportRows.some((x) => x.project_id === e.project_id && (x.status === "queued" || x.status === "running"))) return null;
-      Object.assign(e, { status: "queued", error: null, attempts: 0, started_at: null, finished_at: null });
+      Object.assign(e, { status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null });
       return { ...e };
     },
     async saveDocument(a) {

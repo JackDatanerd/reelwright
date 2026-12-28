@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../lib/api";
 import { RATIO_SIZE, loudnessCheck, parseExportLoudness, type ExportLoudness, type Ratio } from "@reelwright/core";
-import { explainExport, isLive, statusText, type ExportView } from "../../lib/exports";
+import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
 import { exportIsStale, type FinishedExport } from "../../lib/publish";
 
 interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }
@@ -51,7 +51,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   useEffect(() => { void refresh(); }, [refresh]);
 
   // Hook lab openings have their own place (Session 24); this panel is about the project as it is.
-  const latest = list?.find((e) => !e.opening && (e.ratio ?? "9:16") === ratio);
+  const latest = list?.find((e) => isListed(e) && !e.opening && (e.ratio ?? "9:16") === ratio);
   // One render per project at a time, whatever its shape, so the newest of all is what decides.
   const running = list?.find((e) => isLive(e));
   const live = !!running;
@@ -102,6 +102,14 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
     finally { setBusy(false); await refresh(); }
   }
 
+  async function remove(id: string) {
+    if (!window.confirm("Delete this video and its caption files? This cannot be undone.")) return;
+    setBusy(true); setProblem("");
+    try { await api(`/api/exports/${id}`, { method: "DELETE" }); setLinks(null); }
+    catch (e) { setProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
+    finally { setBusy(false); await refresh(); }
+  }
+
   const suffix = ratio === "9:16" ? "" : `-${ratio.replace(":", "x")}`;
   const stale = latest?.status === "done" && exportIsStale({ ratio, docVersion: latest.docVersion, renderKey: links && links.id === latest.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
   return (
@@ -132,6 +140,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
               <a href={links.srtUrl} download={`reelwright-captions${suffix}.srt`}>Captions (SRT)</a>
               <a href={links.vttUrl} download={`reelwright-captions${suffix}.vtt`}>Captions (VTT)</a>
               <button className="secondary" onClick={() => void fetchLinks(latest.id)}>Refresh links</button>
+              <button className="secondary" disabled={busy} onClick={() => void remove(latest.id)}>Delete video</button>
             </>
           ) : <span className="muted">Getting your download links…</span>}
           {linkProblem && <><span className="error" role="alert">{linkProblem}</span>{links?.id !== latest.id && <button className="secondary" onClick={() => { setLinkProblem(""); void fetchLinks(latest.id); }}>Get the links again</button>}</>}

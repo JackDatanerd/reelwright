@@ -188,7 +188,7 @@ describe("export files (section 3)", () => {
     expect(r.status).toBe(410);
     expect(await r.json()).toEqual({ error: "export_expired" });
     expect(w.spends).toHaveLength(0);
-    expect(await w.deps.db.requeueFailedExport(id)).toBeNull();
+    expect(await w.deps.db.requeueFailedExport(id, 0)).toBeNull();
   });
   it("a finished clip records the size of what was made from it", async () => {
     const a = clip({ status: "uploaded" });

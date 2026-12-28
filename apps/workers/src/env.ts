@@ -68,6 +68,8 @@ export interface AssetRow {
   size_bytes: number; status: "uploading" | "uploaded" | "processing" | "ready" | "failed"; ext: "mp4" | "mov" | "webm" | "mp3" | "m4a" | "wav" | "ogg";
   /** Set while the file is being sent in parts (see r2.ts). */
   upload_id?: string | null;
+  /** When the page last worked on an upload in parts. */
+  upload_seen_at?: string | null;
   /** Session 13. Rows from before the migration have none: they are video. */
   kind?: "video" | "audio";
   duration_ms: number | null; width: number | null; height: number | null; fps: number | null; has_audio: boolean | null; error: string | null;
@@ -161,6 +163,7 @@ export interface Db {
   uploadedAssets(before: string, limit: number): Promise<AssetRow[]>;
   /** Clips marked processing that nothing has touched for that long. */
   processingAssets(before: string, limit: number): Promise<AssetRow[]>;
+  /** Removes uploads that began before this and have not been worked on since. */
   deleteAbandonedUploads(createdBefore: string): Promise<void>;
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
   finishDeletion(id: number): Promise<void>;

@@ -18,7 +18,7 @@ import {
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
-import { keepRecovery, readRecovery, type Recovery } from "../../lib/recovery";
+import { dropRecovery, keepRecovery, readRecoveries, type Recovery } from "../../lib/recovery";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { PostScreen } from "./post-screen";
 import { exportIsStale } from "../../lib/publish";
@@ -75,6 +75,11 @@ const SAVE_TEXT: Record<SaveState, string> = {
   conflict: "This project changed in another tab. Reload to continue: your unsaved edits are offered back.",
   rejected: "This change could not be saved. Reload the page: your unsaved edits are offered back.",
 };
+/** The same two, when there is no copy to offer back. */
+const NO_COPY_TEXT: Partial<Record<SaveState, string>> = {
+  conflict: "This project changed in another tab. Reloading loses your unsaved edits: copy what you need first.",
+  rejected: "This change could not be saved, and reloading loses your unsaved edits.",
+};
 /** A refused document can be put right and saved, so say how. By the API's error code. */
 const REFUSED_TEXT: Record<string, string> = {
   document_too_large: "Not saved: the project is full. Remove a video's script (Script tab) or undo your last change.",
@@ -92,6 +97,9 @@ const FONT_TEXT = "The caption font could not be loaded, so captions use a stand
 const code = (e: unknown) => explain(e instanceof ApiError ? e.code : "network");
 /** Autosave gives up on an unanswered request sooner than other calls, to try again. */
 const SAVE_TIMEOUT_MS = 30_000;
+/** A large script over a slow connection takes a while to come down. */
+const LOAD_TIMEOUT_MS = 180_000;
+const newSlot = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const TRANSCRIPT_WAITS_MS = [2000, 5000, 15_000];
 
 export interface PlayRequest { assetId: string; n: number }
@@ -174,39 +182,64 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const saver = useRef<ReturnType<typeof createSaver> | null>(null);
   const path = `/api/projects/${projectId}/document`;
 
-  // Edits this browser kept because the server never got them, offered until restored or discarded.
-  const [recovery, setRecovery] = useState<Recovery | null>(null);
-  const recoveryOpen = useRef(false);
-  recoveryOpen.current = recovery !== null;
+  // Edits this browser kept because the server never got them, offered one at a time until restored or discarded.
+  const [recoveries, setRecoveries] = useState<Recovery[]>([]);
+  const recovery = recoveries[0] ?? null;
+  /** This editor's own place for its copy: it never writes over one that is on offer, or another tab's. */
+  const slot = useRef("");
+  slot.current ||= newSlot();
+  const [noCopy, setNoCopy] = useState(false); // this browser could not keep the unsaved edits
+  const [loadError, setLoadError] = useState("");
+  const [loadFinal, setLoadFinal] = useState(false); // asking again cannot change the answer
+  const loadAgain = useRef<() => void>(() => {});
   useEffect(() => {
-    let live = true;
-    api<{ version: number | null; document: unknown }>(path).then((r) => {
-      if (!live) return;
-      const d = readDocument(r);
-      const found = readRecovery(projectId, d.project);
-      recoveryOpen.current = found !== null;
-      setRecovery(found);
-      saver.current = createSaver(d.saved, (body) => api(path, { method: "PUT", body, timeoutMs: SAVE_TIMEOUT_MS }), setSave, undefined, undefined,
-        // While an offer is on screen, a later save that succeeds must not throw the offered copy away.
-        (unsaved, base) => { if (unsaved || !recoveryOpen.current) keepRecovery(projectId, unsaved, base); });
-      setHistory(createHistory(d.project));
-    }).catch((e) => {
-      if (!live) return;
-      if (!(e instanceof LoadProblem)) { setMsg(e instanceof ApiError && e.status === 401 ? explain(e.code) : "Could not load the script. Reload the page."); return; }
-      setMsg(LOAD_TEXT[e.kind]);
-      if (e.kind === "unreadable") void api<{ savedAt: string | null }>(`${path}/backup`).then((b) => { if (live) setBackupAt(b.savedAt ?? null); }).catch(() => {});
-    });
+    let live = true, loading = false, done = false, tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      clearTimeout(timer);
+      if (loading || done) return;
+      loading = true;
+      try {
+        const r = await api<{ version: number | null; document: unknown }>(path, { timeoutMs: LOAD_TIMEOUT_MS });
+        const d = readDocument(r);
+        const found = await readRecoveries(projectId, d.project);
+        if (!live) return;
+        done = true;
+        setLoadError("");
+        setRecoveries(found);
+        saver.current = createSaver(d.saved, (body) => api(path, { method: "PUT", body, timeoutMs: SAVE_TIMEOUT_MS, sized: true }), setSave, undefined, undefined,
+          (unsaved, base) => void keepRecovery(projectId, slot.current, unsaved, base).then((kept) => setNoCopy(!kept)));
+        setHistory(createHistory(d.project));
+      } catch (e) {
+        if (!live) return;
+        if (e instanceof LoadProblem) {
+          // The file itself is the problem: asking again will not change it.
+          done = true;
+          setLoadFinal(true);
+          setLoadError(LOAD_TEXT[e.kind]);
+          if (e.kind === "unreadable") void api<{ savedAt: string | null }>(`${path}/backup`).then((r) => { if (live) setBackupAt(r.savedAt ?? null); }).catch(() => {});
+          return;
+        }
+        const status = e instanceof ApiError ? e.status : -1;
+        setLoadError(status === 401 ? explain("unauthorized") : "Could not load the script.");
+        // Nothing was wrong with the question: ask again by itself. A missing or unreadable project stays as it is.
+        if (status === 0 || status >= 500 || status === 401 || status === 408 || status === 429) timer = setTimeout(() => void load(), Math.min(30_000, 2000 * 2 ** tries++));
+      } finally { loading = false; }
+    };
+    loadAgain.current = () => void load();
+    void load();
     const warn = (e: BeforeUnloadEvent) => { if (saver.current?.dirty()) { saver.current.stash(); void saver.current.flush(); e.preventDefault(); } };
     // A phone may drop a hidden page without any further word: save, and keep a copy, as soon as it is hidden.
     const hidden = () => { if (document.visibilityState === "hidden") { saver.current?.stash(); void saver.current?.flush(); } else void saver.current?.flush(); };
     const leaving = () => saver.current?.stash();
-    const back = () => void saver.current?.flush();
+    const back = () => { void load(); void saver.current?.flush(); };
     window.addEventListener("beforeunload", warn);
     window.addEventListener("pagehide", leaving);
     window.addEventListener("online", back);
     document.addEventListener("visibilitychange", hidden);
     return () => {
       live = false;
+      clearTimeout(timer);
       window.removeEventListener("beforeunload", warn); window.removeEventListener("pagehide", leaving);
       window.removeEventListener("online", back); document.removeEventListener("visibilitychange", hidden);
       saver.current?.dispose();
@@ -466,16 +499,25 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     } catch (e) { setMsg(code(e)); }
   }, [commitNext]);
 
+  /** The offer has been dealt with: remove its copy and show the next one, if there is one. */
+  const settle = (r: Recovery) => { setRecoveries((list) => list.filter((x) => x.key !== r.key)); void dropRecovery(r.key); };
   /** The kept copy becomes one ordinary edit on top of what the server has: Undo takes it back, autosave sends it. */
   const restoreRecovery = () => {
     const h = histRef.current;
-    if (!h || !recovery) return;
-    recoveryOpen.current = false;
-    setRecovery(null); setPick(null); setClipPick(null); setMsg("");
-    commitNext(h, recovery.project);
+    if (!h || !recovery?.project) return;
+    const offer = recovery, project = recovery.project;
+    setRecoveries((list) => list.filter((x) => x.key !== offer.key)); setPick(null); setClipPick(null); setMsg("");
+    // The old copy goes only once these edits are held under this editor's own name, or the tab could close between.
+    void keepRecovery(projectId, slot.current, project, offer.base).then((kept) => { if (kept) void dropRecovery(offer.key); });
+    commitNext(h, project);
     setTranscriptTry((n) => n + 1); // a transcript newer than the copy joins it again
   };
-  const discardRecovery = () => { recoveryOpen.current = false; setRecovery(null); keepRecovery(projectId, null, null); };
+  const downloadRecovery = (r: Recovery) => {
+    const href = URL.createObjectURL(new Blob([JSON.stringify(r.document)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = href; a.download = "reelwright-unsaved-edits.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  };
 
   const optionsRef = useRef<typeof options>(undefined as never);
   optionsRef.current = options;
@@ -1223,7 +1265,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           : <a className="brand" href="/" title="Back to your projects">Reelwright</a>}
         {name && <span className="name" title={name}>{name}</span>}
         {/* A phone has no room for the save state: it is still announced, and a problem is shown under the bar. */}
-        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{(save === "rejected" && REFUSED_TEXT[saver.current?.refusal() ?? ""]) || SAVE_TEXT[save]}{save === "signedout" && <> <a href="/" target="_blank" rel="noopener">Sign in in a new tab</a>; your changes are kept here.</>}</span>
+        <span className={phone ? (saveClass === "error" ? "error save-problem" : "sr-only") : saveClass} role="status">{(save === "rejected" && REFUSED_TEXT[saver.current?.refusal() ?? ""]) || (noCopy && NO_COPY_TEXT[save]) || SAVE_TEXT[save]}{save === "signedout" && <> <a href="/" target="_blank" rel="noopener">Sign in in a new tab</a>; your changes are kept here.</>}</span>
         {!phone && (
           <div className="seg" role="group" aria-label="View">
             {VIEWS.map((v) => <button key={v.id} aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>)}
@@ -1289,7 +1331,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           )}
           <div hidden={shownLeft !== "script"}>
             <h2>Script</h2>
-            {!history && !msg && <p className="muted">Loading script…</p>}
+            {!history && !loadError && <p className="muted">Loading script…</p>}
+            {!history && loadError && <p className="error" role="alert">{loadError}{!loadFinal && <> <button className="secondary" onClick={() => loadAgain.current()}>Load it again</button></>}</p>}
             {!history && backupAt && <p><button onClick={restoreBackup}>Restore the copy saved {new Date(backupAt).toLocaleString()}</button></p>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
             {history && <ScriptVideos project={history.present} videos={videos} transcribed={transcribed} fullPercent={fullPercent} disabled={!!raw || !!previewing} remove={removeScript} add={(id) => void addScript(id)} />}
@@ -1408,9 +1451,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           )}
           {recovery && history && <p className="warn status-line" role="alert">
             This browser holds edits from {new Date(recovery.at).toLocaleString()} that were never saved.
-            {recovery.base !== (saver.current?.version() ?? null) && " The project has been changed since; restoring replaces those changes (Undo brings them back)."}
-            {" "}<button onClick={restoreRecovery}>Restore them</button> <button className="secondary" onClick={discardRecovery}>Discard</button>
+            {!recovery.project ? <> They cannot be opened here (too large, or made by a newer version). <button onClick={() => downloadRecovery(recovery)}>Download them</button></>
+              : <>
+                {recovery.base !== (saver.current?.version() ?? null) && " The project has been changed since; restoring replaces those changes (Undo brings them back)."}
+                {" "}<button onClick={restoreRecovery}>Restore them</button>
+              </>}
+            {" "}<button className="secondary" onClick={() => settle(recovery)}>Discard</button>
           </p>}
+          {noCopy && save !== "saved" && <p className="error status-line" role="alert">This browser has no room for a copy of your unsaved edits. Keep this tab open until they are saved.</p>}
           {transcriptProblem && <p className="error status-line" role="alert">A transcript could not be loaded. {transcriptProblem} <button className="secondary" onClick={() => { setTranscriptProblem(""); setTranscriptTry((n) => n + 1); }}>Load it again</button></p>}
           {shown && <p className="error status-line" role="alert">{shown}{shown === FONT_TEXT && <> <button className="secondary" onClick={font.retry}>Try the font again</button></>}</p>}
           {note && <p className="muted status-line" role="status">{note}</p>}

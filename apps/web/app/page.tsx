@@ -2,9 +2,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
-import { ApiError, api, explain } from "../lib/api";
+import { ApiError, api, explain, signInState } from "../lib/api";
 import { ThemeSwitch } from "./theme-switch";
-import { clearRecoveries } from "../lib/recovery";
+import { clearRecoveries, dropProjectRecoveries, hasRecoveries } from "../lib/recovery";
 
 interface Project { id: string; name: string; created_at: string }
 
@@ -12,20 +12,33 @@ export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
   const [linkProblem, setLinkProblem] = useState("");
+  // An expired sign-in that cannot be renewed without a connection is not the same as being signed out.
+  const [unreachable, setUnreachable] = useState(false);
   useEffect(() => {
     // Read before the client is made: it takes over the address.
     const failed = linkFailure();
     if (failed) setLinkProblem(failed);
     const sb = supabase();
-    sb.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); }, () => setReady(true));
-    const { data } = sb.auth.onAuthStateChange((_e, s) => setSession(s));
-    return () => data.subscription.unsubscribe();
+    let live = true;
+    const check = async () => {
+      const s = await signInState().catch(() => ({ state: "unreachable" as const }));
+      const session = await sb.auth.getSession().then((r) => r.data.session, () => null);
+      if (!live) return;
+      setSession(session); setUnreachable(s.state === "unreachable"); setReady(true);
+    };
+    void check();
+    const again = () => void check();
+    window.addEventListener("online", again);
+    const { data } = sb.auth.onAuthStateChange((e, s) => { setSession(s); if (s || e === "SIGNED_OUT") setUnreachable(false); });
+    return () => { live = false; window.removeEventListener("online", again); data.subscription.unsubscribe(); };
   }, []);
   if (!ready) return <main className="page"><p className="muted">Loading…</p></main>;
   return (
     <main className="page">
       <div className="row"><h1>Reelwright</h1><span style={{ flex: 1 }} /><ThemeSwitch /></div>
-      {session ? <Projects email={session.user.email ?? ""} /> : <SignIn linkProblem={linkProblem} answered={() => setLinkProblem("")} />}
+      {session ? <Projects email={session.user.email ?? ""} />
+        : unreachable ? <p className="error" role="alert">Sign-in cannot be reached. Check your connection; this page tries again when it returns.</p>
+        : <SignIn linkProblem={linkProblem} answered={() => setLinkProblem("")} />}
     </main>
   );
 }
@@ -108,19 +121,24 @@ function Projects({ email }: { email: string }) {
   async function remove(p: Project) {
     if (!window.confirm(`Delete “${p.name}” with all its clips and exports? This cannot be undone.`)) return;
     const { error } = await supabase().from("projects").delete().eq("id", p.id);
-    if (error) setErr("Could not delete the project."); else await load();
+    if (error) setErr("Could not delete the project."); else { void dropProjectRecoveries(p.id); await load(); }
   }
   async function removeAccount() {
     if (!window.confirm("Delete your account with every project, clip and export? This cannot be undone.")) return;
     try {
       await api("/api/account", { method: "DELETE", body: { confirm: "delete" } });
-      clearRecoveries();
+      await clearRecoveries();
       await supabase().auth.signOut({ scope: "local" });
     } catch (e) { setErr(explain(e instanceof ApiError ? e.code : "network")); }
   }
+  async function signOut() {
+    if (await hasRecoveries() && !window.confirm("This browser holds a copy of edits that may not have been saved. Signing out deletes it. Sign out anyway?")) return;
+    await clearRecoveries();
+    await supabase().auth.signOut();
+  }
   return (
     <>
-      <p className="muted">Signed in as {email} · <button className="secondary" onClick={() => { clearRecoveries(); void supabase().auth.signOut(); }}>Sign out</button></p>
+      <p className="muted">Signed in as {email} · <button className="secondary" onClick={() => void signOut()}>Sign out</button></p>
       <h2>Projects</h2>
       <form onSubmit={create} className="row">
         <input required maxLength={120} placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" />

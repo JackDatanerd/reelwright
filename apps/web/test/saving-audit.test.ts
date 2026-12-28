@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyProject, renderKey, serializeDocument, type Project } from "@reelwright/core";
 import { createSaver, type SaveState } from "../lib/editor";
-import { keepRecovery, readRecovery, clearRecoveries } from "../lib/recovery";
+import { keepRecovery, readRecoveries, clearRecoveries } from "../lib/recovery";
 import { breakWords, exportIsStale } from "../lib/publish";
 
 const session = vi.hoisted(() => ({ token: "old" as string | null, renews: true }));
@@ -197,21 +197,22 @@ describe("uploading in parts", () => {
 
 describe("kept copy of unsaved edits", () => {
   const styled = (n: number) => at(n, { captionStyle: { templateId: "bold", n } });
-  it("is offered only when it differs from what the server has", () => {
-    keepRecovery("p", styled(2), 1);
-    expect(readRecovery("p", styled(2))).toBeNull();
+  const offer = async (server: Project) => (await readRecoveries("p", server))[0] ?? null;
+  it("is offered only when it differs from what the server has", async () => {
+    await keepRecovery("p", "a", styled(2), 1);
+    expect(await offer(styled(2))).toBeNull();
     expect(localStorage.length).toBe(0);
-    keepRecovery("p", styled(2), 1);
-    expect(readRecovery("p", at(1))).toMatchObject({ base: 1, project: { captionStyle: { n: 2 } } });
+    await keepRecovery("p", "a", styled(2), 1);
+    expect(await offer(at(1))).toMatchObject({ base: 1, project: { captionStyle: { n: 2 } } });
   });
-  it("leaves no stale copy when there is no room, and nothing after signing out", () => {
-    keepRecovery("p", styled(2), 1);
+  it("leaves no stale copy when there is no room, and nothing after signing out", async () => {
+    await keepRecovery("p", "a", styled(2), 1);
     const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
-    keepRecovery("p", styled(3), 1);
+    expect(await keepRecovery("p", "a", styled(3), 1)).toBe(false);
     set.mockRestore();
     expect(localStorage.length).toBe(0);
-    keepRecovery("p", styled(2), 1);
-    clearRecoveries();
+    await keepRecovery("p", "a", styled(2), 1);
+    await clearRecoveries();
     expect(localStorage.length).toBe(0);
     expect(serializeDocument(at(1))).toBeTruthy();
   });

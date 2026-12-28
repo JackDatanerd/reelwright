@@ -5,7 +5,7 @@
 // tab or a failure never pays for a second transcription and never repeats finished work. The outside world is passed in, so the
 // waiting logic is testable without a server; `liveDraftDeps` is the real one.
 import { planReframe, type DraftFaces } from "@reelwright/core";
-import { api, ApiError, explain } from "./api";
+import { api, ApiError, explain, signInState } from "./api";
 import { findFaces, liveDeps, type FacesDeps } from "./faces";
 import { shareOf } from "./reframe";
 import { supabase } from "./supabase";
@@ -53,7 +53,10 @@ async function transcript(asset: DraftAsset, params: DraftParams, d: DraftDeps, 
     if (stop.cancelled) break;
     if (d.now() - t0 > TRANSCRIBE_GIVE_UP_MS) return DRAFT_TEXT.slow;
     let s: Awaited<ReturnType<DraftDeps["transcriptJob"]>>;
-    try { s = await d.transcriptJob(asset.id); } catch { continue; } // a blip: ask again
+    try { s = await d.transcriptJob(asset.id); } catch (e) {
+      if (codeOf(e) === "unauthorized") return explain("unauthorized");
+      continue; // a blip: ask again
+    }
     if (!s) continue;
     if (s.status === "failed") return explain(s.error ?? "");
     if (s.status === "done") {
@@ -92,6 +95,8 @@ export const liveDraftDeps: DraftDeps = {
   async transcriptJob(assetId) {
     const r = await supabase().from("jobs").select("status,error").eq("asset_id", assetId).eq("kind", "transcribe").order("created_at", { ascending: false }).limit(1);
     const row = (r.data ?? [])[0] as { status: string; error: string | null } | undefined;
+    // Signed out, the database answers "no rows": say so rather than wait for a job that cannot be seen.
+    if (!row && (await signInState()).state === "out") throw new ApiError(401, "unauthorized");
     return row ?? null;
   },
   faces: liveDeps,

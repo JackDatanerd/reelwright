@@ -128,3 +128,20 @@ describe("storage: uploads in parts (S3 calls)", () => {
     expect(u.searchParams.get("X-Amz-SignedHeaders")).toContain("content-length");
   });
 });
+
+describe("an upload still being sent", () => {
+  it("is noted each time the page works on it, so the sweeper can tell it from an abandoned one", async () => {
+    const { body } = await start();
+    const asset = () => w.assets.find((a) => a.id === body.assetId)!;
+    expect(asset().upload_seen_at ?? null).toBeNull();
+    await call("GET", `/api/assets/${body.assetId}/upload`, U1);
+    const first = asset().upload_seen_at;
+    expect(first).toBeTruthy();
+    asset().upload_seen_at = null;
+    await call("POST", `/api/assets/${body.assetId}/parts`, U1, { numbers: [1] });
+    expect(asset().upload_seen_at).toBeTruthy();
+    asset().upload_seen_at = null;
+    await call("GET", `/api/assets/${body.assetId}/upload`, U2); // not theirs: nothing is noted
+    expect(asset().upload_seen_at).toBeNull();
+  });
+});

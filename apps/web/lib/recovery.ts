@@ -1,40 +1,168 @@
-// A copy, in this browser, of edits the server does not have yet: a closed tab, a refused save or a change made in
-// another tab must not throw work away. The editor offers it back the next time the project is opened.
+// Copies, in this browser, of edits the server does not have yet: a closed tab, a refused save or a change made in
+// another tab must not throw work away. The editor offers them back the next time the project is opened.
+//
+// Every open editor writes to a slot of its own, so it can never overwrite or delete a copy that is on offer, or one
+// another tab made. A copy goes to localStorage (written at once, even while the page is closing); one too large for
+// that goes to IndexedDB.
 import { parseDocument, serializeDocument, unknownFields, type Project } from "@reelwright/core";
 
 const PREFIX = "rw-recovery:";
-export interface Recovery { project: Project; base: number | null; at: number }
 
-/** null removes the copy. */
-export function keepRecovery(projectId: string, project: Project | null, base: number | null, now = Date.now()): void {
+export interface Recovery {
+  /** Where it is stored: hand it to `dropRecovery` once it has been dealt with. */
+  key: string;
+  base: number | null;
+  at: number;
+  /** null = this page cannot open it (too large, or not valid). It is kept, and can be downloaded. */
+  project: Project | null;
+  document: unknown;
+}
+
+export interface BigStore {
+  put(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+  entries(): Promise<[string, string][]>;
+}
+
+function indexedStore(): BigStore | null {
+  if (typeof indexedDB === "undefined") return null;
+  let opened: Promise<IDBDatabase> | null = null;
+  const open = () => opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const r = indexedDB.open("reelwright", 1);
+    const slow = setTimeout(() => reject(new Error("idb_slow")), 3000); // never hold up opening the editor
+    r.onupgradeneeded = () => r.result.createObjectStore("recovery");
+    r.onsuccess = () => { clearTimeout(slow); r.result.onversionchange = () => r.result.close(); resolve(r.result); };
+    r.onerror = () => { clearTimeout(slow); reject(r.error); };
+  }).catch((e: unknown) => { opened = null; throw e; });
+  const run = async <T>(mode: IDBTransactionMode, ask: (s: IDBObjectStore) => () => T): Promise<T> => {
+    const db = await open();
+    return new Promise<T>((resolve, reject) => {
+      const tx = db.transaction("recovery", mode);
+      const result = ask(tx.objectStore("recovery"));
+      // A browser store that never answers must not leave the editor, or signing out, waiting for ever.
+      const slow = setTimeout(() => { reject(new Error("idb_slow")); try { tx.abort(); } catch { /* already over */ } }, 10_000);
+      tx.oncomplete = () => { clearTimeout(slow); resolve(result()); };
+      tx.onerror = tx.onabort = () => { clearTimeout(slow); reject(tx.error); };
+    });
+  };
+  return {
+    put: (k, v) => run("readwrite", (s) => { s.put(v, k); return () => {}; }),
+    delete: (k) => run("readwrite", (s) => { s.delete(k); return () => {}; }),
+    entries: () => run("readonly", (s) => {
+      const keys = s.getAllKeys(), values = s.getAll();
+      return () => keys.result.map((k, i) => [String(k), String(values.result[i])] as [string, string]);
+    }),
+  };
+}
+
+let big: BigStore | null | undefined;
+const bigStore = () => (big === undefined ? (big = indexedStore()) : big);
+/** For tests. */
+export const setBigStore = (s: BigStore | null | undefined): void => { big = s; };
+
+/** One thing at a time, in the order asked, so a late write cannot bring back a copy that was removed after it. */
+let queue: Promise<unknown> = Promise.resolve();
+const inTurn = <T>(run: () => Promise<T>): Promise<T> => {
+  const next = queue.then(run, run);
+  queue = next.catch(() => {});
+  return next;
+};
+
+export const recoveryKey = (projectId: string, slot: string): string => `${PREFIX}${projectId}:${slot}`;
+/** Copies of one project; the key without a slot is what earlier versions of the page wrote. */
+const ofProject = (projectId: string) => (k: string) => k === PREFIX + projectId || k.startsWith(`${PREFIX}${projectId}:`);
+const anyCopy = (k: string) => k.startsWith(PREFIX);
+
+const localKeys = (): string[] => { try { return Object.keys(localStorage); } catch { return []; } };
+const localRemove = (k: string) => { try { localStorage.removeItem(k); } catch { /* no storage */ } };
+
+export function dropRecovery(key: string): Promise<void> {
+  localRemove(key);
+  return inTurn(async () => { await bigStore()?.delete(key); }).catch(() => {});
+}
+
+/**
+ * Keep this editor's copy (null removes it). Resolves to false when this browser could not keep it, so the person can
+ * be told. The localStorage write happens before this returns.
+ */
+export function keepRecovery(projectId: string, slot: string, project: Project | null, base: number | null, now = Date.now()): Promise<boolean> {
+  const key = recoveryKey(projectId, slot);
+  if (!project) return dropRecovery(key).then(() => true);
+  const value = JSON.stringify({ base, at: now, document: serializeDocument(project) });
   try {
-    if (!project) localStorage.removeItem(PREFIX + projectId);
-    else localStorage.setItem(PREFIX + projectId, JSON.stringify({ base, at: now, document: serializeDocument(project) }));
+    localStorage.setItem(key, value);
+    return inTurn(async () => { await bigStore()?.delete(key); }).then(() => true, () => true);
   } catch {
-    // No room (or no storage): an older copy would be offered as if it were the latest, so take it away.
-    try { localStorage.removeItem(PREFIX + projectId); } catch { /* no storage at all */ }
+    // No room (or no storage): an older copy must not be offered as if it were the latest.
+    localRemove(key);
+    return inTurn(async () => {
+      const store = bigStore();
+      if (!store) return false;
+      try { await store.put(key, value); return true; } catch { await store.delete(key).catch(() => {}); return false; }
+    }).catch(() => false);
   }
 }
 
-const content = (p: Project) => JSON.stringify(serializeDocument({ ...p, version: 0 }));
+/** Equal for equal content, whatever order the keys are in (the database does not keep it). */
+function stable(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+  if (typeof v === "object" && v !== null) {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stable(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+const content = (p: Project) => stable(serializeDocument({ ...p, version: 0 }));
 
-/** The copy worth offering over what the server has, or null. A copy that says the same is dropped. */
-export function readRecovery(projectId: string, server: Project): Recovery | null {
-  try {
-    const raw = localStorage.getItem(PREFIX + projectId);
-    if (!raw) return null;
-    const v = JSON.parse(raw) as { base: number | null; at: number; document: unknown };
-    if (unknownFields(v.document).length) return null; // kept for the newer page that can read it
-    const parsed = parseDocument(v.document);
-    if (parsed.ok && content(parsed.project) !== content(server)) return { project: parsed.project, base: v.base, at: v.at };
-    localStorage.removeItem(PREFIX + projectId);
-  } catch { /* an unreadable copy is no copy */ }
-  return null;
+async function stored(wanted: (key: string) => boolean): Promise<Map<string, string[]>> {
+  const found = new Map<string, string[]>();
+  const add = (k: string, v: string | null) => { if (v !== null) found.set(k, [...(found.get(k) ?? []), v]); };
+  for (const k of localKeys().filter(wanted)) { try { add(k, localStorage.getItem(k)); } catch { /* no storage */ } }
+  const more = await inTurn(async () => (await bigStore()?.entries()) ?? []).catch(() => []);
+  for (const [k, v] of more) if (wanted(k)) add(k, v);
+  return found;
 }
 
+/** The copies worth offering over what the server has, newest first. One that says nothing new is removed. */
+export async function readRecoveries(projectId: string, server: Project): Promise<Recovery[]> {
+  const all: Recovery[] = [];
+  for (const [key, values] of await stored(ofProject(projectId))) {
+    let best: { base: number | null; at: number; document: unknown } | null = null;
+    for (const raw of values) {
+      try {
+        const v = JSON.parse(raw) as { base: number | null; at: number; document: unknown };
+        if (v && typeof v === "object" && v.document !== undefined && (!best || v.at > best.at)) best = v;
+      } catch { /* cut short: there is nothing in it to offer */ }
+    }
+    if (!best) { await dropRecovery(key); continue; }
+    if (unknownFields(best.document).length) continue; // kept for the newer page that can read it
+    const parsed = parseDocument(best.document);
+    all.push({ key, base: best.base, at: best.at, document: best.document, project: parsed.ok ? parsed.project : null });
+  }
+  all.sort((a, b) => b.at - a.at);
+  const seen = new Set([content(server)]);
+  const offers: Recovery[] = [];
+  for (const r of all) {
+    if (r.project) {
+      const c = content(r.project);
+      if (seen.has(c)) { await dropRecovery(r.key); continue; }
+      seen.add(c);
+    }
+    offers.push(r);
+  }
+  return offers;
+}
+
+export const hasRecoveries = async (): Promise<boolean> => (await stored(anyCopy)).size > 0;
+
+async function dropAll(wanted: (key: string) => boolean): Promise<void> {
+  await Promise.all([...(await stored(wanted)).keys()].map(dropRecovery));
+}
+/** A deleted project's copies can never be restored. */
+export const dropProjectRecoveries = (projectId: string): Promise<void> => dropAll(ofProject(projectId));
+
 /** Signing out, or deleting the account: nothing of the person's stays behind. */
-export function clearRecoveries(): void {
-  try {
-    for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX) || k.startsWith("rw-upload:")) localStorage.removeItem(k);
-  } catch { /* no storage */ }
+export async function clearRecoveries(): Promise<void> {
+  for (const k of localKeys()) if (anyCopy(k) || k.startsWith("rw-upload:")) localRemove(k);
+  await dropAll(anyCopy);
 }

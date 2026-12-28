@@ -1,4 +1,5 @@
 // Session 14: the web side of reframe, as plain functions so they can be tested without a browser.
+import { COMMON_TEXT } from "./common-errors";
 import { RATIO_SIZE, X_SCALE, cropHeightShare, cropWidthShare, objectPositionPercent, pathAt, pathYAt, type Ratio, type ReframeKey } from "@reelwright/core";
 
 /** The size a 9:16 export fills; the preview stage has the shape of the chosen ratio (core's RATIO_SIZE). */
@@ -64,4 +65,4 @@ export const FACES_ERROR_TEXT: Record<string, string> = {
   cancelled: "Finding faces was stopped. Press Auto-reframe to try again.",
   network: "Network error. Check your connection and try again.",
 };
-export const facesError = (code: string): string => FACES_ERROR_TEXT[code] ?? "Something went wrong finding faces. Try again.";
+export const facesError = (code: string): string => FACES_ERROR_TEXT[code] ?? COMMON_TEXT[code] ?? "Something went wrong finding faces. Try again.";

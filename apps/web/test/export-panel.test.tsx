@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api";
 import { EXPORT_ERROR_TEXT, explainExport, formatBytes, statusText, type ExportView } from "../lib/exports";
@@ -40,6 +40,17 @@ describe("export panel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Check again" })).toBeNull());
     expect(lists).toBe(2);
+  });
+
+  it("reads a list that did not get through again by itself", async () => {
+    vi.useFakeTimers();
+    try {
+      let lists = 0;
+      world.handler = (c) => (c.path === "/api/projects/p/exports" ? (lists++ === 0 ? new ApiError(503, "network") : { exports: [] }) : {});
+      await act(async () => { await panel(); });
+      await act(() => vi.advanceTimersByTimeAsync(11_000));
+      expect([lists, screen.queryByRole("button", { name: "Check again" })]).toEqual([2, null]);
+    } finally { vi.useRealTimers(); }
   });
 
   it("is off, with the reason shown, until everything is saved", async () => {

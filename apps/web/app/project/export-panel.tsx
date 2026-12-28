@@ -31,6 +31,9 @@ export interface ExportPanelProps {
   warning?: { text: string; fix?: { label: string; run: () => void } } | null;
 }
 
+/** A list that could not be read is asked for again this often. */
+const LIST_RETRY_MS = 10_000;
+
 /** Start an export of the saved project, watch it, and download the video, SRT and VTT. */
 export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16", keyNow, onDone, warning = null }: ExportPanelProps) {
   const [list, setList] = useState<ExportView[] | null>(null);
@@ -55,11 +58,13 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   // One render per project at a time, whatever its shape, so the newest of all is what decides.
   const running = list?.find((e) => isLive(e));
   const live = !!running;
+  // A list that could not be read is read again, or a running export would never be followed.
   useEffect(() => {
-    if (!live) return;
-    const t = setInterval(() => void refresh(), pollMs);
+    if (!live && !listProblem) return;
+    // (Slowly while nothing is known to be running: there is a button for someone who is waiting.)
+    const t = setInterval(() => void refresh(), live ? pollMs : Math.max(pollMs, LIST_RETRY_MS));
     return () => clearInterval(t);
-  }, [live, refresh, pollMs]);
+  }, [live, listProblem, refresh, pollMs]);
 
   const fetchLinks = useCallback(async (id: string) => {
     try {

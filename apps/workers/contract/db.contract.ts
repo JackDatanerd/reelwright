@@ -270,6 +270,16 @@ describe("every other request", () => {
     expect(await db.deleteAsset(up)).toBe("deleted");
   });
 
+  it("sweeps an upload nobody is working on, and leaves one that is being continued", async () => {
+    const owned = (await web(tokenA, "projects", "POST", { name: "uploads" })).body as { id: string }[];
+    const make = (id: string, seen: string) => sql(`insert into public.assets (id, project_id, owner_id, filename, ext, content_type, size_bytes, status, created_at, upload_seen_at)
+      values ('${id}', '${owned[0]!.id}', '${A}', 'a.mp4', 'mp4', 'video/mp4', 10, 'uploading', now() - interval '2 days', ${seen})`);
+    const old = "c0000000-0000-4000-8000-000000000001", stopped = "c0000000-0000-4000-8000-000000000002", going = "c0000000-0000-4000-8000-000000000003";
+    make(old, "null"); make(stopped, "now() - interval '2 days'"); make(going, "now()");
+    await db.deleteAbandonedUploads(new Date(Date.now() - 86_400_000).toISOString());
+    expect(sql(`select id from public.assets where project_id = '${owned[0]!.id}'`)).toBe(going);
+  });
+
   it("serves the browser's own queries under row-level security", async () => {
     const made = await web(tokenA, "projects", "POST", { name: "mine" });
     expect(made.status).toBe(201);

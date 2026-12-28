@@ -1,3 +1,19 @@
+# Web saving and data (audit of Section 15, round 2)
+
+ONE MIGRATION, run it first: `20270106000100_upload_activity.sql`. Then the API Worker, then the web app.
+
+Fixed: an offered copy of unsaved edits could be written over before it was restored; a second tab could remove the
+first one's copy; a finished upload was forgotten (or deleted) when the last call failed for a passing reason; offline
+with an expired sign-in read as signed out; Cancel was ignored while an upload was being set up, waiting or finishing;
+an identical copy was offered as unsaved; a large save gave up after 30 s on a slow line; the export list, results
+errors, a bad project link and two signed-out waits said the wrong thing or nothing; a copy that cannot be opened was
+deleted; the sweeper could delete an upload that was being continued (Section 4).
+
+Added: copies too large for localStorage go to IndexedDB, and the editor says when neither can hold one; the script load
+is retried; signing out asks before deleting unsaved copies.
+
+Not verified: real Supabase and R2; a real phone (whether choosing the same video again on an iPhone resumes).
+
 # Timeline and cuts (audit of Section 9, round 2)
 
 No migration. Redeploy the web app (core changed, so the API Worker and media-worker images as usual too).

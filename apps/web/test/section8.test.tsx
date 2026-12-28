@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { addTranscript, buildTokens, emptyProject, serializeDocument, setPublish } from "@reelwright/core";
 import { LoadProblem, readDocument } from "../lib/editor";
 
@@ -21,19 +21,18 @@ describe("opening a saved project", () => {
 });
 
 describe("the copy kept in this browser", () => {
-  const store = new Map<string, string>();
-  beforeEach(() => {
-    store.clear();
-    Object.assign(globalThis, { localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) } });
-  });
   it("is kept, not offered, when a newer version wrote it", async () => {
-    const { keepRecovery, readRecovery } = await import("../lib/recovery");
-    keepRecovery("p", setPublish(project, { title: "mine" }), 1);
-    const key = "rw-recovery:p";
-    const v = JSON.parse(store.get(key)!) as { document: { project: Record<string, unknown> } };
+    const stored = new Map<string, string>();
+    Object.assign(globalThis, { localStorage: new Proxy({
+      getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k),
+    }, { ownKeys: () => [...stored.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }) });
+    const { keepRecovery, readRecoveries, recoveryKey } = await import("../lib/recovery");
+    await keepRecovery("p", "a", setPublish(project, { title: "mine" }), 1);
+    const key = recoveryKey("p", "a");
+    const v = JSON.parse(stored.get(key)!) as { document: { project: Record<string, unknown> } };
     v.document.project.stickers = [];
-    store.set(key, JSON.stringify(v));
-    expect(readRecovery("p", project)).toBeNull();
-    expect(store.has(key)).toBe(true);
+    stored.set(key, JSON.stringify(v));
+    expect(await readRecoveries("p", project)).toEqual([]);
+    expect(stored.has(key)).toBe(true);
   });
 });

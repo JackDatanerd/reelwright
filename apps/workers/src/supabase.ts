@@ -95,7 +95,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=*&limit=${limit}`); },
     async uploadedAssets(before, limit) { return list(`assets?status=eq.uploaded&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
     async processingAssets(before, limit) { return list(`assets?status=eq.processing&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
-    async deleteAbandonedUploads(before) { await remove(`assets?status=eq.uploading&created_at=lt.${enc(before)}`); },
+    async deleteAbandonedUploads(before) { await remove(`assets?status=eq.uploading&created_at=lt.${enc(before)}&or=(upload_seen_at.is.null,upload_seen_at.lt.${enc(before)})`); },
     async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix&limit=${limit}`); },
     async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
     async pruneExports(supersededBefore, failedBefore, limit) {

@@ -2,7 +2,7 @@
 // Session 14: ask for the faces of a clip, wait for the job, read the track. The outside world is passed in, so the
 // waiting logic is testable without a server; `liveDeps` is the real one.
 import { parseFaceTrack, type FaceTrack } from "@reelwright/core";
-import { api, ApiError } from "./api";
+import { api, ApiError, signInState } from "./api";
 import { supabase } from "./supabase";
 import { REFRAME_TEXT, facesError } from "./reframe";
 
@@ -49,7 +49,10 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
     if (stop.cancelled) break;
     if (d.now() - t0 > FACES_GIVE_UP_MS) return { ok: false, text: REFRAME_TEXT.slow };
     let s: Awaited<ReturnType<FacesDeps["jobState"]>>;
-    try { s = await d.jobState(assetId); } catch { continue; } // a blip: ask again
+    try { s = await d.jobState(assetId); } catch (e) {
+      if (codeOf(e) === "unauthorized") return { ok: false, text: facesError("unauthorized") };
+      continue; // a blip: ask again
+    }
     if (!s) continue;
     if (s.status === "done") return read();
     if (s.status === "failed") return { ok: false, text: facesError(s.error ?? "") };
@@ -65,6 +68,7 @@ export const liveDeps: FacesDeps = {
   async jobState(assetId) {
     const r = await supabase().from("jobs").select("status,error").eq("asset_id", assetId).eq("kind", "faces").order("created_at", { ascending: false }).limit(1);
     const row = (r.data ?? [])[0] as { status: string; error: string | null } | undefined;
+    if (!row && (await signInState()).state === "out") throw new ApiError(401, "unauthorized");
     return row ?? null;
   },
   async cancel(assetId) {

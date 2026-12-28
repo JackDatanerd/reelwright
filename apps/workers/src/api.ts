@@ -108,12 +108,16 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (asset.status !== "uploading" || !asset.upload_id) return "not_uploading" as const;
     return { asset, uploadId: asset.upload_id, key: keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext) };
   };
+  /** Still being worked on: the sweeper leaves it alone. (A failure here must not stop the upload.) */
+  const stillSending = (d: Deps, assetId: string) => d.db.updateAsset(assetId, { upload_seen_at: new Date(d.now()).toISOString() })
+    .catch((e: unknown) => console.error("upload activity", e instanceof Error ? e.message : "unknown"));
 
   // Which parts have arrived, to continue an upload.
   app.get("/api/assets/:assetId/upload", async (c) => {
     const d = getDeps();
     const u = await unfinished(d, c.get("token"), c.get("userId"), c.req.param("assetId"));
     if (typeof u === "string") return c.json({ error: u }, u === "not_found" ? 404 : 409);
+    await stillSending(d, u.asset.id);
     const size = u.asset.size_bytes;
     let parts = await d.storage.listParts(u.key, u.uploadId);
     if (!parts) {
@@ -139,6 +143,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const total = partCount(u.asset.size_bytes);
     if (!Array.isArray(numbers) || numbers.length === 0 || numbers.length > LIMITS.maxPartsPerRequest
       || !numbers.every((n) => Number.isInteger(n) && n >= 1 && n <= total)) return c.json({ error: "bad_request" }, 400);
+    await stillSending(d, u.asset.id);
     const urls: Record<number, string> = {};
     for (const n of numbers as number[]) urls[n] = await d.storage.presignPart(u.key, u.uploadId, n, partSize(u.asset.size_bytes, n), LIMITS.presignTtlSec);
     return c.json({ urls });

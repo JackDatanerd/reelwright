@@ -126,7 +126,7 @@ export function makeWorld() {
     async staleExports() { return exportRows.filter((e) => stale.has(e.id) && (e.status === "queued" || e.status === "running")).map((e) => ({ ...e })); },
     async uploadedAssets() { return assets.filter((a) => a.status === "uploaded" && stale.has(a.id)); },
     async processingAssets() { return assets.filter((a) => a.status === "processing" && stale.has(a.id)); },
-    async deleteAbandonedUploads() { for (let i = assets.length - 1; i >= 0; i--) if (assets[i]!.status === "uploading" && stale.has(assets[i]!.id)) assets.splice(i, 1); },
+    async deleteAbandonedUploads(before) { for (let i = assets.length - 1; i >= 0; i--) if (assets[i]!.status === "uploading" && stale.has(assets[i]!.id) && !((assets[i]!.upload_seen_at ?? "") >= before)) assets.splice(i, 1); },
     async dueDeletions() { return deletions.map((x) => ({ ...x })); },
     async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
     async deleteUsageBefore() {},

@@ -2,7 +2,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
-import { ApiError, api, explain } from "../../lib/api";
+import { ApiError, api, explain, signInState } from "../../lib/api";
 import { UploadStopped, uploadFile } from "../../lib/upload";
 import { Editor, type DraftRequest, type PlayRequest } from "./editor";
 import { DRAFT_TEXT, liveDraftDeps, prepareDraft, type DraftStage } from "../../lib/draft";
@@ -47,8 +47,8 @@ function Inner() {
   const load = useCallback(async () => {
     const sb = supabase();
     // Signed out, row-level security answers "no rows" rather than an error: that is not a missing project.
-    const session = await sb.auth.getSession();
-    if (!session.data.session) { setLoadProblem("signed_out"); return; }
+    const session = await signInState();
+    if (session.state !== "in") { setLoadProblem(session.state === "out" ? "signed_out" : "network"); return; }
     const p = await sb.from("projects").select("name").eq("id", id).maybeSingle();
     // 22P02: the address does not hold an id at all, so there is nothing to try again.
     if (p.error) { setLoadProblem((p.error as { code?: string }).code === "22P02" ? "gone" : "network"); return; }

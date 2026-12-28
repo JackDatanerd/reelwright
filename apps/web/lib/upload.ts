@@ -18,11 +18,24 @@ export interface UploadHooks {
   sleep?: (ms: number) => Promise<void>;
 }
 
+/** The call, given up on as soon as the person cancels. (The request itself may still finish.) */
+function orStop<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new ApiError(0, "cancelled"));
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+    if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
+  });
+}
+
+/** A request that may work if sent again: no answer, the server failed, or asked to come back. */
+const passing = (status: number) => status === 0 || status >= 500 || status === 408 || status === 429;
+
 /** Repeats a call that did not get through (no connection, or the server failed). */
 export async function retrying<T>(call: () => Promise<T>, tries = 3, sleep: (ms: number) => Promise<void> = wait): Promise<T> {
   for (let n = 1; ; n++) {
     try { return await call(); } catch (e) {
-      if (n >= tries || (e instanceof ApiError && e.status !== 0 && e.status < 500)) throw e;
+      if (n >= tries || (e instanceof ApiError && !passing(e.status))) throw e;
       await sleep(1000 * n);
     }
   }
@@ -67,11 +80,12 @@ async function sendParts(assetId: string, file: File, state: Parts, hooks: Uploa
   const stop = new AbortController();
   const cancel = () => stop.abort();
   hooks.signal?.addEventListener("abort", cancel);
+  if (hooks.signal?.aborted) cancel(); // cancelled before there was anything to listen
   async function one(n: number): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       throwIfCancelled(stop.signal);
       try {
-        const url = await linkFor(n);
+        const url = await orStop(linkFor(n), stop.signal);
         await putFile(url, file.slice((n - 1) * state.partSize, (n - 1) * state.partSize + sizeOf(n)), {}, (f) => { moving.set(n, f * sizeOf(n)); report(); }, stop.signal);
         moving.delete(n); sent += sizeOf(n); report();
         return;
@@ -81,7 +95,7 @@ async function sendParts(assetId: string, file: File, state: Parts, hooks: Uploa
         const status = e instanceof ApiError ? e.status : 0;
         const final = stop.signal.aborted || status === 404 || status === 409 || status === 401;
         if (final || attempt >= PART_WAITS_MS.length) throw e;
-        await sleep(PART_WAITS_MS[attempt]!);
+        await orStop(sleep(PART_WAITS_MS[attempt]!), stop.signal);
       }
     }
   }
@@ -102,6 +116,9 @@ const complete = (assetId: string, hooks: UploadHooks) =>
 /** A file that will not be sent must not keep its space. (If this fails too, it is cleared after a day.) */
 const discard = (assetId: string) => api(`/api/assets/${assetId}`, { method: "DELETE" }).catch(() => {});
 
+/** The server's word that this upload can never be finished: there is nothing to keep. */
+const HOPELESS = new Set(["size_mismatch", "upload_missing", "not_found"]);
+
 /**
  * The unfinished upload of this very file, "done" when it had in fact arrived, or null when it has to start from the
  * beginning.
@@ -118,9 +135,14 @@ async function unfinished(key: string, file: File): Promise<{ assetId: string; s
     if (!["not_found", "not_uploading", "upload_missing"].includes(code)) throw e;
     if (code === "upload_missing") await discard(assetId);
     if (code === "not_uploading") {
-      // It arrived and only the answer was lost: sending it again would make a second copy.
-      const { status } = await api<{ status: string }>(`/api/assets/${assetId}/complete`, { method: "POST" });
-      if (status !== "failed") { stored.remove(key); return "done"; }
+      // It arrived and only the answer was lost (or it went in one piece): sending it again would make a second copy.
+      try {
+        const { status } = await api<{ status: string }>(`/api/assets/${assetId}/complete`, { method: "POST" });
+        if (status !== "failed") { stored.remove(key); return "done"; }
+      } catch (e2) {
+        if (!(e2 instanceof ApiError && HOPELESS.has(e2.code))) throw e2;
+        await discard(assetId); // it never arrived
+      }
     }
   }
   stored.remove(key);
@@ -135,20 +157,27 @@ export class UploadStopped extends ApiError {
 /** Upload one file into a project and hand it to processing. Throws ApiError. */
 export async function uploadFile(projectId: string, file: File, contentType: string, hooks: UploadHooks): Promise<void> {
   const key = resumeKey(projectId, file);
-  let assetId = "";
-  let inParts = false;
+  let assetId = stored.get(key) ?? "";
+  let inParts = false, created = false;
+  const giveUp = async () => { if (assetId) await discard(assetId); stored.remove(key); };
   try {
     let found = await unfinished(key, file);
     if (found === "done") return;
     if (!found) {
+      assetId = "";
       throwIfCancelled(hooks.signal);
       const u = await api<{ assetId: string; uploadUrl?: string; headers?: Record<string, string>; multipart?: { partSize: number; parts: number } }>(
         `/api/projects/${projectId}/uploads`, { method: "POST", body: { filename: file.name, contentType, size: file.size, resumable: true } });
-      assetId = u.assetId;
+      assetId = u.assetId; created = true;
+      // In parts, the record is made now, to continue from. In one piece only once the file has arrived: until then
+      // another tab choosing this file must not find it, take it for a lost one and remove it.
+      if (u.multipart) stored.set(key, assetId); else stored.remove(key);
       hooks.onAsset?.(assetId);
-      if (u.multipart) { stored.set(key, assetId); found = { assetId, state: { ...u.multipart, done: [] } }; }
+      throwIfCancelled(hooks.signal);
+      if (u.multipart) found = { assetId, state: { ...u.multipart, done: [] } };
       else {
         await putFile(u.uploadUrl!, file, u.headers ?? {}, hooks.onProgress, hooks.signal);
+        stored.set(key, assetId);
         throwIfCancelled(hooks.signal);
       }
     }
@@ -159,17 +188,19 @@ export async function uploadFile(projectId: string, file: File, contentType: str
       throwIfCancelled(hooks.signal);
     }
   } catch (e) {
-    const err = e instanceof ApiError ? e : new ApiError(0, "network");
-    if (err.code === "cancelled" || (assetId && !inParts)) { if (assetId) await discard(assetId); stored.remove(key); throw err; }
+    const err = hooks.signal?.aborted ? new ApiError(0, "cancelled") : e instanceof ApiError ? e : new ApiError(0, "network");
+    // Cancelled, or a file sent in one piece that did not arrive: nothing worth keeping.
+    // Only what this call made, or found still unfinished, may be removed: a recorded upload that is only being asked
+    // about may well be a finished clip.
+    if (inParts ? err.code === "cancelled" : created) { await giveUp(); throw err; }
     throw inParts ? new UploadStopped(err) : err;
   }
-  // The file is up. A lost answer here must not strand it, and the call is safe to repeat.
-  try { await complete(assetId, hooks); } catch (e) {
+  // The file is up. Only the server saying it can never be used throws it away; anything else (no answer, signed out,
+  // too busy) keeps it, and choosing the same file again finishes the job.
+  try { await orStop(complete(assetId, hooks), hooks.signal); } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(0, "network");
-    if (inParts && (err.status === 0 || err.status >= 500 || err.code === "upload_incomplete")) throw new UploadStopped(err);
-    stored.remove(key);
-    await discard(assetId);
-    throw err;
+    if (err.code === "cancelled" || HOPELESS.has(err.code)) { await giveUp(); throw err; }
+    throw new UploadStopped(err);
   }
   stored.remove(key);
 }

@@ -15,7 +15,7 @@ const PROBLEM: Record<string, string> = {
   not_postable: "Choose a finished 9:16 export.",
   network: "Network error. Check your connection and try again.",
 };
-const explain = (e: unknown) => PROBLEM[e instanceof ApiError ? e.code : "network"] ?? "Something went wrong. Try again.";
+const explain = (e: unknown) => { const c = e instanceof ApiError ? e.code : "network"; return PROBLEM[c] ?? explainCode(c); };
 const two = (n: number) => String(n).padStart(2, "0");
 const day = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 /** In the person's own time, not the server's. */

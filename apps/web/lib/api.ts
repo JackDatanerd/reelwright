@@ -7,10 +7,23 @@ export class ApiError extends Error {
   constructor(public status: number, public code: string) { super(code); }
 }
 
+type AuthProblem = { name?: string } | null | undefined;
+/** The sign-in server could not be asked (no connection, or it failed). That is not being signed out. */
+const unanswered = (e: AuthProblem) => e?.name === "AuthRetryableFetchError";
+
+export type SignIn = { state: "in"; token: string } | { state: "out" } | { state: "unreachable" };
+
+/** Where the sign-in stands. An expired one that cannot be renewed for lack of a connection is still there. */
+export async function signInState(): Promise<SignIn> {
+  const { data, error } = await supabase().auth.getSession();
+  if (data.session) return { state: "in", token: data.session.access_token };
+  return { state: unanswered(error) ? "unreachable" : "out" };
+}
+
 async function token(): Promise<string> {
-  const { data } = await supabase().auth.getSession();
-  if (!data.session) throw new ApiError(401, "unauthorized");
-  return data.session.access_token;
+  const s = await signInState();
+  if (s.state === "in") return s.token;
+  throw s.state === "out" ? new ApiError(401, "unauthorized") : new ApiError(0, "network");
 }
 
 export const REQUEST_TIMEOUT_MS = 60_000;
@@ -36,8 +49,9 @@ export async function send<T>(path: string, init: { method: string; contentType:
       throw e instanceof ApiError ? e : new ApiError(0, "network");
     } finally { clearTimeout(timer); }
     if (res.status === 401 && !again) {
-      const renewed = await supabase().auth.refreshSession().then((r) => !!r.data.session, () => false);
-      if (renewed) continue;
+      const renewed = await supabase().auth.refreshSession().catch(() => null);
+      if (renewed?.data.session) continue;
+      if (!renewed || unanswered(renewed.error)) throw new ApiError(0, "network");
     }
     if (!res.ok) throw new ApiError(res.status, (json as { error?: string } | undefined)?.error ?? "error");
     // A "success" that is not ours (a captive portal, a cut-off reply) must not count as done.
@@ -46,11 +60,17 @@ export async function send<T>(path: string, init: { method: string; contentType:
   }
 }
 
-export function api<T>(path: string, init: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
+/** The slowest upload a large body is still given time for (bytes per millisecond: about 200 kbit/s). */
+const SLOWEST_UPLOAD = 25;
+
+/** `sized`: the time allowed grows with the body, so that a large one on a slow connection can get through. */
+export function api<T>(path: string, init: { method?: string; body?: unknown; timeoutMs?: number; sized?: boolean } = {}): Promise<T> {
+  const body = init.body !== undefined ? JSON.stringify(init.body) : undefined;
+  const timeoutMs = init.sized ? (init.timeoutMs ?? REQUEST_TIMEOUT_MS) + Math.ceil((body?.length ?? 0) / SLOWEST_UPLOAD) : init.timeoutMs;
   return send<T>(path, {
     method: init.method ?? "GET", contentType: "application/json",
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   });
 }
 
@@ -82,6 +102,8 @@ export const ERROR_TEXT: Record<string, string> = {
   upload_failed: "Storage refused the upload. Try again.",
   upload_incomplete: "Part of the file did not arrive. Choose the same file again to send the rest.",
   not_failed: "That file is not in a failed state any more.",
+  bad_size: "That file is empty.",
+  not_uploading: "That upload has already finished. Reload the page.",
   not_retryable: "This failure was caused by the file, so trying again will not help. Delete it and upload it again.",
   not_a_clip: "That is not a video clip.",
   cancelled: "Upload cancelled.",

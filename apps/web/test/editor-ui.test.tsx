@@ -11,6 +11,8 @@ const tokens: Token[] = buildTokens({ assetId: "A", words: WORDS.map((text, i) =
 const startOf = (text: string) => tokens.find((t) => t.text === text)!.start;
 
 const calls: string[] = [];
+/** The files the project still has. */
+let existing = ["A", "B"];
 let puts = 0;
 let lastPut: { expectedVersion: number | null; document: { project: { captionStyle: unknown; tokens: unknown[] } } } | null = null;
 /** What GET /document returns: nothing saved yet, or a document a test puts here. */
@@ -28,6 +30,7 @@ vi.mock("../lib/api", async () => {
     ...actual,
     api: async (path: string, init?: { method?: string; body?: unknown }) => {
       calls.push(`${init?.method ?? "GET"} ${path}`);
+      if (path.endsWith("/assets")) return { ids: existing };
       if (path.endsWith("/document/backup")) return { savedAt: "2026-12-01T00:00:00Z" };
       if (path.endsWith("/document")) { if (init?.method === "PUT") { puts++; lastPut = JSON.parse(JSON.stringify(init.body)); return {}; } return saved; }
       if (path === "/api/assets/A/transcript") return { tokens };
@@ -65,7 +68,7 @@ beforeAll(() => {
   P.load = function (this: HTMLMediaElement) { m(this).t = 0; queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata"))); };
   HTMLCanvasElement.prototype.getContext = (() => ctx) as unknown as HTMLCanvasElement["getContext"];
 });
-afterEach(() => { cleanup(); localStorage.clear(); calls.length = 0; current = []; puts = 0; lastPut = null; saved = { version: null, document: null }; fontState.ok = true; fontState.gate = null; fontState.asked.length = 0; });
+afterEach(() => { cleanup(); localStorage.clear(); existing = ["A", "B"]; calls.length = 0; current = []; puts = 0; lastPut = null; saved = { version: null, document: null }; fontState.ok = true; fontState.gate = null; fontState.asked.length = 0; });
 
 const editor = async (props: Partial<Parameters<typeof import("../app/project/editor").Editor>[0]> = {}) => {
   const { Editor } = await import("../app/project/editor");
@@ -89,6 +92,16 @@ describe("edits this browser kept", () => {
     expect(screen.queryByRole("button", { name: "Restore them" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(lastPut?.document.project.captionStyle).not.toMatchObject({ templateId: "kinetic-pop" }), { timeout: 4000 });
+  });
+
+  it("leaves out what used a file deleted since, so the copy can still be saved", async () => {
+    keep();
+    existing = ["B"];
+    await editor();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore them" }));
+    await screen.findByText(/has been deleted since/);
+    await waitFor(() => expect(lastPut?.document.project.captionStyle).toMatchObject({ templateId: "kinetic-pop" }), { timeout: 4000 });
+    expect(lastPut!.document.project.tokens).toEqual([]);
   });
 
   it("keeps the offer's copy while other saves succeed, and drops it on Discard", async () => {

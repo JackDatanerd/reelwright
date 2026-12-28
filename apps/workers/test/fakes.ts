@@ -23,6 +23,7 @@ export function makeWorld() {
   const documents: DocumentRow[] = [];
   /** The earlier copies the database trigger keeps, by project. A test fills them in. */
   const backups = new Map<string, DocumentBackupRow>();
+  const setAside = new Map<string, unknown>();
   const exportRows: ExportRow[] = [];
   const deleted: string[] = [];
   const costs: { owner_id: string; project_id: string; duration_ms: number }[] = [];
@@ -211,6 +212,7 @@ export function makeWorld() {
       if (!row || row.owner_id !== a.ownerId || row.version !== a.expectedVersion) return "conflict";
       if (a.version <= row.version) throw new Error("document version must increase");
       row.version = a.version; row.document = a.document;
+      if (a.setAside !== undefined) setAside.set(a.projectId, a.setAside);
       return "saved";
     },
   };
@@ -264,7 +266,7 @@ export function makeWorld() {
     planner: null,
   };
   return {
-    consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, reads, writes, transcribeCalls,
+    consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, setAside, reads, writes, transcribeCalls,
     costs, arrivals, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },

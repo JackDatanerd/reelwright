@@ -21,6 +21,14 @@ export const HISTORY_MERGE_MS = 1000;
 /** Said when Undo or Redo would lead to a project too big to save (a script added since that step). */
 export const STEP_TOO_BIG = "That step no longer fits now that another video's script has been added. Remove a script (Script tab) to make room.";
 
+/** Equal but for the autosave version. What an edit did not touch is the same object, so this is cheap. */
+function sameContent(a: unknown, b: unknown, top = true): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => (top && k === "version") || sameContent(x[k], y[k], false));
+}
+
 export function createHistory(initial: Project, limit = 200): History {
   return { past: [], present: initial, future: [], limit: Math.max(1, Math.floor(limit)) };
 }
@@ -33,7 +41,11 @@ export function commit(h: History, next: Project, merge?: HistoryMerge): History
   if (next === h.present) return h;
   const present = reconcileCuts(h.present, next);
   const tag = merge ? { merge } : {};
-  if (merge && h.merge?.key === merge.key && merge.at - h.merge.at <= HISTORY_MERGE_MS && h.past.length) return { past: h.past, present, future: [], limit: h.limit, ...tag };
+  if (merge && h.merge?.key === merge.key && merge.at - h.merge.at <= HISTORY_MERGE_MS && h.past.length) {
+    // Moved and moved back: the step would do nothing, so it is taken away. The next move starts a new one.
+    if (sameContent(h.past[h.past.length - 1], present)) return { past: h.past.slice(0, -1), present, future: [], limit: h.limit };
+    return { past: h.past, present, future: [], limit: h.limit, ...tag };
+  }
   const past = [...h.past, h.present];
   return { past: past.length > h.limit ? past.slice(past.length - h.limit) : past, present, future: [], limit: h.limit, ...tag };
 }

@@ -49,7 +49,7 @@ describe("setCaptionStyle", () => {
     expect(q.captionStyle.templateId).toBe("subtitle");
   });
   it("refuses a style that is too big or not an object", () => {
-    expect(() => setCaptionStyle(base(), { x: "a".repeat(DOCUMENT_LIMITS.maxCaptionStyleBytes) })).toThrow(CoreError);
+    expect(() => setCaptionStyle(base(), { x: "a".repeat(DOCUMENT_LIMITS.maxCaptionStyleChars) })).toThrow(CoreError);
     expect(() => setCaptionStyle(base(), [] as unknown as Record<string, unknown>)).toThrow(CoreError);
     expect(() => setCaptionStyle(base(), null as unknown as Record<string, unknown>)).toThrow(CoreError);
   });

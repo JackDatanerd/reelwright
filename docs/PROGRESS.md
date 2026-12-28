@@ -1,3 +1,13 @@
+# Saved documents (audit of Section 8, round 2)
+
+ONE MIGRATION, run it first: `20270109000100_document_set_aside.sql`. Then the API Worker, then the web app.
+
+Fixed: restoring edits this browser kept could name a deleted file, so no save was accepted; restoring or repairing an unreadable project wrote over the newest file (now set aside); a newer framing or effect choice was taken for damage; a slider moved back left an Undo step that did nothing; Remove script left a cover that named the video.
+
+Added: repair of an unreadable project (says first what it would leave out), download of the unreadable file, upgrade steps for old documents, a property test that every run of edits stays saveable.
+
+Not run here: browser (Playwright) tests and the contract tests against PostgREST; CI runs them.
+
 # Caption drawing (audit of Section 14, round 2)
 
 No migration. Redeploy the web app, the API Worker and the media-worker image (templates, renderer and core changed).

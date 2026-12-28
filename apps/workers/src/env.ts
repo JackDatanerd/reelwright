@@ -243,7 +243,9 @@ export interface Db {
   userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
   /** Failed -> queued with a fresh budget (`attempts` is the row's, and stays). null if it moved or the project has another live export. */
   requeueFailedExport(id: string, attempts: number, spendId?: string): Promise<ExportRow | null>;
-  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused" | "unknown_asset">;
+  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown;
+    /** An unreadable file this save replaces: kept beside it. Only with an `expectedVersion`. */
+    setAside?: unknown }): Promise<"saved" | "conflict" | "refused" | "unknown_asset">;
 }
 
 export interface UploadedPart { number: number; size: number; etag: string }

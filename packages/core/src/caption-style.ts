@@ -23,7 +23,7 @@ function canonical(v: unknown): string {
 export function setCaptionStyle(p: Project, style: Record<string, unknown>): Project {
   if (!isRecord(style)) throw new CoreError("bad_style", "caption style must be an object");
   const json = JSON.stringify(style);
-  if (json.length > DOCUMENT_LIMITS.maxCaptionStyleBytes) throw new CoreError("bad_style", "caption style is too big");
+  if (json.length > DOCUMENT_LIMITS.maxCaptionStyleChars) throw new CoreError("bad_style", "caption style is too big");
   if (canonical(style) === canonical(p.captionStyle)) return p;
   return { ...p, captionStyle: JSON.parse(json) as Record<string, unknown>, version: p.version + 1 };
 }

@@ -5,7 +5,7 @@ export const emptyProject = (): Project => ({ tokens: [], sequence: [], music: n
 
 /** Why a saved project is not opened. Either way nothing is written over it. */
 export class LoadProblem extends Error {
-  constructor(public kind: "newer" | "unreadable", reason: string) { super(reason); }
+  constructor(public kind: "newer" | "unreadable", reason: string, public document?: unknown) { super(reason); }
 }
 export const LOAD_TEXT: Record<LoadProblem["kind"], string> = {
   newer: "This project was saved by a newer version of Reelwright. Reload the page to get it.",
@@ -14,6 +14,7 @@ export const LOAD_TEXT: Record<LoadProblem["kind"], string> = {
 export const RESTORE_TEXT: Record<string, string> = {
   readable: "The saved file can be read by the server. Reload the page.",
   no_backup: "There is no earlier copy that can be read.",
+  cannot_repair: "This file cannot be repaired.",
 };
 
 export function readDocument(r: { version: number | null; document: unknown }): { project: Project; saved: number | null } {
@@ -21,7 +22,7 @@ export function readDocument(r: { version: number | null; document: unknown }): 
   // This page is older than the project: saving from it would drop what it does not know.
   if (unknownFields(r.document).length) throw new LoadProblem("newer", "newer_app");
   const parsed = parseDocument(r.document);
-  if (!parsed.ok) throw new LoadProblem("unreadable", parsed.reason); // never autosave over a document we cannot read
+  if (!parsed.ok) throw new LoadProblem("unreadable", parsed.reason, r.document); // never autosave over a document we cannot read
   return { project: parsed.project, saved: r.version };
 }
 

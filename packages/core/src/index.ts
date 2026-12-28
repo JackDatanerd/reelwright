@@ -15,6 +15,7 @@ export * from "./history";
 export * from "./caption-style";
 
 export * from "./document";
+export * from "./salvage";
 export * from "./text";
 export * from "./transcript-project";
 export * from "./script";

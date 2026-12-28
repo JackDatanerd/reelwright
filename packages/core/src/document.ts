@@ -19,7 +19,8 @@ import type { AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, Mus
 // every field is checked and rebuilt from a whitelist (unknown fields are dropped, not stored).
 //
 // The wire/stored shape is { schemaVersion, project }. `project.version` is the autosave version.
-// Bump DOCUMENT_SCHEMA_VERSION when the Project shape changes and add a migration in parseDocument.
+// Bump DOCUMENT_SCHEMA_VERSION when a saved document's shape changes and add the step to DOCUMENT_UPGRADES. A rule that
+// gets stricter needs a step too (one that puts old documents right), or projects saved before it can no longer be read.
 
 export const DOCUMENT_SCHEMA_VERSION = 1;
 
@@ -31,10 +32,11 @@ export const DOCUMENT_LIMITS = {
   maxWordChars: MAX_WORD_CHARS,
   maxTimeMs: 24 * 60 * 60 * 1000,
   maxVersion: 2_000_000_000,
-  maxCaptionStyleBytes: 10_000,
+  /** Length of the caption style as JSON, in characters. */
+  maxCaptionStyleChars: 10_000,
   /**
    * Serialized size cap in UTF-8 bytes: about 2 hours of speech. The API refuses a larger request body, and the database
-   * CHECK is 1.5 times this, because jsonb's text form adds a space after every colon and comma.
+   * CHECK is twice this, because jsonb's text form adds a space after every colon and comma.
    */
   maxBytes: 8_000_000,
   /** Videos whose script the person removed. */
@@ -56,7 +58,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const isId = (v: unknown): v is string => typeof v === "string" && v.length >= 1 && v.length <= DOCUMENT_LIMITS.maxIdChars;
 const isMs = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= DOCUMENT_LIMITS.maxTimeMs;
 
-function parseToken(raw: unknown, i: number): Token | string {
+export function parseToken(raw: unknown, i: number): Token | string {
   if (!isRecord(raw)) return `tokens[${i}] is not an object`;
   const { id, assetId, kind, start, end } = raw;
   if (!isId(id)) return `tokens[${i}].id is invalid`;
@@ -89,7 +91,7 @@ function parseToken(raw: unknown, i: number): Token | string {
   return t;
 }
 
-function parseClip(raw: unknown, i: number): Clip | string {
+export function parseClip(raw: unknown, i: number): Clip | string {
   if (!isRecord(raw)) return `sequence[${i}] is not an object`;
   const { id, assetId, firstTokenId, lastTokenId, removed } = raw;
   if (!isId(id) || !isId(assetId) || !isId(firstTokenId) || !isId(lastTokenId)) return `sequence[${i}] has an invalid id`;
@@ -152,7 +154,7 @@ function parseClip(raw: unknown, i: number): Clip | string {
   return clip;
 }
 
-function parseOverlay(raw: unknown, i: number): Overlay | string {
+export function parseOverlay(raw: unknown, i: number): Overlay | string {
   if (!isRecord(raw)) return `overlays[${i}] is not an object`;
   const { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, fit, fromStart, toEnd } = raw;
   if (!isId(id) || !isId(clipId) || !isId(firstTokenId) || !isId(lastTokenId) || !isId(assetId)) return `overlays[${i}] has an invalid id`;
@@ -162,7 +164,7 @@ function parseOverlay(raw: unknown, i: number): Overlay | string {
 }
 
 /** Session 23. Ranges are checked by validateProject; here the shape, so that nothing unknown is stored. */
-function parseSfx(raw: unknown, i: number): Sfx | string {
+export function parseSfx(raw: unknown, i: number): Sfx | string {
   if (!isRecord(raw)) return `sfx[${i}] is not an object`;
   const { id, builtin, assetId, licence, hitMs, gainDb, anchor } = raw;
   if (!isId(id) || !isMs(hitMs) || typeof gainDb !== "number" || !isRecord(anchor)) return `sfx[${i}] is invalid`;
@@ -178,7 +180,7 @@ function parseSfx(raw: unknown, i: number): Sfx | string {
 }
 
 /** Session 26. */
-function parsePublish(raw: unknown): Publish | string {
+export function parsePublish(raw: unknown): Publish | string {
   if (!isRecord(raw)) return "publish is invalid";
   const { title, caption, hashtags, cover, coverTitle } = raw;
   if (typeof title !== "string" || title.length > PUBLISH_LIMITS.titleChars) return "publish.title is invalid";
@@ -223,10 +225,26 @@ export function parseMusic(raw: unknown): MusicSettings | null | string {
 /** UTF-8 bytes of the project as it is saved. */
 export const documentBytes = (project: Project): number => new TextEncoder().encode(JSON.stringify(serializeDocument(project))).length;
 
+/** One step per old schema version: takes a document of that version and returns it in the next one's shape. */
+export type DocumentUpgrades = Readonly<Record<number, (doc: Record<string, unknown>) => Record<string, unknown>>>;
+export const DOCUMENT_UPGRADES: DocumentUpgrades = {};
+
+/** An older document brought up to date. Anything else, or a version with no step, comes back as it was. */
+export function upgradeDocument(input: unknown, upgrades: DocumentUpgrades = DOCUMENT_UPGRADES, target: number = DOCUMENT_SCHEMA_VERSION): unknown {
+  let doc = input;
+  while (isRecord(doc) && typeof doc.schemaVersion === "number" && doc.schemaVersion < target) {
+    const version = doc.schemaVersion;
+    const step = upgrades[version];
+    if (!step) break;
+    try { doc = { ...step(doc), schemaVersion: version + 1 }; } catch { return input; }
+  }
+  return doc;
+}
+
 const TOO_DEEP = Symbol("too deep");
 
 /** A copy with every string made storable. Stops at maxDepth, so hostile nesting cannot overflow the stack. */
-function scrub(v: unknown, depth: number): unknown {
+export function scrub(v: unknown, depth: number): unknown {
   if (typeof v === "string") return cleanString(v);
   if (typeof v !== "object" || v === null) return v;
   if (depth >= DOCUMENT_LIMITS.maxDepth) throw TOO_DEEP;
@@ -265,7 +283,8 @@ const END_CARD_KEYS: Keys<BrandEndCard> = { lines: true, ms: true };
  * when the document comes from a newer version of the app, and it must not be written back without them.
  * The caption style is stored as it is, so nothing inside it can be lost.
  */
-export function unknownFields(input: unknown): string[] {
+export function unknownFields(raw: unknown): string[] {
+  const input = upgradeDocument(raw);
   const out = new Set<string>();
   const add = (name: string) => { if (out.size < 20) out.add(name.slice(0, 80)); };
   const look = (v: unknown, known: object, prefix: string): Record<string, unknown> => {
@@ -294,18 +313,28 @@ export function unknownFields(input: unknown): string[] {
   each(p.sequence, (raw) => {
     const c = look(raw, CLIP_KEYS, "sequence.");
     const fx = look(c.fx, FX_KEYS, "sequence.fx.");
+    // A word where there is only "on" or "off" today, or a named framing, is a choice this code does not have yet.
+    choice(fx.punch, [], "sequence.fx.punch");
+    choice(fx.whip, [], "sequence.fx.whip");
+    choice(c.reframe, [], "sequence.reframe");
     choice(fx.shake, ["beat", "hit"], "sequence.fx.shake");
     choice(fx.flash, ["beat", "hit"], "sequence.fx.flash");
     each(c.speed, (k) => look(k, SPEED_KEYS, "sequence.speed."));
     keyList(c.reframe, "sequence.reframe.");
-    if (isRecord(c.reframeAt)) for (const framing of Object.values(look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt."))) keyList(framing, "sequence.reframeAt.");
+    if (isRecord(c.reframeAt)) for (const framing of Object.values(look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt."))) {
+      choice(framing, ["fit"], "sequence.reframeAt");
+      keyList(framing, "sequence.reframeAt.");
+    }
   });
   const music = look(p.music, MUSIC_KEYS, "music.");
   look(music.duck, DUCK_KEYS, "music.duck.");
   look(music.triggers, TRIGGER_KEYS, "music.triggers.");
   choice(music.tempo, TEMPO_CHOICES, "music.tempo");
   look(p.audio, AUDIO_KEYS, "audio.");
-  each(p.overlays, (o) => look(o, OVERLAY_KEYS, "overlays."));
+  each(p.overlays, (raw) => {
+    const o = look(raw, OVERLAY_KEYS, "overlays.");
+    choice(o.fit, [], "overlays.fit");
+  });
   each(p.sfx, (raw) => {
     const x = look(raw, SFX_KEYS, "sfx.");
     choice(x.builtin, BUILTIN_SFX, "sfx.builtin");
@@ -329,6 +358,7 @@ export function parseDocument(raw: unknown): ParseResult {
   const bad = (reason: string): ParseResult => ({ ok: false, reason });
   let input: unknown;
   try { input = scrub(raw, 0); } catch { return bad("document is nested too deeply"); }
+  input = upgradeDocument(input);
   if (!isRecord(input)) return bad("document is not an object");
   if (input.schemaVersion !== DOCUMENT_SCHEMA_VERSION) return bad("unsupported_schema");
   const p = input.project;
@@ -336,7 +366,7 @@ export function parseDocument(raw: unknown): ParseResult {
   if (typeof p.version !== "number" || !Number.isInteger(p.version) || p.version < 0 || p.version > DOCUMENT_LIMITS.maxVersion) return bad("version is invalid");
   if (!Array.isArray(p.tokens) || p.tokens.length > DOCUMENT_LIMITS.maxTokens) return bad("tokens are invalid or too many");
   if (!Array.isArray(p.sequence) || p.sequence.length > DOCUMENT_LIMITS.maxClips) return bad("sequence is invalid or too long");
-  if (!isRecord(p.captionStyle) || JSON.stringify(p.captionStyle).length > DOCUMENT_LIMITS.maxCaptionStyleBytes) return bad("captionStyle is invalid");
+  if (!isRecord(p.captionStyle) || JSON.stringify(p.captionStyle).length > DOCUMENT_LIMITS.maxCaptionStyleChars) return bad("captionStyle is invalid");
 
   const tokens: Token[] = [];
   for (let i = 0; i < p.tokens.length; i++) {

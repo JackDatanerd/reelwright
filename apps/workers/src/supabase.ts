@@ -270,7 +270,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async saveDocument(a) {
       const body = JSON.stringify(a.expectedVersion === null
         ? { project_id: a.projectId, owner_id: a.ownerId, version: a.version, document: a.document }
-        : { version: a.version, document: a.document });
+        : { version: a.version, document: a.document, ...(a.setAside === undefined ? {} : { set_aside_document: a.setAside, set_aside_at: new Date().toISOString() }) });
       // One statement either way, so the check and the write cannot be separated by another writer.
       const r = a.expectedVersion === null
         ? await fetchImpl(rest("project_documents"), { method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates,return=representation" }, body })

@@ -648,6 +648,11 @@ describe("earlier copy of a saved project", () => {
     await save(4);
     expect(await copy()).toEqual({ v: "3", dated: true });
   });
+  it("has a place for a file set aside, which a signed-in person cannot write", async () => {
+    await as(null, "service_role", `update public.project_documents set version = 5, document = '${doc(5)}', set_aside_document = '${doc(9)}', set_aside_at = now() where project_id = '${p}'`);
+    expect(await rows(A, "authenticated", `select set_aside_document #>> '{project,version}' as v from public.project_documents where project_id = '${p}'`)).toEqual([{ v: "9" }]);
+    await expect(as(A, "authenticated", `update public.project_documents set set_aside_document = null where project_id = '${p}'`)).rejects.toThrow(/permission denied/);
+  });
   it("is readable by the owner only", async () => {
     expect(await rows(B, "authenticated", `select previous_document from public.project_documents where project_id = '${p}'`)).toHaveLength(0);
   });

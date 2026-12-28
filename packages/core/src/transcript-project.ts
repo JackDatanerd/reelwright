@@ -1,7 +1,7 @@
 import type { EditResult } from "./caption-edit";
 import { createClip } from "./clips";
 import { CoreError } from "./errors";
-import { DOCUMENT_LIMITS, fitsDocument } from "./document";
+import { DOCUMENT_LIMITS, documentAssetIds, fitsDocument } from "./document";
 import { buildTokens, clampWord, type BuildTokensOptions } from "./tokens";
 import { assertValidProject } from "./validate";
 import type { Project, Token } from "./types";
@@ -37,12 +37,34 @@ export function removeTranscript(p: Project, assetId: string): EditResult {
   if (overlays.length) next.overlays = overlays; else delete next.overlays;
   const sfx = (p.sfx ?? []).filter((s) => !(s.anchor.on === "cut" && gone.has(s.anchor.clipId)));
   if (sfx.length) next.sfx = sfx; else delete next.sfx;
-  if (p.publish?.cover && gone.has(p.publish.cover.clipId)) {
+  if (p.publish?.cover && (gone.has(p.publish.cover.clipId) || p.publish.cover.assetId === assetId)) {
     const { cover: _c, ...rest } = p.publish;
     if (rest.title || rest.caption || rest.hashtags.length || rest.coverTitle) next.publish = rest; else delete next.publish;
   }
   assertValidProject(next);
   return { project: next, changed: true };
+}
+
+/**
+ * A kept or older copy may name files that were deleted since: take out their words and whatever hangs on them, or no
+ * save of it would be accepted. `existing` is every file of the project. `removed` counts the files taken out.
+ */
+export function withoutMissingAssets(p: Project, existing: ReadonlySet<string>): { project: Project; removed: number } {
+  const missing = documentAssetIds(p).filter((id) => !existing.has(id));
+  let next = p;
+  for (const id of missing) {
+    next = { ...removeTranscript(next, id).project };
+    if (next.music?.assetId === id) next.music = null;
+    const overlays = (next.overlays ?? []).filter((o) => o.assetId !== id);
+    if (overlays.length) next.overlays = overlays; else delete next.overlays;
+    const sfx = (next.sfx ?? []).filter((s) => s.assetId !== id);
+    if (sfx.length) next.sfx = sfx; else delete next.sfx;
+    if (next.publish?.cover?.assetId === id) {
+      const { cover: _c, ...publish } = next.publish;
+      next.publish = publish;
+    }
+  }
+  return { project: next, removed: missing.length };
 }
 
 /**

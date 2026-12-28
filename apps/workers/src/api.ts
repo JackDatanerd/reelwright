@@ -1,9 +1,9 @@
-import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, resultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, removeTranscript } from "@reelwright/core";
+import { Hono, type Context } from "hono";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, resultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
-import type { CommandLog, Deps, UploadedPart } from "./env";
+import type { CommandLog, Deps, DocumentRow, UploadedPart } from "./env";
 import { dispatch, stopContainer } from "./dispatch";
 import { finishUpload, originalKey, partCount, partSize } from "./uploads";
 import { storedAnswer } from "./transcribe";
@@ -386,7 +386,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     return c.json({ version: row.version, document: row.document });
   });
 
-  // For a project that can no longer be read: whether there is an earlier copy that can.
+  // For a project that can no longer be read: whether there is an earlier copy that can, and what a repair of the file
+  // itself would have to leave out (null = it cannot be repaired).
   app.get("/api/projects/:projectId/document/backup", async (c) => {
     const d = getDeps();
     const projectId = c.req.param("projectId");
@@ -395,31 +396,55 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     const backup = await d.db.userDocumentBackup(c.get("token"), projectId);
     const usable = backup?.previous_document != null && !unknownFields(backup.previous_document).length && parseDocument(backup.previous_document).ok;
-    return c.json({ savedAt: usable ? backup.previous_saved_at : null });
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    const unreadable = row && row.owner_id === c.get("userId") && !parseDocument(row.document).ok;
+    return c.json({ savedAt: usable ? backup.previous_saved_at : null, lost: unreadable ? salvageDocument(row.document)?.lost ?? null : null });
   });
 
-  // Put that copy back. Only over a saved project that cannot be read: a working one is never replaced this way.
-  app.post("/api/projects/:projectId/document/restore", async (c) => {
+  /**
+   * Put something readable where the saved project cannot be read: a working one is never replaced this way. The file as
+   * it was is set aside in the same write, so it is still there for a later version that can read it.
+   */
+  const replaceUnreadable = async (c: Context<Ctx>, pick: (row: DocumentRow) => Promise<Project | null>, none: "no_backup" | "cannot_repair") => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId")!;
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    if (!row || row.owner_id !== c.get("userId")) return c.json({ error: none }, 404);
+    if (unknownFields(row.document).length) return c.json({ error: "newer_app" }, 422);
+    if (parseDocument(row.document).ok) return c.json({ error: "readable" }, 409);
+    const picked = await pick(row);
+    if (!picked) return c.json({ error: none }, 404);
+    const own = new Set(await d.db.assetIdsInProject(projectId));
+    const restored: Project = { ...withoutMissingAssets(picked, own).project, version: row.version + 1 };
+    const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: row.version, version: restored.version, document: serializeDocument(restored), setAside: row.document });
+    // "unknown_asset": a file was deleted while this ran; asking again leaves it out.
+    if (saved === "conflict" || saved === "unknown_asset") return c.json({ error: "conflict" }, 409);
+    if (saved === "refused") return c.json({ error: "invalid_project" }, 422);
+    return c.json({ version: restored.version });
+  };
+
+  // Put the earlier copy back.
+  app.post("/api/projects/:projectId/document/restore", (c) => replaceUnreadable(c, async (row) => {
+    const backup = await getDeps().db.userDocumentBackup(c.get("token"), row.project_id);
+    if (backup?.previous_document == null || unknownFields(backup.previous_document).length) return null;
+    const parsed = parseDocument(backup.previous_document);
+    return parsed.ok ? parsed.project : null;
+  }, "no_backup"));
+
+  // Or keep the newest file and leave out only what is wrong in it.
+  app.post("/api/projects/:projectId/document/repair", (c) => replaceUnreadable(c, async (row) => salvageDocument(row.document)?.project ?? null, "cannot_repair"));
+
+  // The files a project has, for a page about to put back a copy that may name deleted ones.
+  app.get("/api/projects/:projectId/assets", async (c) => {
     const d = getDeps();
     const projectId = c.req.param("projectId");
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    const row = await d.db.userDocument(c.get("token"), projectId);
-    if (!row || row.owner_id !== c.get("userId")) return c.json({ error: "no_backup" }, 404);
-    if (unknownFields(row.document).length) return c.json({ error: "newer_app" }, 422);
-    if (parseDocument(row.document).ok) return c.json({ error: "readable" }, 409);
-    const backup = await d.db.userDocumentBackup(c.get("token"), projectId);
-    if (backup?.previous_document == null || unknownFields(backup.previous_document).length) return c.json({ error: "no_backup" }, 404);
-    const parsed = parseDocument(backup.previous_document);
-    if (!parsed.ok) return c.json({ error: "no_backup" }, 404);
-    const own = new Set(await d.db.assetIdsInProject(projectId));
-    const restored: Project = { ...withoutMissing(parsed.project, own), version: row.version + 1 };
-    const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: row.version, version: restored.version, document: serializeDocument(restored) });
-    // "unknown_asset": a file was deleted while this ran; asking again leaves it out.
-    if (saved === "conflict" || saved === "unknown_asset") return c.json({ error: "conflict" }, 409);
-    if (saved === "refused") return c.json({ error: "invalid_project" }, 422);
-    return c.json({ version: restored.version });
+    return c.json({ ids: await d.db.assetIdsInProject(projectId) });
   });
 
   app.put("/api/projects/:projectId/document", async (c) => {
@@ -927,25 +952,6 @@ function sameJson(a: unknown, b: unknown): boolean {
     : typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, x]) => [k, norm(x)]))
     : v;
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
-}
-
-/** An older copy may name files that were deleted since: take out what hung on them. */
-function withoutMissing(p: Project, own: ReadonlySet<string>): Project {
-  let next = p;
-  for (const id of documentAssetIds(p).filter((x) => !own.has(x))) {
-    next = removeTranscript(next, id).project;
-    next = {
-      ...next,
-      music: next.music?.assetId === id ? null : next.music,
-      ...(next.overlays ? { overlays: next.overlays.filter((o) => o.assetId !== id) } : {}),
-      ...(next.sfx ? { sfx: next.sfx.filter((s) => s.assetId !== id) } : {}),
-    };
-    if (next.publish?.cover?.assetId === id) {
-      const { cover: _c, ...publish } = next.publish;
-      next = { ...next, publish };
-    }
-  }
-  return next;
 }
 
 /** The project without an asset's leftover words; "in_use" if the asset is on screen or heard; null if it is not named. */

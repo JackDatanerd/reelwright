@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, clampX, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -152,6 +152,13 @@ function derive(project: Project | undefined, options: ReturnType<typeof caption
   }
 }
 
+function download(document_: unknown, filename: string): void {
+  const href = URL.createObjectURL(new Blob([JSON.stringify(document_)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = href; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
+
 export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, videos = NO_VIDEOS, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   // Session 28: the phone layout. One section at a time under the preview; the same state and functions as desktop.
@@ -170,8 +177,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [history, setHistory] = useState<History | null>(null);
   const [save, setSave] = useState<SaveState>("saved");
   const [msg, setMsg] = useState("");
-  /** When the saved project cannot be read: the time of an earlier copy that can, if there is one. */
-  const [backupAt, setBackupAt] = useState<string | null>(null);
+  /**
+   * When the saved project cannot be read: the file itself, the time of an earlier copy that can (if there is one), and
+   * what repairing the file would leave out (null = it cannot be repaired).
+   */
+  const [unreadable, setUnreadable] = useState<{ document: unknown; savedAt: string | null; lost: string[] | null } | null>(null);
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null); // the word a new one is being typed after
@@ -218,7 +228,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           done = true;
           setLoadFinal(true);
           setLoadError(LOAD_TEXT[e.kind]);
-          if (e.kind === "unreadable") void api<{ savedAt: string | null }>(`${path}/backup`).then((r) => { if (live) setBackupAt(r.savedAt ?? null); }).catch(() => {});
+          if (e.kind === "unreadable") {
+          // The download is offered at once; the other ways out when the server has said which there are.
+          setUnreadable({ document: e.document, savedAt: null, lost: null });
+          void api<{ savedAt: string | null; lost?: string[] | null }>(`${path}/backup`).then((r) => { if (live) setUnreadable({ document: e.document, savedAt: r.savedAt ?? null, lost: r.lost ?? null }); }).catch(() => {});
+        }
           return;
         }
         const status = e instanceof ApiError ? e.status : -1;
@@ -449,9 +463,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setMsg((m) => (m === STEP_TOO_BIG ? "" : m));
     setHistory(next);
   }, []);
-  const restoreBackup = () => {
-    void api(`${path}/restore`, { method: "POST" }).then(() => window.location.reload())
-      .catch((e) => { setBackupAt(null); setMsg((e instanceof ApiError && RESTORE_TEXT[e.code]) || code(e)); });
+  /** Replace a saved file that cannot be read: with the earlier copy, or with what a repair keeps of it. */
+  const replaceSaved = (how: "restore" | "repair") => {
+    void api(`${path}/${how}`, { method: "POST" }).then(() => window.location.reload())
+      .catch((e) => { setUnreadable((u) => u && { ...u, savedAt: null, lost: null }); setMsg((e instanceof ApiError && RESTORE_TEXT[e.code]) || code(e)); });
   };
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -503,22 +518,31 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   /** The offer has been dealt with: remove its copy and show the next one, if there is one. */
   const settle = (r: Recovery) => { setRecoveries((list) => list.filter((x) => x.key !== r.key)); void dropRecovery(r.key); };
   /** The kept copy becomes one ordinary edit on top of what the server has: Undo takes it back, autosave sends it. */
-  const restoreRecovery = () => {
+  const restoring = useRef(false);
+  const restoreRecovery = async () => {
+    if (restoring.current || !recovery?.project) return;
+    const offer = recovery;
+    restoring.current = true;
+    // A file the copy uses may have been deleted since. No save naming one is accepted, so it is taken out first.
+    let existing: string[];
+    try {
+      const { ids } = await api<{ ids?: unknown }>(`/api/projects/${projectId}/assets`);
+      // An answer that is not a list says nothing about what was deleted: taking everything out would be far worse.
+      if (!Array.isArray(ids)) throw new Error("bad_response");
+      existing = ids as string[];
+    } catch (e) { setMsg(code(e)); return; }
+    finally { restoring.current = false; }
     const h = histRef.current;
-    if (!h || !recovery?.project) return;
-    const offer = recovery, project = recovery.project;
+    if (!h) return;
+    const { project, removed } = withoutMissingAssets(offer.project!, new Set(existing));
+    if (removed) setNote(`Restored. ${removed === 1 ? "A file it used has" : `${removed} files it used have`} been deleted since, so what used ${removed === 1 ? "it" : "them"} was left out.`);
     setRecoveries((list) => list.filter((x) => x.key !== offer.key)); setPick(null); setClipPick(null); setMsg("");
     // The old copy goes only once these edits are held under this editor's own name, or the tab could close between.
     void keepRecovery(projectId, slot.current, project, offer.base).then((kept) => { if (kept) void dropRecovery(offer.key); });
     commitNext(h, project);
     setTranscriptTry((n) => n + 1); // a transcript newer than the copy joins it again
   };
-  const downloadRecovery = (r: Recovery) => {
-    const href = URL.createObjectURL(new Blob([JSON.stringify(r.document)], { type: "application/json" }));
-    const a = document.createElement("a");
-    a.href = href; a.download = "reelwright-unsaved-edits.json"; a.click();
-    setTimeout(() => URL.revokeObjectURL(href), 10_000);
-  };
+  const downloadRecovery = (r: Recovery) => download(r.document, "reelwright-unsaved-edits.json");
 
   const optionsRef = useRef<typeof options>(undefined as never);
   optionsRef.current = options;
@@ -1335,7 +1359,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             <h2>Script</h2>
             {!history && !loadError && <p className="muted">Loading script…</p>}
             {!history && loadError && <p className="error" role="alert">{loadError}{!loadFinal && <> <button className="secondary" onClick={() => loadAgain.current()}>Load it again</button></>}</p>}
-            {!history && backupAt && <p><button onClick={restoreBackup}>Restore the copy saved {new Date(backupAt).toLocaleString()}</button></p>}
+            {!history && unreadable && <div className="status-line">
+              {unreadable.savedAt && <p><button onClick={() => replaceSaved("restore")}>Restore the copy saved {new Date(unreadable.savedAt).toLocaleString()}</button></p>}
+              {unreadable.lost && <p>
+                {unreadable.lost.length ? `The newest file can be repaired. This would be left out: ${unreadable.lost.join(", ")}.` : "The newest file can be repaired with nothing left out."}{" "}
+                <button onClick={() => replaceSaved("repair")}>Repair it</button>
+              </p>}
+              <p><button className="secondary" onClick={() => download(unreadable.document, "reelwright-unreadable-project.json")}>Download the file as it is</button></p>
+            </div>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
             {history && <ScriptVideos project={history.present} videos={videos} transcribed={transcribed} fullPercent={fullPercent} disabled={!!raw || !!previewing} remove={removeScript} add={(id) => void addScript(id)} />}
             {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}
@@ -1456,7 +1487,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             {!recovery.project ? <> They cannot be opened here (too large, or made by a newer version). <button onClick={() => downloadRecovery(recovery)}>Download them</button></>
               : <>
                 {recovery.base !== (saver.current?.version() ?? null) && " The project has been changed since; restoring replaces those changes (Undo brings them back)."}
-                {" "}<button onClick={restoreRecovery}>Restore them</button>
+                {" "}<button onClick={() => void restoreRecovery()}>Restore them</button>
               </>}
             {" "}<button className="secondary" onClick={() => settle(recovery)}>Discard</button>
           </p>}

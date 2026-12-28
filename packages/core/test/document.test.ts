@@ -109,7 +109,7 @@ describe("parseDocument: untrusted input", () => {
   it("rejects a bad version, a non-null music and an oversized caption style", () => {
     for (const v of [-1, 1.2, "3", DOCUMENT_LIMITS.maxVersion + 1, null]) expect(mutate(base(), (d) => { d.project.version = v; }).ok, String(v)).toBe(false);
     expect(mutate(base(), (d) => { d.project.music = {}; }).ok).toBe(false);
-    expect(mutate(base(), (d) => { d.project.captionStyle = { x: "y".repeat(DOCUMENT_LIMITS.maxCaptionStyleBytes) }; }).ok).toBe(false);
+    expect(mutate(base(), (d) => { d.project.captionStyle = { x: "y".repeat(DOCUMENT_LIMITS.maxCaptionStyleChars) }; }).ok).toBe(false);
     expect(mutate(base(), (d) => { d.project.captionStyle = []; }).ok).toBe(false);
   });
   it("rejects too many tokens and clips", () => {

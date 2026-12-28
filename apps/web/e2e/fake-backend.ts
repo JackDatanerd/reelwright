@@ -88,6 +88,7 @@ export async function fakeBackend(page: Page, videoFile: string, opts: FakeOptio
     const req = route.request();
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     const path = new URL(req.url()).pathname;
+    if (path.endsWith("/assets")) return json(route, { ids: ["A", "B"] });
     if (path.endsWith("/document")) return json(route, req.method() === "PUT" ? {} : { version: null, document: null });
     if (path === "/api/assets/A/transcript") return json(route, { tokens: opts.tokens ?? tokens });
     if (path === "/api/assets/A/playback") return json(route, { videoUrl: opts.videoUrl ?? "https://r2.test/A.webm", waveformUrl: opts.waveform ? "https://r2.test/A.wave.json" : null });

@@ -345,6 +345,11 @@ describe("every other request", () => {
     expect(await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: 0, version: 1, document: doc(1) })).toBe("saved");
     expect((await db.userDocumentBackup(tokenA, project))?.previous_document).toEqual(doc(0));
     expect(await db.userDocumentBackup(tokenB, project)).toBeNull();
+    // A file set aside goes in with the save that replaces it, and only for its owner to read.
+    expect(await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: 1, version: 2, document: doc(2), setAside: doc(1) })).toBe("saved");
+    const aside = `project_documents?project_id=eq.${project}&select=set_aside_document,set_aside_at`;
+    expect((await web(tokenA, aside)).body).toEqual([{ set_aside_document: doc(1), set_aside_at: expect.any(String) }]);
+    expect((await web(tokenB, aside)).body).toEqual([]);
     // The ordinary read does not carry the copy along.
     expect(await db.userDocument(tokenA, project)).not.toHaveProperty("previous_document");
   });

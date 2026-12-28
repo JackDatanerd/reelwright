@@ -28,6 +28,7 @@ vi.mock("../lib/api", async () => {
     ...actual,
     api: async (path: string, init?: { method?: string; body?: unknown }) => {
       calls.push(`${init?.method ?? "GET"} ${path}`);
+      if (path.endsWith("/document/backup")) return { savedAt: "2026-12-01T00:00:00Z" };
       if (path.endsWith("/document")) { if (init?.method === "PUT") { puts++; lastPut = JSON.parse(JSON.stringify(init.body)); return {}; } return saved; }
       if (path === "/api/assets/A/transcript") return { tokens };
       const m = /^\/api\/assets\/(\w+)\/playback$/.exec(path);
@@ -536,4 +537,14 @@ describe("clean-up", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Reduce background noise" }));
     await autosaved(() => expect(project().audio).toEqual({ loudness: true, denoise: true }));
   }, 20_000);
+});
+
+describe("a saved project that cannot be read", () => {
+  it("says so, and offers the earlier copy", async () => {
+    saved = { version: 3, document: { schemaVersion: 1, project: { tokens: "gone" } } };
+    await editor();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Restore the copy saved/ })).toBeTruthy());
+    expect(document.body.textContent).toContain("cannot be read");
+    expect(puts).toBe(0);
+  });
 });

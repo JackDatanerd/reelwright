@@ -200,7 +200,9 @@ describe("GET and PUT /document", () => {
     const r = await put(U1, P1, bad, null);
     expect(r.status).toBe(400);
     expect(await json(r)).toMatchObject({ error: "invalid_document" });
-    for (const junk of [null, 5, "x", [], { schemaVersion: 9, project: {} }]) expect((await put(U1, P1, junk, null)).status).toBe(400);
+    for (const junk of [null, 5, "x", [], { schemaVersion: 0, project: {} }]) expect((await put(U1, P1, junk, null)).status).toBe(400);
+    // A newer schema is not junk: the person is told the server is behind.
+    expect(await json(await put(U1, P1, { schemaVersion: 9, project: {} }, null))).toMatchObject({ error: "newer_app" });
     expect(w.documents).toHaveLength(0);
   });
   it("refuses a bad expectedVersion", async () => {

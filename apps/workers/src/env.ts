@@ -117,6 +117,8 @@ export interface PostResultRow {
 }
 export type NewPostResult = Omit<PostResultRow, "id">;
 export interface DocumentRow { project_id: string; owner_id: string; version: number; document: unknown }
+/** An earlier copy of a saved project, kept by the database (20270102000100_document_backup.sql). */
+export interface DocumentBackupRow { previous_document: unknown; previous_saved_at: string | null }
 
 export interface Db {
   /** Reads with the USER's token, so row-level security decides what exists. */
@@ -199,6 +201,8 @@ export interface Db {
   /** Reads with the USER's token (row-level security decides what exists). */
   userTranscript(token: string, assetId: string): Promise<TranscriptRow | null>;
   userDocument(token: string, projectId: string): Promise<DocumentRow | null>;
+  /** Read with the USER's token too. Both fields are null until a second save. */
+  userDocumentBackup(token: string, projectId: string): Promise<DocumentBackupRow | null>;
   /** Service role. */
   hasTranscript(assetId: string): Promise<boolean>;
   /** "exists" when a transcript for the asset was already stored (a duplicate delivery), which is fine. */

@@ -1,6 +1,6 @@
 // A copy, in this browser, of edits the server does not have yet: a closed tab, a refused save or a change made in
 // another tab must not throw work away. The editor offers it back the next time the project is opened.
-import { parseDocument, serializeDocument, type Project } from "@reelwright/core";
+import { parseDocument, serializeDocument, unknownFields, type Project } from "@reelwright/core";
 
 const PREFIX = "rw-recovery:";
 export interface Recovery { project: Project; base: number | null; at: number }
@@ -24,6 +24,7 @@ export function readRecovery(projectId: string, server: Project): Recovery | nul
     const raw = localStorage.getItem(PREFIX + projectId);
     if (!raw) return null;
     const v = JSON.parse(raw) as { base: number | null; at: number; document: unknown };
+    if (unknownFields(v.document).length) return null; // kept for the newer page that can read it
     const parsed = parseDocument(v.document);
     if (parsed.ok && content(parsed.project) !== content(server)) return { project: parsed.project, base: v.base, at: v.at };
     localStorage.removeItem(PREFIX + projectId);

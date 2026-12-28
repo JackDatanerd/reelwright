@@ -1,12 +1,27 @@
 // Session 5: editor state that does not need React, so it can be tested.
-import { addTranscript, parseDocument, serializeDocument, type History, type Project, type Token } from "@reelwright/core";
+import { addTranscript, parseDocument, serializeDocument, unknownFields, type History, type Project, type Token } from "@reelwright/core";
 
 export const emptyProject = (): Project => ({ tokens: [], sequence: [], music: null, captionStyle: {}, version: 0 });
 
+/** Why a saved project is not opened. Either way nothing is written over it. */
+export class LoadProblem extends Error {
+  constructor(public kind: "newer" | "unreadable", reason: string) { super(reason); }
+}
+export const LOAD_TEXT: Record<LoadProblem["kind"], string> = {
+  newer: "This project was saved by a newer version of Reelwright. Reload the page to get it.",
+  unreadable: "This project's saved file cannot be read. Nothing has been changed.",
+};
+export const RESTORE_TEXT: Record<string, string> = {
+  readable: "The saved file can be read by the server. Reload the page.",
+  no_backup: "There is no earlier copy that can be read.",
+};
+
 export function readDocument(r: { version: number | null; document: unknown }): { project: Project; saved: number | null } {
   if (r.version === null) return { project: emptyProject(), saved: null };
+  // This page is older than the project: saving from it would drop what it does not know.
+  if (unknownFields(r.document).length) throw new LoadProblem("newer", "newer_app");
   const parsed = parseDocument(r.document);
-  if (!parsed.ok) throw new Error(parsed.reason); // never autosave over a document we cannot read
+  if (!parsed.ok) throw new LoadProblem("unreadable", parsed.reason); // never autosave over a document we cannot read
   return { project: parsed.project, saved: r.version };
 }
 

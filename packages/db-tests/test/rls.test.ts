@@ -628,3 +628,27 @@ describe("API audit: deleting an export, and what counts as used", () => {
     await as(F, "authenticated", "select attempt_base from public.exports");
   });
 });
+
+describe("earlier copy of a saved project", () => {
+  const p = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const doc = (v: number) => JSON.stringify({ schemaVersion: 1, project: { version: v } });
+  const save = (v: number) => as(null, "service_role", `update public.project_documents set version = ${v}, document = '${doc(v)}' where project_id = '${p}'`);
+  const copy = async () => (await rows(A, "authenticated", `select previous_document #>> '{project,version}' as v, previous_saved_at is not null as dated from public.project_documents where project_id = '${p}'`))[0];
+
+  it("is taken on the first change and then at most every ten minutes", async () => {
+    await db.exec(`insert into public.projects (id, owner_id, name) values ('${p}', '${A}', 'copies')`);
+    await db.exec(`insert into public.project_documents (project_id, owner_id, version, document) values ('${p}', '${A}', 1, '${doc(1)}')`);
+    expect(await copy()).toEqual({ v: null, dated: false });
+    await save(2);
+    expect(await copy()).toEqual({ v: "1", dated: true });
+    await save(3);
+    expect(await copy()).toEqual({ v: "1", dated: true });
+    // Age the copy. The version guard is off for this one statement, which is not a save.
+    await db.exec(`alter table public.project_documents disable trigger project_documents_guard; update public.project_documents set previous_taken_at = now() - interval '11 minutes' where project_id = '${p}'; alter table public.project_documents enable trigger project_documents_guard`);
+    await save(4);
+    expect(await copy()).toEqual({ v: "3", dated: true });
+  });
+  it("is readable by the owner only", async () => {
+    expect(await rows(B, "authenticated", `select previous_document from public.project_documents where project_id = '${p}'`)).toHaveLength(0);
+  });
+});

@@ -155,7 +155,8 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
   // two edges of the line get their full length back for the split, and are shortened again at the new clip edges afterwards.
   const tight = new Set(clip.tightened ?? []);
   let cur = p;
-  for (const edge of [f > a ? p.tokens[f - 1] : undefined, l < b ? p.tokens[l + 1] : undefined]) {
+  // Only where there will be a split: restoring a pause and shortening it again is not an edit.
+  for (const edge of [splitStart ? p.tokens[f - 1] : undefined, splitEnd ? p.tokens[l + 1] : undefined]) {
     if (edge && edge.kind === "gap" && tight.has(edge.id)) cur = restorePause(cur, clip.id, edge.id);
   }
   let hookId = clip.id;

@@ -10,15 +10,14 @@ import {
   cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
   brandedStyle, endCardMs, setBrand, type BrandChange,
-  beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice,
-} from "@reelwright/core";
+  beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice, STEP_TOO_BIG, type HistoryMerge } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, ACCENT_SWATCHES, MAX_WORDS_CHOICES, captionOptionsOf, withActiveColor, withMaxWords, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
   ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor,
 } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
-import { createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
+import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { keepRecovery, readRecovery, type Recovery } from "../../lib/recovery";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { PostScreen } from "./post-screen";
@@ -162,6 +161,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [history, setHistory] = useState<History | null>(null);
   const [save, setSave] = useState<SaveState>("saved");
   const [msg, setMsg] = useState("");
+  /** When the saved project cannot be read: the time of an earlier copy that can, if there is one. */
+  const [backupAt, setBackupAt] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null); // the word a new one is being typed after
@@ -189,7 +190,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         // While an offer is on screen, a later save that succeeds must not throw the offered copy away.
         (unsaved, base) => { if (unsaved || !recoveryOpen.current) keepRecovery(projectId, unsaved, base); });
       setHistory(createHistory(d.project));
-    }).catch((e) => live && setMsg(e instanceof ApiError && e.status === 401 ? explain(e.code) : "Could not load the script. Reload the page."));
+    }).catch((e) => {
+      if (!live) return;
+      if (!(e instanceof LoadProblem)) { setMsg(e instanceof ApiError && e.status === 401 ? explain(e.code) : "Could not load the script. Reload the page."); return; }
+      setMsg(LOAD_TEXT[e.kind]);
+      if (e.kind === "unreadable") void api<{ savedAt: string | null }>(`${path}/backup`).then((b) => { if (live) setBackupAt(b.savedAt ?? null); }).catch(() => {});
+    });
     const warn = (e: BeforeUnloadEvent) => { if (saver.current?.dirty()) { saver.current.stash(); void saver.current.flush(); e.preventDefault(); } };
     // A phone may drop a hidden page without any further word: save, and keep a copy, as soon as it is hidden.
     const hidden = () => { if (document.visibilityState === "hidden") { saver.current?.stash(); void saver.current?.flush(); } else void saver.current?.flush(); };
@@ -400,6 +406,19 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // Clicking a word jumps to it and starts a pick; Shift+click extends the pick; clicking a cut word brings that cut back.
   const histRef = useRef(history);
   histRef.current = history;
+  /** Undo or Redo. A step that could not be saved is not taken, and the person is told why. */
+  const stepHistory = useCallback((way: "undo" | "redo") => {
+    const h = histRef.current;
+    if (!h) return;
+    const next = way === "undo" ? undo(h) : redo(h);
+    if (next === h) { if ((way === "undo" ? h.past : h.future).length) setMsg(STEP_TOO_BIG); return; }
+    setMsg((m) => (m === STEP_TOO_BIG ? "" : m));
+    setHistory(next);
+  }, []);
+  const restoreBackup = () => {
+    void api(`${path}/restore`, { method: "POST" }).then(() => window.location.reload())
+      .catch((e) => { setBackupAt(null); setMsg((e instanceof ApiError && RESTORE_TEXT[e.code]) || code(e)); });
+  };
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const click = useCallback((it: ScriptItem, shift: boolean) => {
@@ -470,9 +489,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   }, [history, raw, previewing, chosen, options]);
 
   /** Template, case and punctuation are one edit each: undoable, autosaved, and they never touch words or breaks. */
-  const chooseStyle = useCallback((next: CaptionStyleSetting) => {
+  const chooseStyle = useCallback((next: CaptionStyleSetting, merge?: HistoryMerge) => {
     setNote("");
-    setHistory((h) => (!h || sameStyle(h.present.captionStyle, next) ? h : commit(h, setCaptionStyle(h.present, { ...next }))));
+    setHistory((h) => (!h || sameStyle(h.present.captionStyle, next) ? h : commit(h, setCaptionStyle(h.present, { ...next }), merge)));
   }, []);
 
   // Session 16: caption box and safe zones. The box is a STYLE override (one undo step); zones are only a view.
@@ -482,7 +501,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const slowCaptions = useDeferredValue(captions);
   const worstNow = useMemo(() => worstBlock(makeMeasure(baseTemplate), slowCaptions, size, baseTemplate), [slowCaptions, baseTemplate, fontEpoch, size]);
   const boxIsSet = (ratio === "9:16" ? normalizeCaptionStyle(project?.captionStyle).box : normalizeCaptionStyle(project?.captionStyle).boxes?.[ratio]) !== undefined;
-  const commitBox = useCallback((b: CaptionBox) => chooseStyle(withBox(history?.present.captionStyle, b, ratio)), [chooseStyle, history, ratio]);
+  const commitBox = useCallback((b: CaptionBox, byKey?: boolean) => chooseStyle(withBox(history?.present.captionStyle, b, ratio), byKey ? { key: `caption-box-${ratio}`, at: Date.now() } : undefined), [chooseStyle, history, ratio]);
   // The frame and every move of it start from where the caption on screen really is, so each press is seen.
   // An untouched default is drawn inside the clear margins; anything the user moves, inside the template's own.
   const screenBlock = player.block ? { width: (player.block.right - player.block.left) / size.width, height: (player.block.bottom - player.block.top) / size.height } : null;
@@ -630,7 +649,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setHistory((h) => h && commit(h, assetId === null ? removeMusic(h.present) : setMusicTrack(h.present, assetId)));
   }, []);
   const chooseLevels = useCallback((change: { gainDb?: number; duckOn?: boolean; duckAmountDb?: number }) => {
-    setHistory((h) => h && commit(h, setMusicLevels(h.present, change)));
+    // A slider reports every notch: one drag is one Undo step.
+    const merge = change.duckOn === undefined ? { key: change.gainDb === undefined ? "music-duck" : "music-level", at: Date.now() } : undefined;
+    setHistory((h) => h && commit(h, setMusicLevels(h.present, change), merge));
   }, []);
 
   const nudge = useCallback((c: Cut) => {
@@ -1121,7 +1142,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         const k = e.key.toLowerCase();
         if (k !== "z" && k !== "y") return;
         e.preventDefault();
-        setHistory((h) => h && (k === "y" || e.shiftKey ? redo(h) : undo(h)));
+        stepHistory(k === "y" || e.shiftKey ? "redo" : "undo");
         return;
       }
       if (e.altKey || e.repeat) return;
@@ -1210,15 +1231,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         )}
         <span className="spacer" />
         {phone && <button className="secondary checks-pill" disabled={!ready} aria-pressed={phoneTab === "checks"} title="Checks passed. Not a score." onClick={() => onPhoneTab(phoneTab === "checks" ? "script" : "checks")}>{ready ? `Checks ${hookSum.pass}/${hookSum.total}` : "Checks"}</button>}
-        <button className="secondary" aria-label="Undo" disabled={!history?.past.length} onClick={() => history && setHistory(undo(history))}>{phone ? "↶" : "Undo"}</button>
-        {!phone && <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>}
+        <button className="secondary" aria-label="Undo" disabled={!history?.past.length} onClick={() => stepHistory("undo")}>{phone ? "↶" : "Undo"}</button>
+        {!phone && <button className="secondary" disabled={!history?.future.length} onClick={() => stepHistory("redo")}>Redo</button>}
         {!phone && <ThemeSwitch />}
         {!phone && <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>}
         {!phone && <button className="secondary" disabled={!ready} onClick={openCommand} title="Ctrl/Cmd+K">Command</button>}
         <button ref={exportButton} aria-expanded={exportOpen} aria-controls="export-pop" disabled={!ready} onClick={() => setExportOpen((o) => !o)}>Export</button>
         {phone && (
           <PhoneMenu>
-            <button className="secondary" disabled={!history?.future.length} onClick={() => history && setHistory(redo(history))}>Redo</button>
+            <button className="secondary" disabled={!history?.future.length} onClick={() => stepHistory("redo")}>Redo</button>
             <button className="secondary" disabled={!ready || !derived.timeMap} onClick={openLab}>Hook lab</button>
             <div className="speed" role="group" aria-label="Playback speed">
               {SPEEDS.map((r) => <button key={r} aria-pressed={player.rate === r} disabled={duration === 0} onClick={() => player.setRate(r)}>{r}×</button>)}
@@ -1269,6 +1290,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           <div hidden={shownLeft !== "script"}>
             <h2>Script</h2>
             {!history && !msg && <p className="muted">Loading script…</p>}
+            {!history && backupAt && <p><button onClick={restoreBackup}>Restore the copy saved {new Date(backupAt).toLocaleString()}</button></p>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
             {history && <ScriptVideos project={history.present} videos={videos} transcribed={transcribed} fullPercent={fullPercent} disabled={!!raw || !!previewing} remove={removeScript} add={(id) => void addScript(id)} />}
             {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}

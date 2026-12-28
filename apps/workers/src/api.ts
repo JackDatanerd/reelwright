@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, resultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, resultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, removeTranscript } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -220,6 +220,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     let documentChanged = false;
     const row = await d.db.userDocument(c.get("token"), asset.project_id);
     if (row && row.owner_id === c.get("userId")) {
+      // Written by a newer version of the app: rewriting it here would drop what this one does not know.
+      if (unknownFields(row.document).length) return c.json({ error: "newer_app" }, 422);
       const parsed = parseDocument(row.document);
       if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
       const without = withoutAsset(parsed.project, assetId);
@@ -392,6 +394,42 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const row = await d.db.userDocument(c.get("token"), projectId);
     if (!row || row.owner_id !== c.get("userId")) return c.json({ version: null, document: null });
     return c.json({ version: row.version, document: row.document });
+  });
+
+  // For a project that can no longer be read: whether there is an earlier copy that can.
+  app.get("/api/projects/:projectId/document/backup", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const backup = await d.db.userDocumentBackup(c.get("token"), projectId);
+    const usable = backup?.previous_document != null && !unknownFields(backup.previous_document).length && parseDocument(backup.previous_document).ok;
+    return c.json({ savedAt: usable ? backup.previous_saved_at : null });
+  });
+
+  // Put that copy back. Only over a saved project that cannot be read: a working one is never replaced this way.
+  app.post("/api/projects/:projectId/document/restore", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    if (!row || row.owner_id !== c.get("userId")) return c.json({ error: "no_backup" }, 404);
+    if (unknownFields(row.document).length) return c.json({ error: "newer_app" }, 422);
+    if (parseDocument(row.document).ok) return c.json({ error: "readable" }, 409);
+    const backup = await d.db.userDocumentBackup(c.get("token"), projectId);
+    if (backup?.previous_document == null || unknownFields(backup.previous_document).length) return c.json({ error: "no_backup" }, 404);
+    const parsed = parseDocument(backup.previous_document);
+    if (!parsed.ok) return c.json({ error: "no_backup" }, 404);
+    const own = new Set(await d.db.assetIdsInProject(projectId));
+    const restored: Project = { ...withoutMissing(parsed.project, own), version: row.version + 1 };
+    const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: row.version, version: restored.version, document: serializeDocument(restored) });
+    // "unknown_asset": a file was deleted while this ran; asking again leaves it out.
+    if (saved === "conflict" || saved === "unknown_asset") return c.json({ error: "conflict" }, 409);
+    if (saved === "refused") return c.json({ error: "invalid_project" }, 422);
+    return c.json({ version: restored.version });
   });
 
   app.put("/api/projects/:projectId/document", async (c) => {
@@ -586,6 +624,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (expected !== undefined && row.version !== expected) return c.json({ error: "document_changed", version: row.version }, 409);
 
     // Refuse what could never render, now, so the person is told at once and not after a queue wait.
+    // Nor render a project from a newer version of the app with parts of it silently missing.
+    if (unknownFields(row.document).length) return c.json({ error: "newer_app" }, 422);
     const parsed = parseDocument(row.document);
     if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
     // Session 24: an opening from the Hook lab is built HERE from the saved project, never sent by the browser, and the
@@ -841,6 +881,25 @@ function sameJson(a: unknown, b: unknown): boolean {
     : typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, x]) => [k, norm(x)]))
     : v;
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+/** An older copy may name files that were deleted since: take out what hung on them. */
+function withoutMissing(p: Project, own: ReadonlySet<string>): Project {
+  let next = p;
+  for (const id of documentAssetIds(p).filter((x) => !own.has(x))) {
+    next = removeTranscript(next, id).project;
+    next = {
+      ...next,
+      music: next.music?.assetId === id ? null : next.music,
+      ...(next.overlays ? { overlays: next.overlays.filter((o) => o.assetId !== id) } : {}),
+      ...(next.sfx ? { sfx: next.sfx.filter((s) => s.assetId !== id) } : {}),
+    };
+    if (next.publish?.cover?.assetId === id) {
+      const { cover: _c, ...publish } = next.publish;
+      next = { ...next, publish };
+    }
+  }
+  return next;
 }
 
 /** The project without an asset's leftover words; "in_use" if the asset is on screen or heard; null if it is not named. */

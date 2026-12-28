@@ -4,7 +4,7 @@ import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
-import { LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
+import { BUILTIN_SFX, LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
 import { parseBrand } from "./brand";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
@@ -234,67 +234,88 @@ function scrub(v: unknown, depth: number): unknown {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [cleanString(k), scrub(x, depth + 1)]));
 }
 
-// A field added to these types must be added here, or the build fails.
-const PROJECT_KEYS: Record<keyof Project, true> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true };
-const TOKEN_KEYS: Record<keyof Token, true> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true };
+// A field added to one of these types must be added to its list here, or the build fails.
+type Keys<T> = Record<keyof Required<T>, true>;
+type Part<K extends keyof Project> = NonNullable<Project[K]>;
+const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true };
+const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
-const CLIP_KEYS: Record<keyof Clip, true> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, reframeAt: true, speed: true, fx: true };
-
-const AUDIO_KEYS: Record<keyof AudioSettings, true> = { loudness: true, denoise: true };
-const MUSIC_KEYS: Record<keyof MusicSettings, true> = { assetId: true, gainDb: true, duck: true, triggers: true, tempo: true };
-const DUCK_KEYS: Record<keyof MusicSettings["duck"], true> = { on: true, amountDb: true };
-const TRIGGER_KEYS: Record<keyof NonNullable<MusicSettings["triggers"]>, true> = { beats: true, hits: true };
-const OVERLAY_KEYS: Record<keyof Overlay, true> = { id: true, clipId: true, firstTokenId: true, lastTokenId: true, assetId: true, srcStartMs: true, fromStart: true, toEnd: true, fit: true };
-const SFX_KEYS: Record<keyof Sfx, true> = { id: true, builtin: true, assetId: true, licence: true, hitMs: true, anchor: true, gainDb: true };
+const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, reframeAt: true, speed: true, fx: true };
+const FX_KEYS: Keys<ClipFx> = { punch: true, whip: true, shake: true, flash: true };
+const SPEED_KEYS: Keys<SpeedKey> = { t: true, pct: true };
+const REFRAME_KEYS: Keys<NonNullable<Clip["reframe"]>> = { keys: true };
+const REFRAME_KEY_KEYS: Keys<ReframeKey> = { t: true, x: true, y: true };
+const MUSIC_KEYS: Keys<MusicSettings> = { assetId: true, gainDb: true, duck: true, triggers: true, tempo: true };
+const DUCK_KEYS: Keys<MusicSettings["duck"]> = { on: true, amountDb: true };
+const TRIGGER_KEYS: Keys<NonNullable<MusicSettings["triggers"]>> = { beats: true, hits: true };
+const AUDIO_KEYS: Keys<Part<"audio">> = { loudness: true, denoise: true };
+const OVERLAY_KEYS: Keys<Overlay> = { id: true, clipId: true, firstTokenId: true, lastTokenId: true, assetId: true, srcStartMs: true, fromStart: true, toEnd: true, fit: true };
+const SFX_KEYS: Keys<Sfx> = { id: true, builtin: true, assetId: true, licence: true, hitMs: true, anchor: true, gainDb: true };
+// Every field of every kind of anchor.
 const ANCHOR_KEYS = { on: true, clipId: true, wordId: true, atMs: true };
-const PUBLISH_KEYS: Record<keyof Publish, true> = { title: true, caption: true, hashtags: true, cover: true, coverTitle: true };
-const COVER_KEYS: Record<keyof PublishCover, true> = { clipId: true, assetId: true, srcMs: true, card: true };
-const BRAND_KEYS: Record<keyof Brand, true> = { colors: true, font: true, logo: true, endCard: true };
-const COLOR_KEYS: Record<keyof BrandColors, true> = { text: true, accent: true, outline: true, panel: true };
-const END_CARD_KEYS: Record<keyof BrandEndCard, true> = { lines: true, ms: true };
-const FX_KEYS: Record<keyof ClipFx, true> = { punch: true, whip: true, shake: true, flash: true };
-const SPEED_KEYS = { t: true, pct: true };
-const PATH_KEYS = { keys: true };
-const POINT_KEYS = { t: true, x: true, y: true };
+const PUBLISH_KEYS: Keys<Publish> = { title: true, caption: true, hashtags: true, cover: true, coverTitle: true };
+const COVER_KEYS: Keys<PublishCover> = { clipId: true, assetId: true, srcMs: true, card: true };
+const BRAND_KEYS: Keys<Brand> = { colors: true, font: true, logo: true, endCard: true };
+const COLOR_KEYS: Keys<BrandColors> = { text: true, accent: true, outline: true, panel: true };
+const END_CARD_KEYS: Keys<BrandEndCard> = { lines: true, ms: true };
 
 /**
- * Names of fields in a document that this code does not know, and so would drop when saving. That happens when the
- * page is newer than the server, and the person has to be told.
+ * Names of fields and choices in a document that this code does not know, and so would drop or refuse. That happens
+ * when the document comes from a newer version of the app, and it must not be written back without them.
+ * The caption style is stored as it is, so nothing inside it can be lost.
  */
 export function unknownFields(input: unknown): string[] {
   const out = new Set<string>();
-  const look = (v: unknown, known: object, prefix: string) => {
-    if (isRecord(v)) for (const k of Object.keys(v)) if (!Object.hasOwn(known, k)) out.add(prefix + k.slice(0, 40));
+  const add = (name: string) => { if (out.size < 20) out.add(name.slice(0, 80)); };
+  const look = (v: unknown, known: object, prefix: string): Record<string, unknown> => {
+    if (!isRecord(v)) return {};
+    for (const k of Object.keys(v)) if (!Object.hasOwn(known, k)) add(prefix + k.slice(0, 40));
+    return v;
   };
-  const p = isRecord(input) ? input.project : undefined;
-  if (!isRecord(p)) return [];
-  look(p, PROJECT_KEYS, "");
-  if (Array.isArray(p.tokens)) for (const t of p.tokens) look(t, { ...TOKEN_KEYS, ...RETIRED_TOKEN_KEYS }, "tokens.");
-  const each = (v: unknown, known: object, prefix: string, then?: (x: Record<string, unknown>) => void) => {
-    if (Array.isArray(v)) for (const x of v) { look(x, known, prefix); if (then && isRecord(x)) then(x); }
+  const each = (v: unknown, f: (x: unknown) => void) => { if (Array.isArray(v)) v.forEach(f); };
+  /** A word for a choice that is not on the list. Anything that is not a string is simply invalid, not newer. */
+  const choice = (v: unknown, known: readonly string[], name: string) => { if (typeof v === "string" && !known.includes(v)) add(`${name}=${v.slice(0, 40)}`); };
+  const keyList = (v: unknown, prefix: string) => {
+    if (!isRecord(v)) return;
+    each(look(v, REFRAME_KEYS, prefix).keys, (k) => look(k, REFRAME_KEY_KEYS, `${prefix}keys.`));
   };
-  const inside = (v: unknown, known: object, prefix: string, then?: (x: Record<string, unknown>) => void) => {
-    look(v, known, prefix);
-    if (then && isRecord(v)) then(v);
-  };
-  const path = (v: unknown, prefix: string) => inside(v, PATH_KEYS, prefix, (f) => each(f.keys, POINT_KEYS, `${prefix}keys.`));
-  each(p.sequence, CLIP_KEYS, "sequence.", (c) => {
-    look(c.fx, FX_KEYS, "sequence.fx.");
-    each(c.speed, SPEED_KEYS, "sequence.speed.");
-    path(c.reframe, "sequence.reframe.");
-    if (isRecord(c.reframeAt)) {
-      look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt.");
-      for (const r of OTHER_RATIOS) path(c.reframeAt[r], "sequence.reframeAt.");
-    }
+
+  if (!isRecord(input)) return [];
+  if (typeof input.schemaVersion === "number" && input.schemaVersion > DOCUMENT_SCHEMA_VERSION) add("schemaVersion");
+  look(input, { schemaVersion: true, project: true }, "document.");
+  if (!isRecord(input.project)) return [...out];
+  const p = look(input.project, PROJECT_KEYS, "");
+  each(p.tokens, (raw) => {
+    const t = look(raw, { ...TOKEN_KEYS, ...RETIRED_TOKEN_KEYS }, "tokens.");
+    choice(t.kind, ["word", "gap"], "tokens.kind");
+    choice(t.break, ["force", "forbid"], "tokens.break");
   });
+  each(p.sequence, (raw) => {
+    const c = look(raw, CLIP_KEYS, "sequence.");
+    const fx = look(c.fx, FX_KEYS, "sequence.fx.");
+    choice(fx.shake, ["beat", "hit"], "sequence.fx.shake");
+    choice(fx.flash, ["beat", "hit"], "sequence.fx.flash");
+    each(c.speed, (k) => look(k, SPEED_KEYS, "sequence.speed."));
+    keyList(c.reframe, "sequence.reframe.");
+    if (isRecord(c.reframeAt)) for (const framing of Object.values(look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt."))) keyList(framing, "sequence.reframeAt.");
+  });
+  const music = look(p.music, MUSIC_KEYS, "music.");
+  look(music.duck, DUCK_KEYS, "music.duck.");
+  look(music.triggers, TRIGGER_KEYS, "music.triggers.");
+  choice(music.tempo, TEMPO_CHOICES, "music.tempo");
   look(p.audio, AUDIO_KEYS, "audio.");
-  inside(p.music, MUSIC_KEYS, "music.", (m) => { look(m.duck, DUCK_KEYS, "music.duck."); look(m.triggers, TRIGGER_KEYS, "music.triggers."); });
-  each(p.overlays, OVERLAY_KEYS, "overlays.");
-  each(p.sfx, SFX_KEYS, "sfx.", (x) => look(x.anchor, ANCHOR_KEYS, "sfx.anchor."));
-  inside(p.publish, PUBLISH_KEYS, "publish.", (x) => look(x.cover, COVER_KEYS, "publish.cover."));
-  inside(p.brand, BRAND_KEYS, "brand.", (b) => { look(b.colors, COLOR_KEYS, "brand.colors."); look(b.endCard, END_CARD_KEYS, "brand.endCard."); });
-  return [...out].slice(0, 20);
+  each(p.overlays, (o) => look(o, OVERLAY_KEYS, "overlays."));
+  each(p.sfx, (raw) => {
+    const x = look(raw, SFX_KEYS, "sfx.");
+    choice(x.builtin, BUILTIN_SFX, "sfx.builtin");
+    choice(look(x.anchor, ANCHOR_KEYS, "sfx.anchor.").on, ["cut", "beat", "start"], "sfx.anchor.on");
+  });
+  look(look(p.publish, PUBLISH_KEYS, "publish.").cover, COVER_KEYS, "publish.cover.");
+  const brand = look(p.brand, BRAND_KEYS, "brand.");
+  look(brand.colors, COLOR_KEYS, "brand.colors.");
+  look(brand.endCard, END_CARD_KEYS, "brand.endCard.");
+  return [...out];
 }
 
 /** Why this project cannot be saved, or null. The very check the server runs. */

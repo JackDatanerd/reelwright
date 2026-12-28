@@ -124,7 +124,8 @@ describe("sound effects: samples", () => {
         const x = sfxTrack([v], at, Math.min(block * 37, total - at), total);
         for (let i = 0; i < x.length; i += 2) if (x[i] !== 0) found.push(at + i / 2);
       }
-      expect(found).toEqual([msToSample(markMs)]);
+      // The very first sample of a sound cut off by the start of the video is silent: it is where the fade-in begins.
+      expect(found).toEqual(markMs === 0 && hitMs > 0 ? [] : [msToSample(markMs)]);
     }), { numRuns: 60 });
   });
 });

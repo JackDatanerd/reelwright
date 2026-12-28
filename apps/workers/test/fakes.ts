@@ -1,4 +1,4 @@
-import type { AssetRow, NewAsset, CommandLog, Db, Deps, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
+import type { AssetRow, NewAsset, CommandLog, Db, Deps, DocumentBackupRow, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, Pending } from "@reelwright/media";
 import { LIMITS, TRANSIENT_JOB_ERRORS } from "@reelwright/media";
 import type { TranscribeRequest, TranscriptResult } from "@reelwright/core";
@@ -21,6 +21,8 @@ export function makeWorld() {
   const blobs = new Map<string, Uint8Array>(); // key -> bytes (only for objects read or written by the Worker itself)
   const transcripts: TranscriptRow[] = [];
   const documents: DocumentRow[] = [];
+  /** The earlier copies the database trigger keeps, by project. A test fills them in. */
+  const backups = new Map<string, DocumentBackupRow>();
   const exportRows: ExportRow[] = [];
   const deleted: string[] = [];
   const costs: { owner_id: string; project_id: string; duration_ms: number }[] = [];
@@ -143,6 +145,7 @@ export function makeWorld() {
 
     // Stand-ins for row-level security: the user token decides which rows exist.
     async userTranscript(token, aid) { const u = uidOf(token); return transcripts.find((t) => t.asset_id === aid && t.owner_id === u) ?? null; },
+    async userDocumentBackup(token, pid) { const u = uidOf(token); const d = documents.find((x) => x.project_id === pid && x.owner_id === u); return d ? backups.get(pid) ?? { previous_document: null, previous_saved_at: null } : null; },
     async userDocument(token, pid) { const u = uidOf(token); return documents.find((x) => x.project_id === pid && x.owner_id === u) ?? null; },
     async hasTranscript(aid) { return transcripts.some((t) => t.asset_id === aid); },
     async createTranscript(t) {
@@ -238,7 +241,7 @@ export function makeWorld() {
     planner: null,
   };
   return {
-    consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
+    consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, reads, writes, transcribeCalls,
     costs, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },

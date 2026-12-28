@@ -1,3 +1,13 @@
+# Saved documents (audit of Section 8, round 1)
+
+ONE MIGRATION, run it first: `20270105000100_document_backup.sql`. Then the API Worker, then the web app. Redeploy the media-worker too (core changed).
+
+Fixed: a newer version's fields and choices are named wherever they are, not only on words and clips; Undo and Redo do not step into a project too big to save; a sound licence of unstorable characters is asked for again; moving the line that already opens the video changes nothing; a sound test that failed at random.
+
+Added: an older page, deleting a file, exporting and restoring leave a newer project alone; a project that cannot be read says so and offers the earlier copy the database keeps (at most one new copy every ten minutes); one drag of a music slider, or a held arrow key on the caption box, is one Undo step.
+
+Not verified: a real browser. A page already open from before this release does not have the newer-project check. The earlier copy cannot help if it breaks the same rule as the current one.
+
 # Panels and screens (audit of Section 19, round 1)
 
 No migration. Redeploy the web app (core changed, so the API Worker and media-worker images as usual too).

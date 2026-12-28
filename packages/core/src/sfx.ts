@@ -2,6 +2,7 @@
 // (a music time, which edits do not move) or, since Session 24, on the START of the video. What "sits on" the mark is the sound's HIT POINT, a moment inside the file:
 // the start of an impact, the peak of a riser. Where each sound plays is worked out here, once; the preview and the
 // export both read that answer and use the same samples for the built-in sounds. Pure.
+import { cleanString } from "./text";
 import { cutsOf } from "./beat-cuts";
 import { createTimeMap, type TimeMap } from "./timemap";
 import type { Clip, Project, Sfx, SfxAnchor } from "./types";
@@ -205,7 +206,7 @@ export function withSfx(p: Project, sfx: readonly Sfx[]): Project {
 }
 const edited = (p: Project, sfx: readonly Sfx[]): SfxResult => ({ project: { ...withSfx(p, sfx), version: p.version + 1 }, changed: true });
 
-export const cleanLicence = (s: string): string => [...s.replace(/\s+/gu, " ").trim()].slice(0, LICENCE_MAX).join("").trim();
+export const cleanLicence = (s: string): string => [...cleanString(s).replace(/\s+/gu, " ").trim()].slice(0, LICENCE_MAX).join("").trim();
 const clampGain = (v: number, fallback: number): number => (Number.isFinite(v) ? Math.min(SFX_GAIN_DB[1], Math.max(SFX_GAIN_DB[0], Math.round(v))) : fallback);
 const clampHit = (v: number, fallback: number): number => (Number.isFinite(v) ? Math.min(SFX_MAX_MS, Math.max(0, Math.round(v))) : fallback);
 

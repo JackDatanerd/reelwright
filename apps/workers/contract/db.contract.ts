@@ -286,6 +286,17 @@ describe("every other request", () => {
     expect((await web(tokenA, `projects?id=eq.${id}`, "DELETE")).status).toBe(200);
   });
 
+  it("keeps an earlier copy of a saved project that only its owner can read", async () => {
+    const doc = (version: number) => serializeDocument({ ...emptyProject(), version });
+    await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: null, version: 0, document: doc(0) });
+    expect(await db.userDocumentBackup(tokenA, project)).toEqual({ previous_document: null, previous_saved_at: null });
+    expect(await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: 0, version: 1, document: doc(1) })).toBe("saved");
+    expect((await db.userDocumentBackup(tokenA, project))?.previous_document).toEqual(doc(0));
+    expect(await db.userDocumentBackup(tokenB, project)).toBeNull();
+    // The ordinary read does not carry the copy along.
+    expect(await db.userDocument(tokenA, project)).not.toHaveProperty("previous_document");
+  });
+
   it("has tried every method of the database client", () => {
     const auth = ["verifyUser", "deleteUser"]; // Supabase Auth, not the database API
     expect(Object.keys(real).filter((name) => !auth.includes(name) && !called.has(name))).toEqual([]);

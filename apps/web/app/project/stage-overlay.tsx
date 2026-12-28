@@ -46,7 +46,8 @@ interface FrameProps {
   /** Live while dragging: nothing is saved. */
   onDraft: (b: CaptionBox | null) => void;
   /** Once, when the drag ends or a key is pressed: one undo step. */
-  onCommit: (b: CaptionBox) => void;
+  /** `byKey`: from an arrow key, which repeats while held. */
+  onCommit: (b: CaptionBox, byKey?: boolean) => void;
 }
 
 /** The caption's frame: drag it to move, drag its left or right edge to change how wide the text may be. */
@@ -87,7 +88,7 @@ export function CaptionFrame({ box, height, top, disabled, hold = (b) => b, onDr
     e.preventDefault();
     e.stopPropagation();
     const next = hold(nudgeBox(box, dir, e.shiftKey ? 0.05 : 0.01));
-    if (next.cx !== box.cx || next.cy !== box.cy || next.w !== box.w) onCommit(next);
+    if (next.cx !== box.cx || next.cy !== box.cy || next.w !== box.w) onCommit(next, true);
   };
 
   return (

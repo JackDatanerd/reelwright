@@ -1,5 +1,5 @@
 import { LIMITS } from "@reelwright/media";
-import type { AssetRow, Db, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
+import type { AssetRow, Db, DocumentBackupRow, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
 
 /** The columns of `exports` the browser may select (not `document`). */
 const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at,files_removed_at,attempt_base";
@@ -133,7 +133,10 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       return one<TranscriptRow>(await fetchImpl(rest(`transcripts?asset_id=eq.${enc(assetId)}&select=*`), { headers: user(token) }));
     },
     async userDocument(token, projectId) {
-      return one<DocumentRow>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=*`), { headers: user(token) }));
+      return one<DocumentRow>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=project_id,owner_id,version,document`), { headers: user(token) }));
+    },
+    async userDocumentBackup(token, projectId) {
+      return one<DocumentBackupRow>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=previous_document,previous_saved_at`), { headers: user(token) }));
     },
     async hasTranscript(assetId) {
       const r = await fetchImpl(rest(`transcripts?asset_id=eq.${enc(assetId)}&select=id&limit=1`), { headers: svc });

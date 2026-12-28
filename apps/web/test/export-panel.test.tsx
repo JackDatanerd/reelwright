@@ -33,6 +33,15 @@ afterEach(() => { cleanup(); world.calls.length = 0; world.list = []; world.hand
 const posts = () => world.calls.filter((c) => c.method === "POST");
 
 describe("export panel", () => {
+  it("offers another read of the list when it did not get through", async () => {
+    let lists = 0;
+    world.handler = (c) => (c.path === "/api/projects/p/exports" ? (lists++ === 0 ? new ApiError(503, "network") : { exports: [] }) : {});
+    await panel();
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check again" })).toBeNull());
+    expect(lists).toBe(2);
+  });
+
   it("is off, with the reason shown, until everything is saved", async () => {
     world.handler = (c) => (c.path.endsWith("/exports") ? { exports: [] } : {});
     await panel({ ready: false });

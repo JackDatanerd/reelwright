@@ -212,8 +212,8 @@ describe("pacing, pre-flight and sound", { timeout: 20_000 }, () => {
   it("pre-flight lists fillers, pauses, each platform's safe zone and length, and counts them", async () => {
     await ready();
     const ids = Array.from(screen.getByTestId("preflight").querySelectorAll("[data-check]")).map((e) => (e as HTMLElement).dataset.check);
-    expect(ids).toEqual(["fillers", "pauses", "zone-reels", "zone-tiktok", "zone-shorts", "zone-grid", "length-reels", "length-tiktok", "length-shorts", "title"]);
-    expect(screen.getByTestId("preflight-summary").textContent).toMatch(/^\d+ of 10 pass/);
+    expect(ids).toEqual(["fillers", "pauses", "late-cuts", "zone-reels", "zone-tiktok", "zone-shorts", "zone-grid", "length-reels", "length-tiktok", "length-shorts", "title"]);
+    expect(screen.getByTestId("preflight-summary").textContent).toMatch(/^\d+ of 11 pass/);
     const len = screen.getByTestId("preflight").querySelector("[data-check='length-reels']") as HTMLElement;
     expect(len.dataset.status).toBe("pass");
     expect(len.textContent).toMatch(/within the 180 s limit/);

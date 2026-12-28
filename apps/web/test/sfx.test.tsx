@@ -69,7 +69,7 @@ beforeAll(() => {
   P.load = function (this: HTMLMediaElement) { m(this).t = 0; queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata"))); };
   HTMLCanvasElement.prototype.getContext = (() => ctx) as unknown as HTMLCanvasElement["getContext"];
 });
-afterEach(() => { cleanup(); calls.length = 0; current = []; puts = 0; lastPut = null; saved = { version: null, document: null }; fontState.ok = true; fontState.gate = null; fontState.asked.length = 0; });
+afterEach(() => { cleanup(); calls.length = 0; current = []; puts = 0; lastPut = null; saved = { version: null, document: null }; fontState.ok = true; fontState.gate = null; fontState.asked.length = 0; found.fail = false; found.gate = null; });
 
 const editor = async (props: Partial<Parameters<typeof import("../app/project/editor").Editor>[0]> = {}) => {
   const { Editor } = await import("../app/project/editor");
@@ -119,7 +119,26 @@ describe("sound effects in the editor", () => {
     fireEvent.click(button);
     await savedSfx(1);
     expect(lastPut!.document.project.sfx![0]).toMatchObject({ assetId: "S", licence: "CC0, my own", hitMs: 100 });
-    expect(within(panel).getByText("Licence: CC0, my own")).toBeTruthy();
+    expect((within(panel).getByLabelText("Effect 1: source and licence") as HTMLInputElement).value).toBe("CC0, my own");
+  });
+
+  const putUpload = (panel: HTMLElement) => {
+    fireEvent.change(within(panel).getByLabelText("Effect"), { target: { value: "asset:S" } });
+    fireEvent.change(within(panel).getByLabelText("Source and licence"), { target: { value: "CC0" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Put at the start of the video" }));
+  };
+
+  it("the licence of a placed sound can be corrected, and cannot be emptied", async () => {
+    const panel = await load();
+    putUpload(panel);
+    await savedSfx(1);
+    const box = () => within(panel).getByLabelText("Effect 1: source and licence") as HTMLInputElement;
+    fireEvent.change(box(), { target: { value: "  " } });
+    fireEvent.blur(box());
+    expect(box().value).toBe("CC0");
+    fireEvent.change(box(), { target: { value: "bought from X" } });
+    fireEvent.blur(box());
+    await waitFor(() => expect(lastPut!.document.project.sfx![0]!.licence).toBe("bought from X"), { timeout: 4000 });
   });
 
   it("a sound whose cut is restored is listed as not played", async () => {

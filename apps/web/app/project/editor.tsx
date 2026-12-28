@@ -7,7 +7,7 @@ import {
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
-  cutsOf, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
+  cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
   brandedStyle, endCardMs, setBrand, type BrandChange,
   beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice,
@@ -534,7 +534,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, savedBox, worstNow, baseTemplate) : null })),
     ...(project && !raw ? { title: project.publish?.title ?? "" } : {}),
     captionsCut: worstNow?.broken === true,
-  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, savedBox, baseTemplate, ratio, project?.brand, project?.publish?.title, raw]);
+    ...(shownProject && !raw && derived.timeMap ? { lateCuts: lateCuts(shownProject, derived.timeMap) } : {}),
+  }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, savedBox, baseTemplate, ratio, project?.brand, project?.publish?.title, raw, shownProject, derived.timeMap]);
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);
   const [scopes, setScopes] = useState<ScopesState>({ state: "idle", frame: null, why: "" });
   // The picture at the playhead: which video, which moment, and how it is framed.

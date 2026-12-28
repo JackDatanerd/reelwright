@@ -30,7 +30,16 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
   const whyNot = (c: Command) => result?.outcomes.find((o) => o.command === c && !o.changed)?.why;
   const count = result ? result.outcomes.filter((o) => o.changed).length : 0;
 
-  useEffect(() => { if (open) input.current?.focus(); }, [open]);
+  const scrim = useRef<HTMLDivElement | null>(null);
+  // While it is open, nothing behind it can be reached; on closing, focus goes back to where it was.
+  useEffect(() => {
+    if (!open) return;
+    const from = document.activeElement as HTMLElement | null;
+    const behind = [...(scrim.current?.parentElement?.children ?? [])].filter((el) => el !== scrim.current && !el.hasAttribute("inert"));
+    for (const el of behind) el.setAttribute("inert", "");
+    input.current?.focus();
+    return () => { for (const el of behind) el.removeAttribute("inert"); if (from?.isConnected) from.focus(); };
+  }, [open]);
   useEffect(() => { if (!open) { listening.current++; recording.current?.cancel(); recording.current = null; setBusy((b) => (b === "listening" ? "" : b)); } }, [open]);
   useEffect(() => () => { listening.current++; recording.current?.cancel(); }, []);
 
@@ -70,7 +79,7 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
   };
 
   return (
-    <div className="command-scrim" hidden={!open} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="command-scrim" ref={scrim} hidden={!open} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="command" role="dialog" aria-modal="true" aria-label="Command bar" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
         <form className="row" onSubmit={(e) => { e.preventDefault(); void send(); }}>
           <input ref={input} aria-label="What should change?" placeholder="What should change? e.g. cut the fillers" maxLength={COMMAND_MAX_CHARS} value={text}

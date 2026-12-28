@@ -40,3 +40,7 @@ export function savedBrand(owner = ""): Brand | null {
 export function saveBrand(brand: Brand, owner = ""): boolean {
   try { localStorage.setItem(keyFor(owner), JSON.stringify(brand)); return true; } catch { return false; }
 }
+
+export function forgetBrand(owner = ""): boolean {
+  try { localStorage.removeItem(keyFor(owner)); return true; } catch { return false; }
+}

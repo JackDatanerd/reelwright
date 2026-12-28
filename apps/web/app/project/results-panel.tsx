@@ -16,7 +16,10 @@ const PROBLEM: Record<string, string> = {
   network: "Network error. Check your connection and try again.",
 };
 const explain = (e: unknown) => PROBLEM[e instanceof ApiError ? e.code : "network"] ?? "Something went wrong. Try again.";
-const when = (iso: string) => iso.slice(0, 16).replace("T", " ");
+const two = (n: number) => String(n).padStart(2, "0");
+const day = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+/** In the person's own time, not the server's. */
+const when = (iso: string) => { const d = new Date(iso); return `${day(d)} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 
 /** Session 29: type in how a post did. An estimate appears only when the test on your own posts passes. */
 export function ResultsPanel({ projectId, project, platform, newExport }: { projectId: string; project: Project; platform: PostPlatform; newExport: string }) {
@@ -100,7 +103,7 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
               {exports.map((e) => <option key={e.id} value={e.id}>{when(e.createdAt)}{e.opening ? ` (${e.opening} opening)` : ""}</option>)}
             </select></div>
           <div className="field"><label htmlFor="result-date">Date posted</label>
-            <input id="result-date" type="date" value={postedOn} onChange={(e) => setPostedOn(e.currentTarget.value)} /></div>
+            <input id="result-date" type="date" max={day(new Date())} value={postedOn} onChange={(e) => setPostedOn(e.currentTarget.value)} /></div>
           <div className="field"><label htmlFor="result-views">Views</label>
             <input id="result-views" type="number" inputMode="numeric" min={0} step={1} value={views} onChange={(e) => setViews(e.currentTarget.value)} /></div>
           <div className="field"><label htmlFor="result-watch">Average watch time (seconds)</label>

@@ -114,7 +114,9 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
                 {s.assetId !== undefined && <label>Hit point (ms) <input key={`h${s.hitMs}`} type="number" min={0} max={SFX_MAX_MS} step={5} defaultValue={s.hitMs} disabled={disabled} aria-label={`${name}: hit point in ms`}
                   onBlur={(e) => { const v = e.currentTarget.value; if (v === "") e.currentTarget.value = String(s.hitMs); else change(s.id, { hitMs: Number(v) }); }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>}
               </span>
-              {s.assetId !== undefined && <span className="muted">Licence: {s.licence}</span>}
+              {s.assetId !== undefined && <label>Licence <input key={`l${s.licence}`} type="text" maxLength={LICENCE_MAX} defaultValue={s.licence} disabled={disabled} aria-label={`${name}: source and licence`}
+                onBlur={(e) => { const typed = e.currentTarget.value.trim(); if (!typed) { e.currentTarget.value = s.licence ?? ""; return; } setLicences((l) => { const { [s.assetId!]: _old, ...rest } = l; return rest; }); change(s.id, { licence: typed }); }}
+                onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>}
               <span className="row">
                 <button className="secondary" disabled={at === null} onClick={() => at !== null && goTo(Math.max(0, at - 1000))}>Go to {name}</button>
                 <button className="secondary" disabled={disabled} onClick={() => remove(s.id)}>Remove {name}</button>

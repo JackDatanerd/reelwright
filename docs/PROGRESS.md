@@ -1,3 +1,23 @@
+# Panels and screens (audit of Section 19, round 1)
+
+No migration. Redeploy the web app (core changed, so the API Worker and media-worker images as usual too).
+
+Fixed: "Export all" carries on when the project is saved again while it runs, and its messages stay with the shape they
+were made for; results times in local time; a cover screen that says the link may have expired instead of blaming CORS;
+an expired sign-in link is explained and the link can be sent again; the command bar keeps Tab and focus; one viewport
+tag, so viewport-fit=cover is kept; a failed export list can be asked for again.
+
+Added: a screen shown when a page crashes; a warning when closing during "Export all"; the licence of a placed sound can
+be corrected; "Forget my brand"; the "late cuts" pre-flight check of SPEC 13.2. LATE means more than 0.5 s of quiet
+between the last word of a piece and the cut (or the end of the video); silent shots and held pauses do not count.
+TELL ME IF YOU WANT ANOTHER RULE.
+
+Not verified: a real iPhone; real Supabase or R2. All unit and ffmpeg tests passed; browser tests 99 of 100, and the one
+that failed (speed preview) passed 6 of 6 when run alone.
+
+Your checks: (1) break your connection on the Post screen, then Refresh links; (2) on an iPhone, the editor reaches the
+screen edges correctly; (3) open an old sign-in link.
+
 # Caption drawing (audit of Section 14, round 1)
 
 No migration. Redeploy the web app and the media-worker image (new font files, core changed).

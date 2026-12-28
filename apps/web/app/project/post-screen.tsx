@@ -65,6 +65,9 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
   // Remembered by address, so a new video is tried as readable again with no reset that could undo a failure.
   const [unreadable, setUnreadable] = useState("");
   const readable = unreadable !== url;
+  // Opened plainly, it either plays (so reading it was what was refused) or does not (so the address is the trouble).
+  const [plain, setPlain] = useState({ url: "", plays: false });
+  const answered = plain.url === url ? plain.plays : null;
   useEffect(() => { setFrameAt(null); setCoverProblem(""); }, [url]);
   const cover: PublishCover | undefined = project.publish?.cover;
   const coverMs = cover && state === "current" ? coverTime(tm, cover, endCardMs(project)) : null;
@@ -175,7 +178,8 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
           <ExportPanel ratio="9:16" projectId={projectId} ready={ready} whyNot={whyNot} savedVersion={savedVersion} keyNow={keyNow} onMeasured={onMeasured} onDone={setDone} />
           {done && (
             <video key={`${done.videoUrl} ${readable}`} ref={video} className="post-video" controls playsInline preload="metadata" src={done.videoUrl}
-              {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => readable && setUnreadable(url)} aria-label="Finished video" />
+              {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => (readable ? setUnreadable(url) : setPlain({ url, plays: false }))}
+              onLoadedMetadata={() => { if (!readable) setPlain({ url, plays: true }); }} aria-label="Finished video" />
           )}
           {done?.durationMs != null && <p className="muted">{at(done.durationMs)}{done.videoBytes != null ? ` · ${formatBytes(done.videoBytes)}` : ""} · 1080 × 1920 MP4</p>}
           {shareable && done && (
@@ -192,7 +196,9 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
         <section className="hook-card" aria-label="Cover">
           <h2>2. Cover</h2>
           {!done && <p className="muted">Export the video first. The cover is a frame of the finished video.</p>}
-          {done && !readable && <p className="warn">This browser was not allowed to read the video’s pictures (the storage CORS setting), so a cover cannot be made here. In {to.app} you can still choose a cover.</p>}
+          {done && !readable && answered === null && <p className="muted">Checking the video…</p>}
+          {done && !readable && answered === false && <p className="warn">The video could not be loaded, so a cover cannot be made yet. Its link may have expired: press Refresh links, or check your connection.</p>}
+          {done && !readable && answered === true && <p className="warn">This browser was not allowed to read the video’s pictures (the storage CORS setting), so a cover cannot be made here. In {to.app} you can still choose a cover.</p>}
           {done && readable && <>
             {state === "stale" && <p className="warn">Export again before choosing a cover: this video is older than your project.</p>}
             <button className="secondary" disabled={state !== "current"} onClick={useThisFrame}>Use the frame the video is paused on</button>

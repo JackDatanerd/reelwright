@@ -11,9 +11,13 @@ interface Project { id: string; name: string; created_at: string }
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
+  const [linkProblem, setLinkProblem] = useState("");
   useEffect(() => {
+    // Read before the client is made: it takes over the address.
+    const failed = linkFailure();
+    if (failed) setLinkProblem(failed);
     const sb = supabase();
-    sb.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); });
+    sb.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); }, () => setReady(true));
     const { data } = sb.auth.onAuthStateChange((_e, s) => setSession(s));
     return () => data.subscription.unsubscribe();
   }, []);
@@ -21,27 +25,63 @@ export default function Home() {
   return (
     <main className="page">
       <div className="row"><h1>Reelwright</h1><span style={{ flex: 1 }} /><ThemeSwitch /></div>
-      {session ? <Projects email={session.user.email ?? ""} /> : <SignIn />}
+      {session ? <Projects email={session.user.email ?? ""} /> : <SignIn linkProblem={linkProblem} answered={() => setLinkProblem("")} />}
     </main>
   );
 }
 
-function SignIn() {
+/** A sign-in link that did not work comes back with the reason in the address. Returns what to say, and tidies the address. */
+function linkFailure(): string {
+  const { hash, search, pathname } = window.location;
+  const found = [hash.slice(1), search.slice(1)].map((q) => new URLSearchParams(q)).find((q) => q.has("error") || q.has("error_code"));
+  if (!found) return "";
+  window.history.replaceState(null, "", pathname);
+  return found.get("error_code") === "otp_expired"
+    ? "That sign-in link has expired or was already used. Ask for a new one below."
+    : "That sign-in link did not work. Ask for a new one below.";
+}
+
+function SignIn({ linkProblem, answered }: { linkProblem: string; answered: () => void }) {
   const [email, setEmail] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [again, setAgain] = useState<"" | "sending" | "sent" | "error">("");
+  async function send(): Promise<boolean> {
+    try {
+      const { error } = await supabase().auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.origin } });
+      return !error;
+    } catch { return false; }
+  }
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    answered(); // the old link's trouble is over once a new one is asked for
     setState("sending");
-    const { error } = await supabase().auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.origin } });
-    setState(error ? "error" : "sent");
+    setAgain("");
+    setState((await send()) ? "sent" : "error");
   }
-  if (state === "sent") return <p>Check your email for a sign-in link.</p>;
+  async function resend() {
+    setAgain("sending");
+    setAgain((await send()) ? "sent" : "error");
+  }
+  if (state === "sent") return (
+    <>
+      <p>Check your email for a sign-in link. It was sent to <strong>{email}</strong>.</p>
+      <div className="row">
+        <button className="secondary" disabled={again === "sending"} onClick={() => void resend()}>{again === "sending" ? "Sending…" : "Send it again"}</button>
+        <button className="secondary" onClick={() => setState("idle")}>Use another address</button>
+      </div>
+      {again === "sent" && <p className="muted" role="status">Sent again.</p>}
+      {again === "error" && <p className="error" role="alert">Could not send it again. Wait a minute, then try.</p>}
+    </>
+  );
   return (
-    <form onSubmit={submit} className="row">
-      <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" />
-      <button disabled={state === "sending"}>{state === "sending" ? "Sending…" : "Email me a sign-in link"}</button>
-      {state === "error" && <span className="error">Could not send the link. Check the address and try again.</span>}
-    </form>
+    <>
+      {linkProblem && state === "idle" && <p className="error" role="alert">{linkProblem}</p>}
+      <form onSubmit={submit} className="row">
+        <input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" />
+        <button disabled={state === "sending"}>{state === "sending" ? "Sending…" : "Email me a sign-in link"}</button>
+        {state === "error" && <span className="error">Could not send the link. Check the address and try again.</span>}
+      </form>
+    </>
   );
 }
 

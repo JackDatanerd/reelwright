@@ -50,7 +50,8 @@ function Inner() {
     const session = await sb.auth.getSession();
     if (!session.data.session) { setLoadProblem("signed_out"); return; }
     const p = await sb.from("projects").select("name").eq("id", id).maybeSingle();
-    if (p.error) { setLoadProblem("network"); return; }
+    // 22P02: the address does not hold an id at all, so there is nothing to try again.
+    if (p.error) { setLoadProblem((p.error as { code?: string }).code === "22P02" ? "gone" : "network"); return; }
     // Deleted elsewhere: say so, but never take down an editor that may hold unsaved work.
     if (!p.data) { setLoadProblem("gone"); return; }
     setName(p.data.name as string);

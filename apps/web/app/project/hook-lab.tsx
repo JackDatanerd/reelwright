@@ -339,20 +339,20 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
               <button disabled={!result?.ok || !result.changed} onClick={() => result?.ok && onUse(kind, result.project)}>Use this opening</button>
               <button className="secondary" disabled={!result?.ok || !result.changed} aria-label={`Preview ${OPENING_NAME[kind]}`} onClick={() => result?.ok && onPreview(kind, result.project)}>Preview</button>
             </div>
-            <OpeningExport kind={kind} item={latest(kind)} queued={queue[kind]} savedVersion={savedVersion()} />
+            <OpeningExport kind={kind} item={latest(kind)} queued={exports.ratio === ratio ? queue[kind] : undefined} savedVersion={savedVersion()} />
             {latest(kind)?.status === "failed" && !latest(kind)?.expired && !running && <button className="secondary" onClick={() => void retry(kind, latest(kind)!.id)}>Try the export again</button>}
           </section>
         ))}
       </div>
 
       <footer className="hooklab-foot">
-        <button disabled={!saved || running || ready.length === 0} onClick={() => void exports.run(ready, savedVersion(), ratio)}>
+        <button disabled={!saved || running || ready.length === 0} onClick={() => void exports.run(ready, savedVersion, ratio)}>
           {ready.length === 3 ? "Export all three" : ready.length === 2 ? "Export both openings" : "Export this opening"}
         </button>
         <span className="muted">
-          {!saved ? "Waiting for your changes to be saved." : running ? "Exporting one after another. You can go back to the editor, but keep this tab open." : `Makes ${ready.length} separate ${ratio} ${ready.length === 1 ? "video" : "videos"}, one after another. Keep this tab open. Your project is not changed.`}
+          {!saved ? "Waiting for your changes to be saved." : running ? "Exporting one after another. You can go back to the editor, but keep this tab open. If you edit now, the videos still to come include your edits." : `Makes ${ready.length} separate ${ratio} ${ready.length === 1 ? "video" : "videos"}, one after another. Keep this tab open. Your project is not changed.`}
         </span>
-        {listProblem && <span className="error" role="alert">{listProblem}</span>}
+        {listProblem && <><span className="error" role="alert">{listProblem}</span> <button className="secondary" onClick={() => setAsked((n) => n + 1)}>Check again</button></>}
       </footer>
     </div>
   );

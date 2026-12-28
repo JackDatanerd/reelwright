@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { BRAND_LIMITS, endCardSpec, type Brand, type BrandChange, type BrandColors, type Project } from "@reelwright/core";
 import { FONT_FILES, hasEmoji, resolveTemplate, type FontFamilyId } from "@reelwright/templates";
 import { drawEndCard, type EndCardCtx } from "@reelwright/renderer";
-import { logoFromFile, saveBrand, savedBrand } from "../../lib/brand";
+import { forgetBrand, logoFromFile, saveBrand, savedBrand } from "../../lib/brand";
 import { supabase } from "../../lib/supabase";
 import { ensureEmojiFont, ensureTemplateFont } from "../../lib/fonts";
 
@@ -161,6 +161,12 @@ export function BrandPanel({ project, disabled, size, change }: BrandPanelProps)
           setSaid(ok ? "Saved in this browser." : "This browser would not save it.");
         }}>Save as my brand</button>
         <button className="secondary" disabled={disabled || !kept} onClick={() => { if (kept) change({ colors: kept.colors, font: kept.font, logo: kept.logo, endCard: kept.endCard }); }}>Apply my brand</button>
+        {kept && <button className="secondary" onClick={() => {
+          if (!window.confirm("Delete the brand saved in this browser? Projects that already use it keep it.")) return;
+          const ok = forgetBrand(owner);
+          setKept(savedBrand(owner));
+          setSaid(ok ? "Your saved brand is deleted." : "This browser would not delete it.");
+        }}>Forget my brand</button>}
         <button className="secondary" disabled={disabled || !project.brand} onClick={() => change({ colors: undefined, font: undefined, logo: undefined, endCard: undefined })}>Remove brand</button>
       </div>
       {said && <p className="muted" role="status">{said}</p>}

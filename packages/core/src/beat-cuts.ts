@@ -254,3 +254,35 @@ export function loopRange(beats: readonly number[], ms: number, unit: LoopUnit, 
   const end = Math.min(durationMs, beats[from + size] ?? beats[beats.length - 1]!);
   return end - start >= 100 ? { start, end } : null;
 }
+
+/** A cut is late when more than this passes after the last word before it (SPEC 13.2 pre-flight). */
+export const LATE_CUT_MS = 500;
+export interface LateCut { /** Where the cut (or the end of the video) is, on the timeline. */ at: number; /** How long nobody speaks before it. */ deadMs: number; end: boolean }
+
+/**
+ * Cuts, and the end of the video, that leave more than LATE_CUT_MS of quiet after the last word heard. A piece of the
+ * same line with no word in it (what is left around a removed filler) is more of the same quiet. A line with no word at
+ * all is a shot chosen for its picture, and a held pause was kept on purpose: neither is late.
+ */
+export function lateCuts(p: Project, tm: TimeMap): LateCut[] {
+  const out: LateCut[] = [];
+  let last: { word: Token; at: number } | null = null; // the last word of the line being played, and where it ends
+  for (let i = 0; i < tm.segments.length; i++) {
+    const s = tm.segments[i]!, next = tm.segments[i + 1];
+    const word = lastWordIn(p, s.clipId, s.srcStart, s.srcEnd);
+    const spoken = word ? tm.toTimeline(s.clipId, Math.min(word.end, s.srcEnd), "end") : null;
+    if (word && spoken !== null) last = { word, at: spoken };
+    if (next && next.assetId === s.assetId && next.srcStart === s.srcEnd && next.clipId === s.clipId) continue; // no cut here
+    if (next && next.clipId === s.clipId && !lastWordIn(p, next.clipId, next.srcStart, next.srcEnd)) continue; // the quiet goes on
+    const cut = !next || next.assetId !== s.assetId || next.srcStart !== s.srcEnd;
+    if (cut && last) {
+      const { word: w, at: from } = last;
+      const at = next ? next.tlStart : tm.duration;
+      const held = p.tokens.some((t) => t.kind === "gap" && t.hold && t.assetId === w.assetId && t.start >= w.end && t.start < s.srcEnd);
+      const deadMs = Math.round(at - from);
+      if (!held && deadMs > LATE_CUT_MS) out.push({ at, deadMs, end: !next });
+    }
+    if (!next || next.clipId !== s.clipId || cut) last = null;
+  }
+  return out;
+}

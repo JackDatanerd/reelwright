@@ -54,6 +54,8 @@ export interface QueueDeps {
 export const OLD_SERVER = "The server is an older version and started an ordinary export instead. Deploy the API Worker, then try again.";
 /** After these nothing else can succeed, so the rest is not tried. */
 const STOPS = new Set(["document_changed", "no_document", "network", "invalid_project"]);
+/** The project can be saved again while the queue runs, so a start that was a version behind is asked again. */
+const CHANGED_TRIES = 3;
 const codeOf = (e: unknown): string => (typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : "network");
 
 /**
@@ -67,6 +69,7 @@ export async function runQueue(choices: readonly OpeningChoice[], deps: QueueDep
     const kind = choice.kind;
     if (stopped) { on({ kind, state: "not_started", text: stopped }); continue; }
     let exportId = "";
+    let changed = 0;
     while (!exportId) {
       if (deps.cancelled()) return;
       try {
@@ -77,6 +80,7 @@ export async function runQueue(choices: readonly OpeningChoice[], deps: QueueDep
         const code = codeOf(e);
         // Another export of this project is running: wait for it, then start ours.
         if (code === "already_running") { on({ kind, state: "waiting", text: explainExport(code) }); await deps.sleep(); continue; }
+        if (code === "document_changed" && ++changed < CHANGED_TRIES) { on({ kind, state: "waiting", text: "Waiting for your latest changes to be saved." }); await deps.sleep(); continue; }
         const text = code === "opening_unavailable" ? "This opening can no longer be built from the saved project." : explainExport(code);
         if (STOPS.has(code)) stopped = text;
         on({ kind, state: "failed", text });

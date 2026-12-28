@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  BEAT_TOLERANCE_MS, applyCleanup, beatSync, buildExportPlan, duplicateClip, reorderClip, suggestCleanup, captionSyncProblems, createTimeMap, cutsOf, loopRange, nudgeCut, parseDocument, projectBeatSync, removeTokens,
+  addTranscript, buildTokens, emptyProject, lateCuts, BEAT_TOLERANCE_MS, applyCleanup, beatSync, buildExportPlan, duplicateClip, reorderClip, suggestCleanup, captionSyncProblems, createTimeMap, cutsOf, loopRange, nudgeCut, parseDocument, projectBeatSync, removeTokens,
   restoreTokens, serializeDocument, snapPoints, splitClip, suggestBeatCuts, trimClip, validateProject, type Project,
 } from "../src";
 import { speech, S } from "./speech";
@@ -208,5 +208,58 @@ describe("snap and loop", () => {
     expect(loopRange(beats, 2300, "four", 3000)).toEqual({ start: 2200, end: 3000 });
     expect(loopRange(beats, 0, "beat", 10_000)).toEqual({ start: 200, end: 700 });
     expect(loopRange([], 0, "beat", 1000)).toBeNull();
+  });
+});
+
+describe("lateCuts", () => {
+  // "one" 0-400, silence, "two" 1500-1900, silence, "three" 3000-3400.
+  const spoken = () => {
+    const tokens = buildTokens({ assetId: "A", words: ["one", "two", "three"].map((text, i) => ({ text, startMs: i * 1500, endMs: i * 1500 + 400 })), durationMs: 5000 });
+    return addTranscript(emptyProject(), "A", tokens).project;
+  };
+  const id = (p: Project, text: string) => p.tokens.find((t) => t.text === text)!.id;
+
+  it("flags a video that runs on in silence after its last word", () => {
+    const p = spoken();
+    const clip = p.sequence[0]!;
+    const long = { ...p, sequence: [{ ...clip, spanEnd: 5000 }] };
+    const late = lateCuts(long, createTimeMap(long));
+    expect(late).toHaveLength(1);
+    expect(late[0]).toMatchObject({ end: true });
+    expect(late[0]!.deadMs).toBeGreaterThan(1500);
+  });
+
+  it("passes cuts made just after a word", () => {
+    const p = spoken();
+    const two = p.tokens.findIndex((t) => t.text === "two");
+    const before = p.tokens[two - 1]!; // the pause in front of "two"
+    const quiet = removeTokens(p, p.sequence[0]!.id, [before.id, id(p, "two")]);
+    expect(lateCuts(quiet, createTimeMap(quiet)).filter((l) => !l.end)).toEqual([]);
+    // Cutting the word and keeping the pause in front of it leaves that pause hanging before the cut.
+    const hanging = removeTokens(p, p.sequence[0]!.id, [id(p, "two")]);
+    expect(lateCuts(hanging, createTimeMap(hanging))[0]).toMatchObject({ end: false, deadMs: 1100 });
+  });
+
+  // What is left around a removed filler holds no word, and is still dead air after the last one.
+  const said = (words: Array<[string, number, number]>, durationMs: number) => {
+    const p = addTranscript(emptyProject(), "A", buildTokens({ assetId: "A", words: words.map(([text, startMs, endMs]) => ({ text, startMs, endMs })), durationMs })).project;
+    return removeTokens(p, p.sequence[0]!.id, p.tokens.filter((t) => t.text === "um").map((t) => t.id));
+  };
+
+  it("counts the quiet left after a removed filler at the end", () => {
+    const p = said([["hello", 0, 1000], ["um", 1300, 1600]], 4000);
+    const clip = p.sequence[0]!;
+    const to = { ...p, sequence: [{ ...clip, spanEnd: 4000 }] };
+    const late = lateCuts(to, createTimeMap(to));
+    expect(late).toHaveLength(1);
+    expect(late[0]).toMatchObject({ end: true });
+    expect(late[0]!.deadMs).toBeGreaterThan(2000);
+  });
+
+  it("adds up the quiet between two words across several removed fillers", () => {
+    const p = said([["hello", 0, 400], ["um", 800, 1000], ["um", 1400, 1600], ["um", 2000, 2200], ["bye", 2600, 3000]], 3000);
+    const late = lateCuts(p, createTimeMap(p)).filter((l) => !l.end);
+    expect(late).toHaveLength(1);
+    expect(late[0]!.deadMs).toBe(1200);
   });
 });

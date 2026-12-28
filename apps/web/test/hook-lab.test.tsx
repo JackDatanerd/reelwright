@@ -192,6 +192,11 @@ describe("runQueue", () => {
     expect(r.states).toEqual(["failed", "not_started", "not_started"]);
     expect(r.last.object!.text).toMatch(/project changed/);
   });
+  it("carries on when the change was only that the person saved again", async () => {
+    let refused = 0;
+    const r = await run({ start: async (c) => { if (refused++ === 0) throw fail("document_changed"); return { exportId: "x1", opening: c.kind }; }, list: async () => [view("x1", "done")] });
+    expect(r.states).toEqual(["done", "done", "done"]);
+  });
   it("notices an older server that ignored the opening", async () => {
     let started = 0;
     const r = await run({ start: async () => { started++; return { exportId: "x1" }; } });

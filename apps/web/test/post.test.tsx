@@ -127,7 +127,16 @@ describe("video", () => {
     expect(player.getAttribute("crossorigin")).toBe("anonymous");
     fireEvent.error(player);
     expect(screen.getByLabelText("Finished video").getAttribute("crossorigin")).toBeNull();
+    fireEvent.loadedMetadata(screen.getByLabelText("Finished video")); // it plays plainly: reading was what was refused
     expect(screen.getByText(/storage CORS setting/)).toBeTruthy();
+  });
+  it("says the video could not be loaded, not the CORS setting, when it does not play plainly either", async () => {
+    world.exports = [done];
+    open();
+    fireEvent.error(await screen.findByLabelText("Finished video"));
+    fireEvent.error(screen.getByLabelText("Finished video"));
+    expect(screen.getByText(/could not be loaded.*Refresh links/)).toBeTruthy();
+    expect(screen.queryByText(/storage CORS setting/)).toBeNull();
   });
 });
 

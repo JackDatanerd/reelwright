@@ -142,6 +142,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
       )}
       {stale && <p className="muted">This video was made from an earlier version of the project. Export again to include your latest changes.</p>}
       {(problem || listProblem) && <p className="error" role="alert">{problem || listProblem}</p>}
+      {listProblem && !live && <div className="row"><button className="secondary" onClick={() => void refresh()}>Check again</button></div>}
     </section>
   );
 }

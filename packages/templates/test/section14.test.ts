@@ -83,3 +83,12 @@ describe("bundled faces", () => {
     expect(["plain 123 #1", "Reelwright™ © 2026", "ĩũšłŋ"].map(hasEmoji)).toEqual([false, false, false]);
   });
 });
+
+describe("a chosen word colour against a brand's outline", () => {
+  const spoken = (activeColor: string, outline?: string) => resolveTemplate({ templateId: "first-pop", activeColor, ...(outline ? { brand: { colors: { outline } } } : {}) }).activeWord.fill;
+  it("is used when it can be read, and left out when it cannot", () => {
+    expect(spoken("#5ab0ff")).toBe("#5ab0ff");
+    expect(spoken("#ffd60a", "#ffffff")).not.toBe("#ffd60a");
+    expect(spoken("#ffd60a", "#000000")).toBe("#ffd60a");
+  });
+});

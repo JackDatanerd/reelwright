@@ -155,19 +155,50 @@ export function readableOn(hex: string): "#000000" | "#ffffff" {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? "#000000" : "#ffffff";
 }
 
+/** WCAG contrast ratio, 1 (same) to 21. The same sum as templates' contrastRatio (a test keeps them equal). */
+function contrast(a: string, b: string): number {
+  const lum = (hex: string): number => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p) as [number, number];
+  return (x + 0.05) / (y + 0.05);
+}
+
+/** The least contrast the end card's words may have with its panel (WCAG's figure for large text, as for captions). */
+const CARD_CONTRAST = 3;
+
+/**
+ * The end card's colours, never unreadable. A colour the user did not choose gives way: an unchosen panel moves away from
+ * the chosen text (or accent); otherwise the text takes whatever reads on the panel, and the accent follows the text.
+ */
+function cardColors(chosen: BrandColors): { panel: string; text: string; accent: string } {
+  const lost = (c: string | undefined, on: string): boolean => c !== undefined && contrast(c, on) < CARD_CONTRAST;
+  let panel = chosen.panel ?? "#0b0b0b";
+  if (chosen.panel === undefined) {
+    const clash = lost(chosen.text, panel) ? chosen.text : lost(chosen.accent, panel) ? chosen.accent : undefined;
+    if (clash !== undefined) panel = readableOn(clash);
+  }
+  const text = chosen.text !== undefined && !lost(chosen.text, panel) ? chosen.text : readableOn(panel);
+  const accent = chosen.accent !== undefined && !lost(chosen.accent, panel) ? chosen.accent : text;
+  return { panel, text, accent };
+}
+
 /** The end card of a brand, or null when it has none. */
 export function endCardSpec(brand: Brand | undefined): EndCardSpec | null {
   if (!brand?.endCard) return null;
-  const panel = brand.colors?.panel ?? "#0b0b0b";
+  const { panel, text, accent } = cardColors(brand.colors ?? {});
   const trimmed = brand.endCard.lines.map((l) => l.trim());
-  const text = brand.colors?.text ?? readableOn(panel);
   return {
     ms: brand.endCard.ms,
     // By position: an empty headline must not promote the second line into its place. Empty lines at the end are dropped.
     lines: trimmed.slice(0, trimmed.reduce((n, l, k) => (l === "" ? n : k + 1), 0)),
     panel,
     text,
-    accent: brand.colors?.accent ?? text,
+    accent,
     font: brand.font ?? "inter",
     ...(brand.logo ? { logo: brand.logo } : {}),
   };

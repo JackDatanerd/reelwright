@@ -1,9 +1,9 @@
 import { createCanvas } from "@napi-rs/canvas";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { TEMPLATES, ZONES, cssFont, resolveTemplate, touchesCovered } from "@reelwright/templates";
+import { CLEAR_OF_PLATFORMS, TEMPLATES, ZONES, cssFont, placementFor, resolveTemplate, touchesCovered } from "@reelwright/templates";
 import { OUTPUT_SIZE, drawCaption, drawEndCard, layoutCaption, paintKey, worstBlock, type Ctx2D, type EndCardCtx } from "../src";
-import { registerFonts } from "../src/node";
+import { drawFrame, endCardFrame, registerFonts } from "../src/node";
 import { cap, mono, plain, recorder, size, tpl } from "./helpers";
 
 // Section 14 audit: caption drawing.
@@ -80,5 +80,58 @@ describe("end card", () => {
     };
     const both = draw(["Saltern", "@saltern"]);
     expect(draw(["", "@saltern"])).toEqual([both[1]]);
+  });
+});
+
+describe("unplaced 9:16 captions share one centre line", () => {
+  it("narrow and wide captions, and a box saved from that place, stay centred and clear", () => {
+    for (const t of TEMPLATES) {
+      const own = tpl(t.id);
+      const at = (words: string[], template = own) => layoutCaption(measureFor(own), words, OUTPUT_SIZE, template).block;
+      const { cx, cy, w } = placementFor(own);
+      const saved = resolveTemplate({ templateId: t.id, box: { cx, cy, w: 0.6111 } });
+      for (const words of [["so"], ["everyone", "forgets", "about", "their"]]) for (const b of [at(words), at(words, saved)]) {
+        expect((b.left + b.right) / 2, t.id).toBeCloseTo(cx * W, 0);
+        expect(b.right, t.id).toBeLessThanOrEqual(W * (1 - CLEAR_OF_PLATFORMS.right) + 0.5);
+      }
+      expect(w).toBe(own.position.maxWidthRatio);
+    }
+  });
+});
+
+describe("pop on stress", () => {
+  it("keeps a long marked word inside the clear area and paints it last", () => {
+    const limit = W * (1 - CLEAR_OF_PLATFORMS.right);
+    for (const t of TEMPLATES) for (const word of ["UNBELIEVABLE", "extraordinary"]) {
+      const c = { start: 0, end: 2000, words: [{ text: word, start: 500, end: 900, emphasis: true }] };
+      const rgba = drawFrame([c], { templateId: t.id, popStress: true }, 610).rgba;
+      let left = W, right = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (rgba[(y * W + x) * 4 + 3]! > 128) { left = Math.min(left, x); right = Math.max(right, x); }
+      expect(right, `${t.id} ${word}`).toBeLessThanOrEqual(limit + 4);
+      expect(left, `${t.id} ${word}`).toBeGreaterThanOrEqual(W * CLEAR_OF_PLATFORMS.left - 4);
+    }
+    const r = recorder();
+    const two = { start: 0, end: 2000, words: [{ text: "big", start: 0, end: 400, emphasis: true }, { text: "news", start: 400, end: 900 }] };
+    drawCaption(r.ctx, two, OUTPUT_SIZE, resolveTemplate({ templateId: "first-pop", popStress: true }), 110);
+    expect(r.calls.filter((x) => x.op === "fillText").map((x) => x.arg)).toEqual(["NEWS", "BIG"]);
+  });
+});
+
+describe("the end card at 9:16", () => {
+  const card = { lines: ["Follow for more money tips", "@saltern_studio_kenya"], panel: "#000000", text: "#ffffff", accent: "#ffffff", font: "inter" };
+  const inked = async (lines: string[]) => {
+    const rgba = await endCardFrame({ ...card, lines });
+    let left = W, right = 0, top = H, bottom = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (rgba[(y * W + x) * 4]! > 128) { left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); }
+    return { left, right, top, bottom };
+  };
+  it("keeps long lines clear of the platforms and leaves a short card in the middle", async () => {
+    const long = await inked(card.lines);
+    expect(long.left).toBeGreaterThanOrEqual(W * CLEAR_OF_PLATFORMS.left - 2);
+    expect(long.right).toBeLessThanOrEqual(W * (1 - CLEAR_OF_PLATFORMS.right) + 2);
+    expect(long.top).toBeGreaterThanOrEqual(H * CLEAR_OF_PLATFORMS.top);
+    expect(long.bottom).toBeLessThanOrEqual(H * (1 - CLEAR_OF_PLATFORMS.bottom));
+    const short = await inked(["Hi"]);
+    expect(Math.abs((short.left + short.right) / 2 - W / 2)).toBeLessThan(5);
   });
 });

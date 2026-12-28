@@ -211,6 +211,8 @@ export interface PreflightInput {
   title?: string;
   /** Some word is too long for one line and is split. Reported only when true. */
   captionsCut?: boolean;
+  /** Characters in the captions or end card that the bundled fonts cannot draw. Reported only when there are some. */
+  missingLetters?: readonly string[];
   /** From `lateCuts`; left out where the check is not shown. */
   lateCuts?: readonly { at: number; deadMs: number; end: boolean }[];
 }
@@ -224,6 +226,8 @@ export function preflight(i: PreflightInput): Check[] {
     ? { id: "pauses", label: "Long pauses", status: "pass", detail: "No long pauses left that clean-up would shorten." }
     : { id: "pauses", label: "Long pauses", status: "fail", detail: `${i.pausesLeft} long pause${i.pausesLeft === 1 ? "" : "s"} left (clean-up can shorten them).` });
   if (i.captionsCut) out.push({ id: "long-word", label: "Words that fit on a line", status: "fail", detail: "A word is too long for one line, so it is split across lines. Edit the word, or make the caption box wider." });
+  const missing = i.missingLetters ?? [];
+  if (missing.length) out.push({ id: "letters", label: "Letters the captions can draw", status: "fail", detail: `The caption fonts lack ${missing.slice(0, 8).join(" ")}${missing.length > 8 ? ` and ${missing.length - 8} more` : ""}. The preview borrows your device’s fonts, but the exported video may show blanks or boxes.` });
   if (i.lateCuts !== undefined) {
     const first = i.lateCuts[0];
     out.push(!first

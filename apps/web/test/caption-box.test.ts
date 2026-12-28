@@ -7,7 +7,7 @@ const worst = { width: 700, height: 160 };
 
 describe("moving and resizing the caption box", () => {
   it("starts from the template's own place", () => {
-    expect(ownBox(t)).toEqual({ cx: 0.5, cy: t.clearCenterYRatio, w: t.position.maxWidthRatio });
+    expect(ownBox(t)).toEqual({ cx: 0.4167, cy: t.clearCenterYRatio, w: t.position.maxWidthRatio });
     // Another shape, or a box the user placed, is exactly what the template or the user says.
     expect(ownBox(t, { width: 1080, height: 1080 }).cy).toBe(t.position.centerYRatio);
   });
@@ -52,9 +52,9 @@ describe("moving and resizing the caption box", () => {
 });
 
 describe("keeping the biggest caption out of a platform's covered area", () => {
-  it("a template's usual place (62 %) touches the Reels bottom band; the fix moves it clear and keeps the width", () => {
+  it("a box in the frame's middle reaches Reels' button column; the fix moves it clear and keeps the width", () => {
     const z = zoneById("reels")!;
-    const box = ownBox(resolveTemplate({ templateId: "first-pop" }));
+    const box = { ...ownBox(resolveTemplate({ templateId: "first-pop" })), cx: 0.5 };
     expect(touchesZone(z, box, worst, t)).toBe(true);
     const fix = fixForZone(z, box, worst, t);
     expect(fix.ok).toBe(true);

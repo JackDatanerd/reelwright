@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { endCardSpec, isBrandLogo, preflight } from "../src";
+import { endCardSpec, isBrandLogo, parseEndCard, preflight } from "../src";
 
 // Section 14 audit: what the caption and end-card drawing is given.
 
@@ -32,5 +32,29 @@ describe("pre-flight says when a word has to be split", () => {
   it("only when it happens", () => {
     expect(preflight({ ...base, captionsCut: true }).find((c) => c.id === "long-word")?.status).toBe("fail");
     expect(preflight(base).some((c) => c.id === "long-word")).toBe(false);
+  });
+});
+
+describe("the end card is never unreadable", () => {
+  const card = (colors: Record<string, string>) => endCardSpec({ colors, endCard: { lines: ["a"], ms: 1000 } })!;
+  it("moves the colour that was not chosen", () => {
+    expect(card({ text: "#000000" })).toMatchObject({ panel: "#ffffff", text: "#000000", accent: "#000000" });
+    expect(card({ accent: "#0b0b0b" })).toMatchObject({ panel: "#ffffff", text: "#000000", accent: "#0b0b0b" });
+    expect(card({ panel: "#ffffff", text: "#ffffff" })).toMatchObject({ panel: "#ffffff", text: "#000000", accent: "#000000" });
+  });
+  it("leaves readable colours alone and gives the same answer when read back from a plan", () => {
+    expect(card({ panel: "#102030", accent: "#c8f53c" })).toMatchObject({ text: "#ffffff", accent: "#c8f53c" });
+    for (const colors of [{ text: "#000000", accent: "#ffffff" }, { panel: "#777777", accent: "#777777" }]) {
+      const spec = card(colors);
+      expect(parseEndCard(spec)).toEqual(spec);
+    }
+  });
+});
+
+describe("pre-flight names letters the fonts cannot draw", () => {
+  const base = { fillersLeft: 0, pausesLeft: 0, durationMs: 1000, platforms: [] };
+  it("only when there are some", () => {
+    expect(preflight({ ...base, missingLetters: ["П"] }).find((c) => c.id === "letters")?.detail).toContain("П");
+    expect(preflight({ ...base, missingLetters: [] }).some((c) => c.id === "letters")).toBe(false);
   });
 });

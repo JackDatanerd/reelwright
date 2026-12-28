@@ -8,9 +8,10 @@ const at = (cx: number, cy = 0.5, w = 0.8) => ({ ...plain, position: { centerYRa
 const words = (s: string) => s.split(" ");
 
 describe("a moved caption block (Session 16)", () => {
-  it("without a horizontal centre the layout is exactly what it was before", () => {
-    const a = layoutCaption(mono, words("hello world"), size, plain);
-    const b = layoutCaption(mono, words("hello world"), size, { ...plain, position: { centerYRatio: 0.5, maxWidthRatio: 0.8 } });
+  it("without a horizontal centre the block sits in the middle of any shape but 9:16", () => {
+    const square = { width: 1000, height: 1000 };
+    const a = layoutCaption(mono, words("hello world"), square, plain);
+    const b = layoutCaption(mono, words("hello world"), square, { ...plain, position: { centerYRatio: 0.5, maxWidthRatio: 0.8 } });
     expect(b).toEqual(a);
     expect(a.lines[0]!.words.map((w) => w.x)).toEqual([280, 520]);
   });

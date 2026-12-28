@@ -79,8 +79,9 @@ export function resolveTemplate(raw: unknown): Template {
     const room = (n: number) => Math.max(n, Math.round((n * s.maxWords!) / base.limits.maxWords));
     t.limits = { ...t.limits, maxWords: s.maxWords, maxChars: Math.min(MAX_CHARS, room(t.limits.maxChars)), idealChars: Math.min(MAX_CHARS, room(t.limits.idealChars)) };
   }
-  // The person's own choice for this project wins over the brand's accent.
-  if (s.activeColor) paintActive(t, s.activeColor);
+  // The person's own choice for this project wins over the brand's accent, unless the letters could not be read on the
+  // brand's outline or panel.
+  if (s.activeColor && !(isObj(raw) && raw.brand && vanishes(t, s.activeColor))) paintActive(t, s.activeColor);
   return t;
 }
 
@@ -159,6 +160,12 @@ function keepReadable(t: Template, chose: { text: boolean; panel: boolean; outli
   const pick = (wanted: string): string => [wanted, "#ffd60a", "#00e5ff", "#ff5a1f", "#7c3aed", "#0057b8"].find(standsOut) ?? wanted;
   if (t.activeWord.mode === "color") t.activeWord.fill = pick(t.activeWord.fill);
   if (t.emphasis?.fill) t.emphasis.fill = pick(t.emphasis.fill);
+}
+
+/** Would letters in `color` be lost against what is behind them? A boxed word brings its own background. */
+function vanishes(t: Template, color: string): boolean {
+  const backdrop = t.box.enabled ? t.box.fill.slice(0, 7) : t.strokePx > 0 ? t.stroke : null;
+  return t.activeWord.mode === "color" && backdrop !== null && contrastRatio(color, backdrop) < 2;
 }
 
 /** The word being spoken in `color`: the letters themselves, or the box behind them with readable letters on it. */

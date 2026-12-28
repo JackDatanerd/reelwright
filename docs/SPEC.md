@@ -130,7 +130,7 @@ frame, computed in the browser.
 13.3 Safe zones [M]. Reels, TikTok, Shorts and the 3:4 profile-grid crop from one dated
 table in packages/templates (source and "checked on" date; platform screens change).
 At 9:16 a caption nobody has moved is placed clear of every platform's covered areas,
-including their button columns. Caption templates have their own fixed margins, and a moved
+including their button columns, and centred on the middle of that area (left of the frame's middle). Caption templates have their own fixed margins, and a moved
 caption box is held inside those. The platform areas are shown over the preview and checked, and "Keep inside"
 moves the box out of them.
 13.4 Other ratios [M]. 4:5 and 1:1 from the same project, captions laid out again.
@@ -183,7 +183,8 @@ accent, outline, panel), one of the eight bundled fonts, a logo (PNG data URL, 5
 and about 100 KB at most, inside the document) and an end card (up to two lines, 1 to
 5 s). Colours and font override the chosen template; unset parts stay the template's.
 Panel colours the end card and the box of templates that have one. The logo is on the
-end card only. The export adds the card after the last frame; music carries on and
+end card only. The end card's words always read against its panel (a colour not chosen
+gives way), and at 9:16 it stays clear of the platforms' covered areas. The export adds the card after the last frame; music carries on and
 fades out under it; SRT and VTT are unchanged. Editor playback does not show the card
 (the Brand tab shows a still drawn by the same function). "My brand" is kept in the
 browser's storage, per device.

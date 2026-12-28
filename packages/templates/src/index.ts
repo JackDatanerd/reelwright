@@ -5,3 +5,4 @@ export * from "./builtin";
 export * from "./resolve";
 export * from "./zones";
 export * from "./placement";
+export * from "./missing";

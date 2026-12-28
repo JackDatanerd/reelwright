@@ -51,7 +51,7 @@ describe("drawCaption (real pixels, real fonts)", () => {
       expect(b.minY).toBeGreaterThanOrEqual(H * zone.top - 2);
       expect(b.maxY).toBeLessThanOrEqual(H * (1 - zone.bottom) + 2);
       const half = (layout.block.right - layout.block.left) / 2;
-      expect(Math.abs((b.minX + b.maxX) / 2 - Math.min(W * (1 - zone.right) - half, Math.max(W * zone.left + half, W / 2)))).toBeLessThan(12);
+      expect(Math.abs((b.minX + b.maxX) / 2 - Math.min(W * (1 - zone.right) - half, Math.max(W * zone.left + half, W * placementFor(t).cx)))).toBeLessThan(12);
     });
   }
   it("is the same picture every time (no randomness, nothing left over from before)", () => {

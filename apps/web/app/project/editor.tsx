@@ -55,6 +55,7 @@ import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useEmojiFont, useTemplateFont } from "../../lib/use-template-font";
+import { projectMissingLetters } from "../../lib/letters";
 import { BOX_TEXT, boxKey, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
 import { BeatPanel } from "./beat-panel";
@@ -598,6 +599,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     platforms: ZONES.map((z) => ({ id: z.id, label: z.label, maxSeconds: z.maxSeconds ?? null, captionsTouch: worstNow ? touchesZone(z, savedBox, worstNow, baseTemplate) : null })),
     ...(project && !raw ? { title: project.publish?.title ?? "" } : {}),
     captionsCut: worstNow?.broken === true,
+    ...(shownProject && !raw ? { missingLetters: projectMissingLetters(shownProject, captions, baseTemplate) } : {}),
     ...(shownProject && !raw && derived.timeMap ? { lateCuts: lateCuts(shownProject, derived.timeMap) } : {}),
   }).filter((c) => ratio === "9:16" || !c.id.startsWith("zone-")), [cleanupLeft, segments, worstNow, savedBox, baseTemplate, ratio, project?.brand, project?.publish?.title, raw, shownProject, derived.timeMap]);
   const [lastExport, setLastExport] = useState<ExportMeasured | null>(null);

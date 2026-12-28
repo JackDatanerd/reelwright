@@ -1,3 +1,19 @@
+# Caption drawing (audit of Section 14, round 2)
+
+No migration. Redeploy the web app, the API Worker and the media-worker image (templates, renderer and core changed).
+
+Fixed: unplaced 9:16 captions hopped sideways from one caption to the next; one press of Up or Down could then put wider captions under TikTok's buttons; brand colours could make the end card invisible; "Pop on stress" grew a long word past the safe area and under its neighbour; a chosen word colour could vanish on a brand's outline.
+
+Added: a pre-flight check naming letters the bundled fonts cannot draw; at 9:16 the end card stays clear of what the platforms cover.
+
+Changed, TELL ME IF NOT WANTED: every unplaced 9:16 caption is now centred on one line, 90 px left of the middle (the middle of the area no platform covers). This includes existing projects. Captions you placed yourself, and 4:5 and 1:1, do not move. The other choice was to keep them in the middle and only 480 px wide.
+
+After changing a font file, run `node packages/templates/scripts/font-coverage.mjs` (a test fails until you do).
+
+All unit, ffmpeg and browser tests passed (103 of 103).
+
+Not verified: a real phone, the built export image, or which extra letters its system fonts happen to draw.
+
 # Storage access (audit of Section 3, round 2)
 
 No migration of its own (Section 15 round 2's must already be run). Redeploy the API Worker, the media-worker image and the web app. Any order works.

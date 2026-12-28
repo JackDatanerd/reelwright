@@ -115,7 +115,7 @@ export function BrandPanel({ project, disabled, size, change }: BrandPanelProps)
           {brand.colors?.[c.key] !== undefined && <Swatch label={c.label} value={brand.colors[c.key]!} disabled={disabled} onPick={(v) => setColor(c.key, v)} />}
         </div>
       ))}
-      <p className="muted">Panel colours the end card, and the caption box of templates that have one. Outline does nothing on templates without one (Subtitle, Typewriter). If two colours would make captions unreadable, the one you did not pick is changed.</p>
+      <p className="muted">Panel colours the end card, and the caption box of templates that have one. Outline does nothing on templates without one (Subtitle, Typewriter). If two colours would make captions or the end card unreadable, one you did not pick is changed; if you picked both, the text colour is replaced.</p>
 
       <label htmlFor="brand-font">Font</label>
       <select id="brand-font" value={brand.font ?? ""} disabled={disabled} onChange={(e) => change({ font: e.currentTarget.value || undefined })}>

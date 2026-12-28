@@ -103,7 +103,7 @@ describe("layoutCaption on every built-in template (property)", () => {
           expect(l.block.bottom).toBeLessThanOrEqual(frame.height * (1 - z.bottom) + 0.001);
           // Centred, or shifted only as far as the margins require.
           const half = (l.block.right - l.block.left) / 2;
-          const wanted = Math.min(frame.width * (1 - z.right) - half, Math.max(frame.width * z.left + half, frame.width / 2));
+          const wanted = Math.min(frame.width * (1 - z.right) - half, Math.max(frame.width * z.left + half, frame.width * placementFor(t, frame).cx));
           expect(Math.abs((l.block.left + l.block.right) / 2 - wanted)).toBeLessThan(0.001);
         }
       }), { numRuns: 300 });

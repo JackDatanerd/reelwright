@@ -5,6 +5,7 @@ import {brandedStyle, endCardMs,
 } from "@reelwright/core";
 import { fontList, captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
+import { projectMissingLetters } from "./letters";
 import { makeMeasure, ownBox, touchesZone } from "./caption-box";
 
 export interface FinishedExport {
@@ -36,7 +37,8 @@ export function postProjectChecks(project: Project, platform: PostPlatform): Che
   // The video is 9:16, whatever shape the editor is showing.
   const template = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16")));
   const zone = zoneById(platform)!;
-  const worst = worstBlock(makeMeasure(template), deriveCaptions(project, captionOptionsOf(template)), { width: 1080, height: 1920 }, template);
+  const captions = deriveCaptions(project, captionOptionsOf(template));
+  const worst = worstBlock(makeMeasure(template), captions, { width: 1080, height: 1920 }, template);
   const left = suggestCleanup(project);
   return preflight({
     fillersLeft: left.filter((x) => x.kind === "filler").length,
@@ -44,6 +46,7 @@ export function postProjectChecks(project: Project, platform: PostPlatform): Che
     durationMs: createTimeMap(project).duration + endCardMs(project),
     platforms: [{ id: zone.id, label: zone.label, maxSeconds: zone.maxSeconds ?? null, captionsTouch: worst ? touchesZone(zone, ownBox(template), worst, template) : null }],
     captionsCut: worst?.broken === true,
+    missingLetters: projectMissingLetters(project, captions, template),
   });
 }
 

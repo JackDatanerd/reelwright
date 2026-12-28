@@ -1,4 +1,4 @@
-import { cssFont, displayWords, type Template } from "@reelwright/templates";
+import { cssFont, displayWords, placementFor, type Template } from "@reelwright/templates";
 import { OUTPUT_SIZE, activeWordIndex, animationAt, layoutCaption, stressScale, STRESS_POP, type CaptionLayout, type Measure, type RenderCaption, type Size } from "./layout";
 
 // Session 6 made this the one caption renderer; Session 7 gives it a template to draw with.
@@ -46,6 +46,17 @@ function roundRect(ctx: Ctx2D, x: number, y: number, w: number, h: number, radiu
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
+}
+
+/**
+ * Keep something centred at `centre`, `half` wide each way, inside lo..hi while it is scaled up: the scale is limited to
+ * what fits, and the centre shifts just enough.
+ */
+function held(centre: number, half: number, scale: number, lo: number, hi: number): { scale: number; shift: number } {
+  const s = Math.min(scale, Math.max(1, (hi - lo) / (2 * half)));
+  const from = centre - s * half;
+  const to = centre + s * half;
+  return { scale: s, shift: from < lo ? lo - from : to > hi ? hi - to : 0 };
 }
 
 /**
@@ -103,35 +114,42 @@ export function drawCaption(ctx: Ctx2D, caption: RenderCaption | null, size: Siz
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
-  for (const line of layout.lines) {
-    for (const w of line.words) {
-      const isActive = w.index === active;
-      const boxed = isActive && t.activeWord.mode === "box";
-      const word = caption.words[w.index]!;
-      const scale = word.emphasis && t.emphasis?.pop ? stressScale(timeMs - word.start) : 1;
-      if (scale !== 1) {
-        ctx.save();
-        ctx.translate(w.x + w.width / 2, line.y);
-        ctx.scale(scale, scale);
-        ctx.translate(-(w.x + w.width / 2), -line.y);
-      }
-      if (boxed) {
-        ctx.fillStyle = cssColor(t.activeWord.boxFill);
-        const h = layout.step * 0.92;
-        roundRect(ctx, w.x - t.activeWord.boxPadX, line.y - h / 2, w.width + 2 * t.activeWord.boxPadX, h, t.activeWord.boxRadius);
-        ctx.fill();
-      }
-      // The boxed word gets no outline: a dark outline inside a coloured box looks dirty.
-      if (t.strokePx > 0 && !boxed) {
-        ctx.lineWidth = t.strokePx;
-        ctx.strokeStyle = cssColor(t.stroke);
-        ctx.strokeText(w.text, w.x, line.y);
-      }
-      const marked = word.emphasis && !boxed ? t.emphasis?.fill : null;
-      ctx.fillStyle = cssColor(marked ?? (isActive && t.activeWord.mode !== "none" ? t.activeWord.fill : t.fill));
-      ctx.fillText(w.text, w.x, line.y);
-      if (scale !== 1) ctx.restore();
+  // A word popping on stress grows over its neighbours, so it is painted after all of them; and it grows inwards from
+  // an edge of the safe zone, never past it.
+  const { zone } = placementFor(t, size);
+  const words = layout.lines.flatMap((line) => line.words.map((w) => {
+    const word = caption.words[w.index]!;
+    return { w, y: line.y, word, scale: word.emphasis && t.emphasis?.pop ? stressScale(timeMs - word.start) : 1 };
+  }));
+  for (const { w, y, word, scale } of [...words.filter((x) => x.scale === 1), ...words.filter((x) => x.scale !== 1)]) {
+    const isActive = w.index === active;
+    const boxed = isActive && t.activeWord.mode === "box";
+    if (scale !== 1) {
+      const cx = w.x + w.width / 2;
+      const halfW = w.width / 2 + Math.max(t.strokePx / 2, boxed ? t.activeWord.boxPadX : 0);
+      const across = held(cx, halfW, scale, size.width * zone.left, size.width * (1 - zone.right));
+      const down = held(y, layout.step / 2, across.scale, size.height * zone.top, size.height * (1 - zone.bottom));
+      ctx.save();
+      ctx.translate(cx + across.shift, y + down.shift);
+      ctx.scale(across.scale, across.scale);
+      ctx.translate(-cx, -y);
     }
+    if (boxed) {
+      ctx.fillStyle = cssColor(t.activeWord.boxFill);
+      const h = layout.step * 0.92;
+      roundRect(ctx, w.x - t.activeWord.boxPadX, y - h / 2, w.width + 2 * t.activeWord.boxPadX, h, t.activeWord.boxRadius);
+      ctx.fill();
+    }
+    // The boxed word gets no outline: a dark outline inside a coloured box looks dirty.
+    if (t.strokePx > 0 && !boxed) {
+      ctx.lineWidth = t.strokePx;
+      ctx.strokeStyle = cssColor(t.stroke);
+      ctx.strokeText(w.text, w.x, y);
+    }
+    const marked = word.emphasis && !boxed ? t.emphasis?.fill : null;
+    ctx.fillStyle = cssColor(marked ?? (isActive && t.activeWord.mode !== "none" ? t.activeWord.fill : t.fill));
+    ctx.fillText(w.text, w.x, y);
+    if (scale !== 1) ctx.restore();
   }
   ctx.restore();
   return layout;

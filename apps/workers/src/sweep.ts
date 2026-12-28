@@ -2,15 +2,17 @@ import { LIMITS } from "@reelwright/media";
 import { MAX_ATTEMPTS } from "./consumer";
 import { EXPORT_MAX_ATTEMPTS } from "./export";
 import { dispatch, stopContainer } from "./dispatch";
-import type { Deps } from "./env";
+import { dropUpload, finishUpload } from "./uploads";
+import type { AssetRow, Deps } from "./env";
 
 /** A queued row untouched this long has lost its message (or waits in a long backlog: a second message is harmless). */
 const QUEUED_STALE_SEC = 10 * 60;
-/** An upload link lives 15 minutes; a slow 2 GB upload that began in time can run far longer. */
+/** Begun over a day ago and not worked on since. */
 const ABANDONED_UPLOAD_SEC = 24 * 60 * 60;
 /** How long a failed export can still be tried again. */
 const FAILED_EXPORT_KEEP_SEC = 7 * 24 * 60 * 60;
 const BATCH = 20;
+const UPLOAD_BATCH = 100;
 /** Deleting a large account lists thousands of folders, and each takes one quick call. */
 const FILE_BATCH = 100;
 
@@ -61,7 +63,31 @@ export async function sweep(d: Deps): Promise<void> {
     }
   });
 
-  await step("abandoned", () => d.db.deleteAbandonedUploads(ago(ABANDONED_UPLOAD_SEC)));
+  // The file arrived but the page never said so (closed, or lost the connection).
+  const arrived = async (a: AssetRow) => {
+    const done = await finishUpload(d, a);
+    if (done === "uploaded") {
+      const job = await d.db.createJobIfNone(a.id, a.owner_id);
+      if (job) await dispatch(d, { jobId: job.id });
+    }
+    return done;
+  };
+  await step("arrived", async () => {
+    for (const a of await d.db.uploadingAssets(ago(QUEUED_STALE_SEC), UPLOAD_BATCH)) await step("arrival", async () => { await arrived(a); });
+  });
+
+  await step("abandoned", async () => {
+    const idleBefore = ago(ABANDONED_UPLOAD_SEC);
+    for (const a of await d.db.abandonedUploads(idleBefore, UPLOAD_BATCH)) {
+      await step("abandoned upload", async () => {
+        // Looked at once more: a whole file is never thrown away.
+        const done = await arrived(a);
+        if (done !== "missing" && done !== "incomplete") return;
+        // The row first: if the person has just come back to it, it stays, and so do its parts.
+        if (await d.db.deleteAbandonedUpload(a.id, idleBefore)) await dropUpload(d, a);
+      });
+    }
+  });
   await step("usage", () => d.db.deleteUsageBefore(ago(2 * 24 * 60 * 60)));
 
   // Before "files", so what is found now is removed in the same run. A download link lives an hour.

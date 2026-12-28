@@ -1,3 +1,25 @@
+# Storage access (audit of Section 3, round 2)
+
+No migration of its own (Section 15 round 2's must already be run). Redeploy the API Worker, the media-worker image and the web app. Any order works.
+
+Fixed:
+- The container's storage gate held each upload twice (a 50 MB part became 100 MB), close to a Worker's 128 MB limit.
+  It now streams the body through.
+- Finishing an upload in parts had no size or shape check, storage errors escaped, and asking twice after a lost answer
+  failed, which meant rendering again.
+- A file that had fully arrived, but whose page closed before saying so, stayed "Uploading…" and was deleted after a
+  day. The sweeper now finishes it.
+
+Added: "Storage used: X of Y" on the Projects page and above Music in a project.
+
+Changed: the parts of an abandoned upload are now removed with it.
+
+Not verified: real R2, the Docker image, a real phone. R2's part tags are assumed to be under 1024 characters: export
+one large video on staging.
+
+Your checks: (1) upload a clip over 16 MB and close the tab as it reaches 100%: within about 15 minutes it should be
+processing; (2) delete a finished video and watch "Storage used" drop.
+
 # Web saving and data (audit of Section 15, round 2)
 
 ONE MIGRATION, run it first: `20270106000100_upload_activity.sql`. Then the API Worker, then the web app.

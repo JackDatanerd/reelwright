@@ -266,7 +266,11 @@ describe("every other request", () => {
     sql(`select public.queue_storage_deletion('u/${A}/${project}/${up}/')`);
     const due = await db.dueDeletions(new Date(Date.now() + 1000).toISOString(), 5);
     await db.finishDeletion(due[0]!.id);
-    await db.deleteAbandonedUploads(new Date(0).toISOString());
+    const never = new Date(0).toISOString(), soon = new Date(Date.now() + 60_000).toISOString();
+    expect(Array.isArray(await db.uploadingAssets(soon, 5))).toBe(true);
+    expect(await db.abandonedUploads(never, 5)).toEqual([]);
+    // `up` is past uploading, so it stays; the answer says whether a row went.
+    expect(await db.deleteAbandonedUpload(up, soon)).toBe(false);
     expect(await db.deleteAsset(up)).toBe("deleted");
   });
 
@@ -276,7 +280,10 @@ describe("every other request", () => {
       values ('${id}', '${owned[0]!.id}', '${A}', 'a.mp4', 'mp4', 'video/mp4', 10, 'uploading', now() - interval '2 days', ${seen})`);
     const old = "c0000000-0000-4000-8000-000000000001", stopped = "c0000000-0000-4000-8000-000000000002", going = "c0000000-0000-4000-8000-000000000003";
     make(old, "null"); make(stopped, "now() - interval '2 days'"); make(going, "now()");
-    await db.deleteAbandonedUploads(new Date(Date.now() - 86_400_000).toISOString());
+    const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
+    expect((await db.abandonedUploads(dayAgo, 10)).map((a) => a.id).sort()).toEqual([old, stopped]);
+    for (const id of [old, stopped]) expect(await db.deleteAbandonedUpload(id, dayAgo)).toBe(true);
+    expect(await db.deleteAbandonedUpload(going, dayAgo)).toBe(false);
     expect(sql(`select id from public.assets where project_id = '${owned[0]!.id}'`)).toBe(going);
   });
 

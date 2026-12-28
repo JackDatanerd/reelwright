@@ -4,6 +4,7 @@ import { ApiError, api } from "../../lib/api";
 import { RATIO_SIZE, loudnessCheck, parseExportLoudness, type ExportLoudness, type Ratio } from "@reelwright/core";
 import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
 import { exportIsStale, type FinishedExport } from "../../lib/publish";
+import { storageChanged } from "../storage-used";
 
 interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }
 
@@ -52,6 +53,14 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
     } catch (e) { if (alive.current) setListProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
   }, [projectId]);
   useEffect(() => { void refresh(); }, [refresh]);
+  // A video that was made or removed changes how much is stored.
+  const keptCount = list ? list.filter((e) => e.status === "done" && !e.expired).length : null;
+  const lastCount = useRef<number | null>(null);
+  useEffect(() => {
+    if (keptCount === null) return;
+    if (lastCount.current !== null && lastCount.current !== keptCount) storageChanged();
+    lastCount.current = keptCount;
+  }, [keptCount]);
 
   // Hook lab openings have their own place (Session 24); this panel is about the project as it is.
   const latest = list?.find((e) => isListed(e) && !e.opening && (e.ratio ?? "9:16") === ratio);

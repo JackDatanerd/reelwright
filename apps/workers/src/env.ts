@@ -163,8 +163,12 @@ export interface Db {
   uploadedAssets(before: string, limit: number): Promise<AssetRow[]>;
   /** Clips marked processing that nothing has touched for that long. */
   processingAssets(before: string, limit: number): Promise<AssetRow[]>;
-  /** Removes uploads that began before this and have not been worked on since. */
-  deleteAbandonedUploads(createdBefore: string): Promise<void>;
+  /** Still "uploading" and started before `createdBefore`: the file may have arrived without the page saying so. */
+  uploadingAssets(createdBefore: string, limit: number): Promise<AssetRow[]>;
+  /** Still "uploading", begun before this and not worked on since (`upload_seen_at`). */
+  abandonedUploads(idleBefore: string, limit: number): Promise<AssetRow[]>;
+  /** Only if it is still "uploading" and still idle; false when it was left. */
+  deleteAbandonedUpload(id: string, idleBefore: string): Promise<boolean>;
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
   finishDeletion(id: number): Promise<void>;
   deleteUsageBefore(before: string): Promise<void>;

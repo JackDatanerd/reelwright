@@ -41,6 +41,8 @@ export function makeWorld() {
   const postResults: PostResultRow[] = [];
   const spends: { id: string; owner: string; kind: string; amount: number }[] = [];
   const stale = new Set<string>();
+  /** Uploading long enough for the sweeper to look whether the file arrived. */
+  const arrivals = new Set<string>();
   const deletions: { id: number; prefix: string }[] = [];
   const deletedUsers: string[] = [];
   const prunes: { superseded: string; failed: string; limit: number }[] = [];
@@ -126,7 +128,13 @@ export function makeWorld() {
     async staleExports() { return exportRows.filter((e) => stale.has(e.id) && (e.status === "queued" || e.status === "running")).map((e) => ({ ...e })); },
     async uploadedAssets() { return assets.filter((a) => a.status === "uploaded" && stale.has(a.id)); },
     async processingAssets() { return assets.filter((a) => a.status === "processing" && stale.has(a.id)); },
-    async deleteAbandonedUploads(before) { for (let i = assets.length - 1; i >= 0; i--) if (assets[i]!.status === "uploading" && stale.has(assets[i]!.id) && !((assets[i]!.upload_seen_at ?? "") >= before)) assets.splice(i, 1); },
+    async uploadingAssets() { return assets.filter((a) => a.status === "uploading" && arrivals.has(a.id)); },
+    async abandonedUploads(before) { return assets.filter((a) => a.status === "uploading" && stale.has(a.id) && !((a.upload_seen_at ?? "") >= before)); },
+    async deleteAbandonedUpload(id, before) {
+      const i = assets.findIndex((a) => a.id === id && a.status === "uploading" && !((a.upload_seen_at ?? "") >= before));
+      if (i >= 0) assets.splice(i, 1);
+      return i >= 0;
+    },
     async dueDeletions() { return deletions.map((x) => ({ ...x })); },
     async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
     async deleteUsageBefore() {},
@@ -242,7 +250,7 @@ export function makeWorld() {
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, reads, writes, transcribeCalls,
-    costs, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
+    costs, arrivals, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

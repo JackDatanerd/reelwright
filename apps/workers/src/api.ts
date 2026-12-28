@@ -5,13 +5,11 @@ import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { CommandLog, Deps, UploadedPart } from "./env";
 import { dispatch, stopContainer } from "./dispatch";
+import { finishUpload, originalKey, partCount, partSize } from "./uploads";
 import { storedAnswer } from "./transcribe";
 import { AuthUnavailable } from "./supabase";
 
 type Ctx = { Variables: { userId: string; token: string } };
-
-const partCount = (size: number) => Math.ceil(size / LIMITS.uploadPartBytes);
-const partSize = (size: number, n: number) => Math.min(LIMITS.uploadPartBytes, size - (n - 1) * LIMITS.uploadPartBytes);
 
 /** Pure HTTP layer: all I/O goes through `Deps`, so it is tested without Cloudflare or Supabase. */
 export interface ApiOptions {
@@ -106,7 +104,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const asset = await d.db.userAsset(token, assetId);
     if (!asset || asset.owner_id !== userId) return "not_found" as const;
     if (asset.status !== "uploading" || !asset.upload_id) return "not_uploading" as const;
-    return { asset, uploadId: asset.upload_id, key: keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext) };
+    return { asset, uploadId: asset.upload_id, key: originalKey(asset) };
   };
   /** Still being worked on: the sweeper leaves it alone. (A failure here must not stop the upload.) */
   const stillSending = (d: Deps, assetId: string) => d.db.updateAsset(assetId, { upload_seen_at: new Date(d.now()).toISOString() })
@@ -160,32 +158,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (asset.status !== "uploading" && asset.status !== "uploaded") return c.json({ status: asset.status }, 200); // already processed
 
     if (asset.status === "uploading") {
-      const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
-      let head = await d.storage.head(key);
-      // Sent in parts: put them together first. (With the object already there, an earlier call did that.)
-      if (!head && asset.upload_id) {
-        const parts = await d.storage.listParts(key, asset.upload_id);
-        if (parts) {
-          const byNumber = new Map(parts.map((p) => [p.number, p]));
-          const whole = Array.from({ length: partCount(asset.size_bytes) }, (_, i) => byNumber.get(i + 1));
-          // Nothing is thrown away: the page sends what is missing and asks again.
-          if (!whole.every((p, i) => p && p.size === partSize(asset.size_bytes, i + 1))) return c.json({ error: "upload_incomplete" }, 409);
-          // A second call running at the same time may get there first: then the object is what counts.
-          await d.storage.completeMultipart(key, asset.upload_id, whole as UploadedPart[]).catch(async (e: unknown) => {
-            if (!(await d.storage.head(key))) throw e;
-          });
-        }
-        head = await d.storage.head(key);
-      }
-      if (!head) return c.json({ error: "upload_missing" }, 409);
-      if (head.size !== asset.size_bytes) {
-        // Not the file that was declared: remove it and fail the asset.
-        await d.storage.delete(key);
-        await d.db.updateAsset(asset.id, { status: "failed", error: "size_mismatch" });
-        return c.json({ error: "size_mismatch" }, 422);
-      }
-      // Conditional, so a second call that arrives late cannot pull a processing or ready clip backwards.
-      if (!(await d.db.markUploaded(asset.id, head.etag ?? null))) return c.json({ status: (await d.db.getAsset(asset.id))?.status ?? "failed" }, 200);
+      const done = await finishUpload(d, asset);
+      if (done === "missing") return c.json({ error: "upload_missing" }, 409);
+      if (done === "incomplete") return c.json({ error: "upload_incomplete" }, 409);
+      if (done === "mismatch") return c.json({ error: "size_mismatch" }, 422);
+      if (done === "moved") return c.json({ status: (await d.db.getAsset(asset.id))?.status ?? "failed" }, 200);
     }
     const job = await d.db.createJobIfNone(asset.id, asset.owner_id);
     if (!job) return c.json({ status: "uploaded", jobId: null }, 200);
@@ -735,6 +712,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (now && !now.files_removed_at) return c.json({ error: "still_running" }, 409);
     }
     return c.json({ deleted: true });
+  });
+
+  // What the person has stored, against the allowance.
+  app.get("/api/storage", async (c) => {
+    const d = getDeps();
+    return c.json({ usedBytes: await d.db.storageUsed(c.get("userId")), maxBytes: LIMITS.maxUserStorageBytes });
   });
 
   // Short-lived signed links to the three files of a finished export.

@@ -38,6 +38,8 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
   const claim = (fn: "claim_job" | "claim_export", id: string, attempts: number, leaseBefore: string, startedAt: string) =>
     rpc<boolean>(fn, { p_id: id, p_attempts: attempts, p_lease_before: leaseBefore, p_started_at: startedAt });
   const stale = (queuedBefore: string, runningBefore: string) => `or=(and(status.eq.queued,touched_at.lt.${quoted(queuedBefore)}),and(status.eq.running,touched_at.lt.${quoted(runningBefore)}))&order=touched_at`;
+  /** Uploads that began before this and have not been worked on since. */
+  const abandoned = (before: string) => `status=eq.uploading&created_at=lt.${enc(before)}&or=(upload_seen_at.is.null,upload_seen_at.lt.${enc(before)})`;
 
   return {
     async verifyUser(token) {
@@ -95,7 +97,12 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=*&limit=${limit}`); },
     async uploadedAssets(before, limit) { return list(`assets?status=eq.uploaded&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
     async processingAssets(before, limit) { return list(`assets?status=eq.processing&updated_at=lt.${enc(before)}&order=updated_at&select=*&limit=${limit}`); },
-    async deleteAbandonedUploads(before) { await remove(`assets?status=eq.uploading&created_at=lt.${enc(before)}&or=(upload_seen_at.is.null,upload_seen_at.lt.${enc(before)})`); },
+    async uploadingAssets(before, limit) { return list(`assets?status=eq.uploading&created_at=lt.${enc(before)}&order=created_at.desc&select=*&limit=${limit}`); },
+    async abandonedUploads(before, limit) { return list(`assets?${abandoned(before)}&order=created_at&select=*&limit=${limit}`); },
+    async deleteAbandonedUpload(id, before) {
+      const r = await ok(await fetchImpl(rest(`assets?id=eq.${enc(id)}&${abandoned(before)}`), { method: "DELETE", headers: { ...svc, prefer: "return=representation" } }));
+      return ((await r.json()) as unknown[]).length > 0;
+    },
     async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix&limit=${limit}`); },
     async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
     async pruneExports(supersededBefore, failedBefore, limit) {

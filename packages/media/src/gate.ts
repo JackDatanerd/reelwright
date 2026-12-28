@@ -3,13 +3,14 @@ import { keyAllowed, keys } from "./keys";
 /** The slice of the R2 binding API the gate uses (so tests can fake it). */
 export interface BucketLike {
   get(key: string): Promise<{ body: ReadableStream; size: number } | null>;
+  head?(key: string): Promise<{ customMetadata?: Record<string, string> } | null>;
   put(key: string, value: ReadableStream | ArrayBuffer | Uint8Array, opts?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
-  createMultipartUpload(key: string, opts?: { httpMetadata?: { contentType?: string } }): Promise<MultipartLike>;
+  createMultipartUpload(key: string, opts?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }): Promise<MultipartLike>;
   resumeMultipartUpload(key: string, uploadId: string): MultipartLike;
 }
 export interface MultipartLike {
   uploadId: string;
-  uploadPart(n: number, value: ArrayBuffer | Uint8Array): Promise<{ partNumber: number; etag: string }>;
+  uploadPart(n: number, value: ReadableStream | ArrayBuffer | Uint8Array): Promise<{ partNumber: number; etag: string }>;
   complete(parts: { partNumber: number; etag: string }[]): Promise<unknown>;
   abort(): Promise<unknown>;
 }
@@ -18,8 +19,10 @@ export const GATE_MAX_BODY = 64 * 1024 * 1024; // below Cloudflare's 100 MiB out
 /** The Worker reads the JSON files whole into memory, so what the container may write there is small. */
 export const GATE_MAX_JSON = 16 * 1024 * 1024;
 export const GATE_MAX_REPORT = 64 * 1024; // loudness and progress
-/** 200 parts of the container's 50 MiB is about 10 GB: far above any real proxy or export. */
-export const GATE_MAX_PARTS = 200;
+/** 640 parts of the container's 16 MiB is 10 GB: far above any real proxy or export. */
+export const GATE_MAX_PARTS = 640;
+/** The list of parts that finishes an upload. */
+export const GATE_MAX_COMPLETE = 1024 * 1024;
 
 function maxBytesFor(key: string): number {
   if (!key.endsWith(".json")) return GATE_MAX_BODY;
@@ -45,6 +48,27 @@ async function readCapped(req: Request, max: number): Promise<ArrayBuffer | null
   let at = 0;
   for (const p of pieces) { out.set(p, at); at += p.byteLength; }
   return out.buffer;
+}
+/**
+ * The body of a video or sound, handed on without keeping a copy: a Worker has 128 MiB for everything it is doing at
+ * once. The declared length is what the runtime holds the body to. Only a body that declares none is collected first.
+ */
+async function mediaBody(req: Request, max: number): Promise<{ value: ReadableStream | ArrayBuffer; sent: Promise<unknown> } | null> {
+  const header = req.headers.get("content-length");
+  const declared = header === null ? NaN : Number(header);
+  if (Number.isInteger(declared) && declared >= 0) {
+    if (declared > max) return null;
+    if (declared === 0 || !req.body) return { value: new ArrayBuffer(0), sent: Promise.resolve() };
+    // R2 takes a stream only when its length is known. Workers has a stream type that says so.
+    const Fixed = (globalThis as { FixedLengthStream?: new (n: number) => TransformStream<Uint8Array, Uint8Array> }).FixedLengthStream;
+    if (!Fixed) return { value: req.body, sent: Promise.resolve() };
+    const through = new Fixed(declared);
+    const sent = req.body.pipeTo(through.writable);
+    sent.catch(() => {}); // awaited after the write; a write that fails first must not leave this unhandled
+    return { value: through.readable, sent };
+  }
+  const whole = await readCapped(req, max);
+  return whole ? { value: whole, sent: Promise.resolve() } : null;
 }
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 
@@ -113,39 +137,80 @@ export async function handleGate(req: Request, bucket: BucketLike, rules: GateRu
     // Only an unfinished multipart upload can be dropped; the container cannot delete objects.
     const upload = url.searchParams.get("id");
     if (mpu !== "abort" || !upload) return json({ error: "method_not_allowed" }, 405);
-    await bucket.resumeMultipartUpload(key, upload).abort();
+    try { await bucket.resumeMultipartUpload(key, upload).abort(); } catch { return json({ error: "storage" }, 500); }
     return json({ ok: true });
   }
   // JSON files go in one size-limited request.
   if (mpu && key.endsWith(".json")) return json({ error: "forbidden" }, 403);
+  // Storage trouble is an answer the container can act on (it tries again), not a crash of the gate.
+  try {
+    return await write(req, bucket, url, key, mpu);
+  } catch (e) {
+    console.error("gate", e instanceof Error ? e.message : "unknown");
+    return json({ error: "storage" }, 500);
+  }
+}
 
+async function write(req: Request, bucket: BucketLike, url: URL, key: string, mpu: string | null): Promise<Response> {
   if (req.method === "PUT" && !mpu) {
-    const b = await readCapped(req, maxBytesFor(key));
-    if (!b) return json({ error: "too_large" }, 413);
-    await bucket.put(key, b, { httpMetadata: { contentType: contentTypeFor(key) } });
+    if (key.endsWith(".json")) {
+      const b = await readCapped(req, maxBytesFor(key));
+      if (!b) return json({ error: "too_large" }, 413);
+      await bucket.put(key, b, { httpMetadata: { contentType: contentTypeFor(key) } });
+    } else {
+      const b = await mediaBody(req, GATE_MAX_BODY);
+      if (!b) return json({ error: "too_large" }, 413);
+      await bucket.put(key, b.value, { httpMetadata: { contentType: contentTypeFor(key) } });
+      await b.sent;
+    }
     return json({ ok: true });
   }
   if (req.method === "POST" && mpu === "create") {
-    const m = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: contentTypeFor(key) } });
-    return json({ uploadId: m.uploadId });
+    // The mark tells this upload's finished file from an older one under the same key (see "complete").
+    const mark = crypto.randomUUID();
+    const m = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: contentTypeFor(key) }, customMetadata: { mark } });
+    return json({ uploadId: m.uploadId, mark });
   }
   const id = url.searchParams.get("id");
   if (!id) return json({ error: "bad_request" }, 400);
   if (req.method === "PUT" && mpu === "part") {
     const n = Number(url.searchParams.get("n"));
     if (!Number.isInteger(n) || n < 1 || n > GATE_MAX_PARTS) return json({ error: "bad_request" }, 400);
-    const b = await readCapped(req, GATE_MAX_BODY);
+    const b = await mediaBody(req, GATE_MAX_BODY);
     if (!b) return json({ error: "too_large" }, 413);
-    return json(await bucket.resumeMultipartUpload(key, id).uploadPart(n, b));
+    const part = await bucket.resumeMultipartUpload(key, id).uploadPart(n, b.value);
+    await b.sent;
+    return json(part);
   }
   if (req.method === "POST" && mpu === "complete") {
-    let parts: { partNumber: number; etag: string }[];
-    try { parts = ((await req.json()) as { parts: typeof parts }).parts; } catch { return json({ error: "bad_request" }, 400); }
-    if (!Array.isArray(parts) || parts.length === 0 || parts.length > GATE_MAX_PARTS) return json({ error: "bad_request" }, 400);
-    await bucket.resumeMultipartUpload(key, id).complete(parts);
+    const raw = await readCapped(req, GATE_MAX_COMPLETE);
+    if (!raw) return json({ error: "too_large" }, 413);
+    const parts = partList(raw);
+    if (!parts) return json({ error: "bad_request" }, 400);
+    try {
+      await bucket.resumeMultipartUpload(key, id).complete(parts);
+    } catch (e) {
+      // Asked again after an answer that was lost: the upload is gone because the file is already there.
+      const mark = url.searchParams.get("mark");
+      if (!mark || (await bucket.head?.(key))?.customMetadata?.mark !== mark) throw e;
+    }
     return json({ ok: true });
   }
   return json({ error: "method_not_allowed" }, 405);
+}
+
+/** The parts to join, rebuilt from the two fields R2 needs; null when the list is not one. */
+function partList(raw: ArrayBuffer): { partNumber: number; etag: string }[] | null {
+  let parts: unknown;
+  try { parts = (JSON.parse(new TextDecoder().decode(raw)) as { parts?: unknown }).parts; } catch { return null; }
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > GATE_MAX_PARTS) return null;
+  const out: { partNumber: number; etag: string }[] = [];
+  for (const p of parts as { partNumber?: unknown; etag?: unknown }[]) {
+    const n = p?.partNumber, etag = p?.etag;
+    if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > GATE_MAX_PARTS || typeof etag !== "string" || etag === "" || etag.length > 1024) return null;
+    out.push({ partNumber: n as number, etag });
+  }
+  return out;
 }
 
 function contentTypeFor(key: string): string {

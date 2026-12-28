@@ -158,7 +158,7 @@ describe("retries and size limits (section 3)", () => {
     expect(await put(keys.exportLoudness(ex), endless)).toBe(413);
     expect(sent).toBeLessThan(5);
     expect(await put(keys.exportLoudness(ex), "{}", "?mpu=create", "POST")).toBe(403);
-    expect(await put(keys.exportVideo(ex), "x", "?mpu=part&n=201&id=a")).toBe(400);
+    expect(await put(keys.exportVideo(ex), "x", "?mpu=part&n=641&id=a")).toBe(400);
     expect(store.size).toBe(0);
     expect(await put(keys.exportProgress(ex), '{"percent":5}')).toBe(200);
   });
@@ -228,5 +228,67 @@ describe("export gate (Session 8): the container reads exactly the plan and the 
     const { bucket } = fakeBucket();
     const bad = (p: string, plan: string) => handleExportGate(new Request(`http://storage.internal/o/${plan}`), bucket, p, plan, inputs).then((r) => r.status);
     expect(await bad(ex, keys.exportPlan(exportPrefix(U, P, "88888888-8888-4888-8888-888888888888")))).toBe(403);
+  });
+});
+
+describe("the gate keeps no copy of a video, and finishing can be asked twice (section 3, round 2)", () => {
+  const ex = exportPrefix(U, P, "66666666-6666-4666-8666-666666666666");
+  const video = keys.exportVideo(ex);
+  const gate = (b: BucketLike, method: string, q: string, body: RequestInit["body"], headers: Record<string, string> = {}) =>
+    handleExportGate(new Request(`http://storage.internal/o/${video}${q}`, { method, body, headers, duplex: "half" } as RequestInit), b, ex, keys.exportPlan(ex), []);
+  /** Records what the bucket was handed. */
+  function spy() {
+    const got: unknown[] = [];
+    let mark = "";
+    let done = false;
+    const up = {
+      uploadId: "u1",
+      async uploadPart(n: number, v: unknown) { got.push(v); return { partNumber: n, etag: `e${n}` }; },
+      async abort() {},
+      async complete() { if (done) throw new Error("no such upload"); done = true; },
+    };
+    const bucket: BucketLike = {
+      async get() { return null; },
+      async put(_k, v) { got.push(v); },
+      async head() { return done ? { customMetadata: { mark } } : null; },
+      async createMultipartUpload(_k, o) { mark = o!.customMetadata!.mark!; return up; },
+      resumeMultipartUpload: () => up,
+    };
+    return { bucket, got };
+  }
+
+  it("a body with a declared length is streamed on, in one request or as a part", async () => {
+    const { bucket, got } = spy();
+    expect((await gate(bucket, "PUT", "", "abcd", { "content-length": "4" })).status).toBe(200);
+    expect((await gate(bucket, "PUT", "?mpu=part&id=u1&n=1", "abcd", { "content-length": "4" })).status).toBe(200);
+    expect(got.map((v) => v instanceof ReadableStream)).toEqual([true, true]);
+    expect((await gate(bucket, "PUT", "", "x", { "content-length": String(65 * 1024 * 1024) })).status).toBe(413);
+    expect(got).toHaveLength(2);
+  });
+
+  it("a lost answer to 'complete' does not fail the upload; another file under the key is not mistaken for it", async () => {
+    const { bucket } = spy();
+    const { uploadId, mark } = (await (await gate(bucket, "POST", "?mpu=create", "")).json()) as { uploadId: string; mark: string };
+    const parts = JSON.stringify({ parts: [{ partNumber: 1, etag: "e1" }] });
+    const finish = (m: string) => gate(bucket, "POST", `?mpu=complete&id=${uploadId}&mark=${m}`, parts).then((r) => r.status);
+    expect(await finish(mark)).toBe(200);
+    expect(await finish(mark)).toBe(200);
+    expect(await finish("another")).toBe(500);
+  });
+
+  it("the list that finishes an upload is small and well formed", async () => {
+    const { bucket } = spy();
+    const finish = (body: string) => gate(bucket, "POST", "?mpu=complete&id=u1", body).then((r) => r.status);
+    expect(await finish("x".repeat(2 * 1024 * 1024))).toBe(413);
+    for (const bad of ["null", "{}", '{"parts":[]}', '{"parts":[{"partNumber":0,"etag":"e"}]}', '{"parts":[{"partNumber":1}]}', '{"parts":[null]}', "not json"]) expect(await finish(bad), bad).toBe(400);
+  });
+
+  it("storage trouble is answered, not thrown", async () => {
+    const { bucket } = spy();
+    const boom = async () => { throw new Error("r2 down"); };
+    const broken: BucketLike = { ...bucket, put: boom, resumeMultipartUpload: () => ({ uploadId: "u1", uploadPart: boom, complete: boom, abort: boom }) };
+    expect((await gate(broken, "PUT", "", "x")).status).toBe(500);
+    expect((await gate(broken, "PUT", "?mpu=part&id=u1&n=1", "x")).status).toBe(500);
+    expect((await gate(broken, "DELETE", "?mpu=abort&id=u1", "")).status).toBe(500);
   });
 });

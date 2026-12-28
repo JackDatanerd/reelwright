@@ -4,6 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import { ApiError, api, explain, signInState } from "../../lib/api";
 import { UploadStopped, uploadFile } from "../../lib/upload";
+import { StorageUsed } from "../storage-used";
 import { Editor, type DraftRequest, type PlayRequest } from "./editor";
 import { DRAFT_TEXT, liveDraftDeps, prepareDraft, type DraftStage } from "../../lib/draft";
 import { contentTypeFor, explainMusic, type MusicFile } from "../../lib/music";
@@ -201,6 +202,7 @@ function Inner() {
       {progress !== null && <p><progress value={progress} max={1} /> {Math.round(progress * 100)}% <button className="secondary" onClick={() => uploadStop.current?.abort()}>Cancel upload</button></p>}
       {msg && <p className="error" role="alert">{msg}</p>}
       {problem}
+      <StorageUsed refresh={assets.map((a) => `${a.id}:${a.status}`).join()} />
       <h2>Music</h2>
       <p className="muted">Sound effects of your own (10 seconds or less) are uploaded here too.</p>
       <div className="row">

@@ -11,6 +11,7 @@ import { drawCaption, type Ctx2D } from "@reelwright/renderer";
 import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById, type Template } from "@reelwright/templates";
 import { api, ApiError } from "../../lib/api";
 import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
+import { storageChanged } from "../storage-used";
 import { grabFrames } from "../../lib/frame-source";
 import { liveMeasureDeps } from "../../lib/measure-live";
 import { hookPieces, measureHook } from "../../lib/measure";
@@ -269,7 +270,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
 
   const remove = async (id: string) => {
     if (!window.confirm("Delete this video and its caption files? This cannot be undone.")) return;
-    try { await api(`/api/exports/${id}`, { method: "DELETE" }); setListProblem(""); }
+    try { await api(`/api/exports/${id}`, { method: "DELETE" }); setListProblem(""); storageChanged(); }
     catch (e) { setListProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
     setAsked((n) => n + 1);
   };

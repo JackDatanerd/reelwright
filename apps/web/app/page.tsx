@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabase";
 import { ApiError, api, explain, signInState } from "../lib/api";
 import { ThemeSwitch } from "./theme-switch";
 import { clearRecoveries, dropProjectRecoveries, hasRecoveries } from "../lib/recovery";
+import { StorageUsed } from "./storage-used";
 
 interface Project { id: string; name: string; created_at: string }
 
@@ -149,6 +150,7 @@ function Projects({ email }: { email: string }) {
         {projects?.map((p) => (<li key={p.id}><a href={`/project?id=${p.id}`}>{p.name}</a><span className="muted">{new Date(p.created_at).toLocaleDateString()}</span><button className="secondary" aria-label={`Rename ${p.name}`} onClick={() => void rename(p)}>Rename</button><button className="secondary" aria-label={`Delete ${p.name}`} onClick={() => void remove(p)}>Delete</button></li>))}
       </ul>
       {projects?.length === 0 && <p className="muted">No projects yet.</p>}
+      <StorageUsed refresh={projects?.length ?? 0} />
       <p><button className="secondary" onClick={() => void removeAccount()}>Delete my account</button></p>
     </>
   );

@@ -11,8 +11,8 @@ export interface Storage {
   uploadBytes(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
 }
 
-/** Part size for multipart upload. The Worker-side gate caps one request body at 100 MiB. */
-export const PART_BYTES = 50 * 1024 * 1024;
+/** Part size for multipart upload. Small, because the Worker that passes each part on has 128 MiB for everything. */
+export const PART_BYTES = 16 * 1024 * 1024;
 
 /**
  * Talks to the Worker-side storage gate over plain HTTP. The container has no internet and no
@@ -60,7 +60,7 @@ export class GateStorage implements Storage {
     const size = (await stat(src)).size;
     if (size <= PART_BYTES) return this.uploadBytes(key, await readFile(src), contentType);
     const c = await this.send(key, `?mpu=create&ct=${encodeURIComponent(contentType)}`, { method: "POST" });
-    const { uploadId } = (await c.json()) as { uploadId: string };
+    const { uploadId, mark } = (await c.json()) as { uploadId: string; mark?: string };
     const parts: { partNumber: number; etag: string }[] = [];
     try {
       let n = 0;
@@ -69,7 +69,7 @@ export class GateStorage implements Storage {
         const p = await this.send(key, `?mpu=part&id=${encodeURIComponent(uploadId)}&n=${n}`, { method: "PUT", body: chunk });
         parts.push((await p.json()) as { partNumber: number; etag: string });
       }
-      await this.send(key, `?mpu=complete&id=${encodeURIComponent(uploadId)}`, { method: "POST", body: JSON.stringify({ parts }) });
+      await this.send(key, `?mpu=complete&id=${encodeURIComponent(uploadId)}${mark ? `&mark=${encodeURIComponent(mark)}` : ""}`, { method: "POST", body: JSON.stringify({ parts }) });
     } catch (e) {
       // Leave no half-uploaded parts behind. The first error is the one worth reporting.
       try { await this.fetchImpl(this.url(key, `?mpu=abort&id=${encodeURIComponent(uploadId)}`), { method: "DELETE" }); } catch { /* R2 expires it */ }

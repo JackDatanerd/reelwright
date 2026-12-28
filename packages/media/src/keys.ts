@@ -7,7 +7,7 @@ export function assetPrefix(userId: string, projectId: string, assetId: string):
   return `u/${userId}/${projectId}/${assetId}/`;
 }
 
-/** Where one export's files live. Under the project, next to the assets, so deleting the project's prefix removes them too. */
+/** Where one export's files live. Deleting the export row (also by deleting its project) queues this prefix for removal. */
 export function exportPrefix(userId: string, projectId: string, exportId: string): string {
   for (const id of [userId, projectId, exportId]) if (!isUuid(id)) throw new Error("bad_id");
   return `u/${userId}/${projectId}/exports/${exportId}/`;
@@ -27,9 +27,9 @@ export const keys = {
   /** Session 8, under an export prefix. The plan, SRT and VTT are written by the Worker; only the video by the container. */
   exportPlan: (p: string) => `${p}plan.json`,
   exportVideo: (p: string) => `${p}export.mp4`,
-  /** Session 16: what the finished file measures (loudness, true peak). Written by the container; read by the Worker. */
   /** How far the render is, written by the container as it goes. */
   exportProgress: (p: string) => `${p}progress.json`,
+  /** Session 16: what the finished file measures (loudness, true peak). Written by the container; read by the Worker. */
   exportLoudness: (p: string) => `${p}loudness.json`,
   exportSrt: (p: string) => `${p}captions.srt`,
   exportVtt: (p: string) => `${p}captions.vtt`,

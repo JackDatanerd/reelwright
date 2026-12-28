@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, legacyRenderKey, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, videoFeatures, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, resultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -209,18 +209,19 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
       if (without) {
         // Only words that are in no clip are left: take them out, or every later save would name a missing asset.
         const saved = await d.db.saveDocument({ projectId: asset.project_id, ownerId: asset.owner_id, expectedVersion: row.version, version: without.version, document: serializeDocument(without) });
-        if (saved === "conflict") return c.json({ error: "conflict" }, 409);
+        if (saved === "conflict" || saved === "unknown_asset") return c.json({ error: "conflict" }, 409); // the project or its clips moved meanwhile
         if (saved === "refused") return c.json({ error: "invalid_project" }, 422);
         documentChanged = true;
       }
     }
-    // Parts of an unfinished upload are not objects yet, so the sweeper cannot see them. (If this fails, the bucket's
-    // own rule for unfinished uploads removes them after 7 days.)
+    // A save from another tab may have put the clip into the project since it was read above.
+    if ((await d.db.deleteAsset(assetId)) === "in_use") return c.json({ error: "asset_in_use" }, 409);
+    // Parts of an unfinished upload are not objects yet, so the sweeper cannot see them. After the row, so that a
+    // refused delete keeps them. (If this fails, the bucket's own rule removes them after 7 days.)
     if (asset.status === "uploading" && asset.upload_id) {
       await d.storage.abortMultipart(keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext), asset.upload_id)
         .catch((e: unknown) => console.error("multipart abort failed", e instanceof Error ? e.message : "unknown"));
     }
-    await d.db.deleteAsset(assetId);
     return c.json({ deleted: true, documentChanged });
   });
 
@@ -413,6 +414,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     // Store the rebuilt document (unknown fields dropped), not what the client sent.
     const saved = await d.db.saveDocument({ projectId, ownerId: project.owner_id, expectedVersion: expected, version, document: stored });
     if (saved === "refused") return c.json({ error: "document_too_large" }, 413);
+    if (saved === "unknown_asset") return c.json({ error: "unknown_asset" }, 400); // deleted while this save was on its way
     if (saved === "conflict") {
       // The same save sent again after its answer was lost: it is already there, so say so.
       const now = await d.db.userDocument(c.get("token"), projectId);
@@ -720,14 +722,17 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[]) {
     if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (e.status !== "done" || e.ratio !== "9:16") return c.json({ error: "not_postable" }, 409);
     const snapshot = await d.db.getExport(exportId);
-    const parsed = snapshot ? parseDocument(snapshot.document) : null;
-    const features = parsed?.ok ? videoFeatures(parsed.project) : null;
-    const key = parsed?.ok ? renderKey(parsed.project) : "";
-    if (!features || !key) return c.json({ error: "invalid_project" }, 422);
+    // Kept when the video was made; an export from before that is measured from its saved document.
+    let meta = parseResultsMeta(snapshot?.results_meta);
+    if (!meta && snapshot) {
+      const parsed = parseDocument(snapshot.document);
+      if (parsed.ok) meta = resultsMeta(parsed.project);
+    }
+    if (!meta) return c.json({ error: "invalid_project" }, 422);
+    const { features, key, legacyKey } = meta;
     if (shareWatched(entry.avgWatchMs, features) > RESULT_RULES.maxShare) return c.json({ error: "watch_time_too_long" }, 422);
     // A result saved under the older fingerprint of this same video is renamed, so that it is updated, not doubled.
-    const older = parsed?.ok ? legacyRenderKey(parsed.project) : key;
-    if (older !== key) await d.db.rekeyPostResult(e.owner_id, e.project_id, entry.platform, older, key);
+    if (legacyKey !== key) await d.db.rekeyPostResult(e.owner_id, e.project_id, entry.platform, legacyKey, key);
     const saved = await d.db.savePostResult({
       owner_id: e.owner_id, project_id: e.project_id, export_id: e.id, platform: entry.platform, render_key: key,
       posted_on: entry.postedOn, views: entry.views, avg_watch_ms: entry.avgWatchMs, features,

@@ -1,4 +1,4 @@
-import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type TextOf } from "@reelwright/core";
+import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, resultsMeta, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type ResultsMeta, type TextOf } from "@reelwright/core";
 import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps } from "./env";
@@ -42,11 +42,15 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   if (!msg.cont) await d.storage.delete(keys.exportProgress(own)).catch(() => {});
 
   let video: { bytes: number; durationMs: number } | null = null;
+  let meta: ResultsMeta | null = null;
   let code: ExportError | null = null;
   try {
     const parsed = parseDocument(row.document);
     if (!parsed.ok) throw new Stop("invalid_project");
     const project = parsed.project;
+    // Only 9:16 takes results. Kept on the row so that the document can be dropped once the files are.
+    // (Never a reason to fail the export: without it, results are measured from the document, which then stays.)
+    if (row.ratio === "9:16") try { meta = resultsMeta(project); } catch (e) { console.error("results meta", e instanceof Error ? e.message : "unknown"); }
     const template = resolveTemplate(project.captionStyle);
     if (!isRatio(row.ratio)) throw new Stop("invalid_project");
     const built = planFor(project, row.ratio);
@@ -104,7 +108,7 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
 
   const finished = new Date(d.now()).toISOString();
   if (video) {
-    await settle("exports", row.id, attempt, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished }, d);
+    await settle("exports", row.id, attempt, { status: "done", error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished, ...(meta ? { results_meta: meta } : {}) }, d);
     return "ack";
   }
   if (!PERMANENT.has(code!) && attempt < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";

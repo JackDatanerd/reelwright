@@ -33,8 +33,10 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
   const remove = async (path: string) => { await ok(await fetchImpl(rest(path), { method: "DELETE", headers: svc })); };
   /** A conditional PATCH: true when a row matched. */
   const patched = async (path: string, body: unknown) => ((await (await ok(await fetchImpl(rest(path), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify(body) }))).json()) as unknown[]).length > 0;
-  const claim = (table: "jobs" | "exports", id: string, attempts: number, leaseBefore: string, startedAt: string) =>
-    patched(`${table}?id=eq.${enc(id)}&attempts=eq.${attempts}&or=(status.eq.queued,and(status.eq.running,touched_at.lt.${quoted(leaseBefore)}))`, { status: "running", attempts: attempts + 1, started_at: startedAt });
+  // A function, never a filtered PATCH: PostgREST applies an `or=` filter to the returned row as well, which no longer
+  // matches once claimed, so a claim that worked was reported as lost and nothing was ever processed.
+  const claim = (fn: "claim_job" | "claim_export", id: string, attempts: number, leaseBefore: string, startedAt: string) =>
+    rpc<boolean>(fn, { p_id: id, p_attempts: attempts, p_lease_before: leaseBefore, p_started_at: startedAt });
   const stale = (queuedBefore: string, runningBefore: string) => `or=(and(status.eq.queued,touched_at.lt.${quoted(queuedBefore)}),and(status.eq.running,touched_at.lt.${quoted(runningBefore)}))&order=touched_at`;
 
   return {
@@ -60,16 +62,27 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     },
     async markUploaded(id, etag) { return patched(`assets?id=eq.${enc(id)}&status=eq.uploading`, { status: "uploaded", source_etag: etag }); },
     async retryAsset(id) { return patched(`assets?id=eq.${enc(id)}&status=eq.failed`, { status: "uploaded", error: null }); },
-    async deleteAsset(id) { await remove(`assets?id=eq.${enc(id)}`); },
+    async deleteAsset(id) { return rpc<"deleted" | "in_use">("delete_asset", { p_asset: id }); },
+    async logTranscribeCost(c) {
+      const post = (project_id: string | null) => fetchImpl(rest("usage_log"), { method: "POST", headers: svc, body: JSON.stringify({ ...c, project_id, kind: "transcribe" }) });
+      let r = await post(c.project_id);
+      if (r.status === 409) r = await post(null); // the project was deleted while the provider worked; the money was still spent
+      if (!r.ok) throw new Error(`db_${r.status}`);
+    },
     async deleteUser(id) {
       const r = await fetchImpl(`${url}/auth/v1/admin/users/${enc(id)}`, { method: "DELETE", headers: svc });
       if (!r.ok && r.status !== 404) throw new Error(`auth_${r.status}`);
     },
     async spend(ownerId, kind, amount, limit) { return rpc<string | null>("spend", { p_owner: ownerId, p_kind: kind, p_amount: amount, p_limit: limit }); },
     async unspend(id) { await remove(`usage_events?id=eq.${enc(id)}`); },
-    async claimJob(id, attempts, leaseBefore, startedAt) { return claim("jobs", id, attempts, leaseBefore, startedAt); },
-    async claimExport(id, attempts, leaseBefore, startedAt) { return claim("exports", id, attempts, leaseBefore, startedAt); },
-    async updateIfUnchanged(table, row, patch) { return patched(`${table}?id=eq.${enc(row.id)}&status=eq.${row.status}&attempts=eq.${row.attempts}`, patch); },
+    async claimJob(id, attempts, leaseBefore, startedAt) { return claim("claim_job", id, attempts, leaseBefore, startedAt); },
+    async claimExport(id, attempts, leaseBefore, startedAt) { return claim("claim_export", id, attempts, leaseBefore, startedAt); },
+    async updateIfUnchanged(table, row, patch) {
+      // "Is it still mine?" is asked with nothing to change. PostgREST writes nothing and returns nothing for an empty
+      // body, so write the status it already has: that also marks the row as alive.
+      const body = Object.values(patch).some((v) => v !== undefined) ? patch : { status: row.status };
+      return patched(`${table}?id=eq.${enc(row.id)}&status=eq.${row.status}&attempts=eq.${row.attempts}`, body);
+    },
     async failUnfinishedAsset(id, error) { await patched(`assets?id=eq.${enc(id)}&status=in.(uploaded,processing)`, { status: "failed", error }); },
     async staleJobs(q, r, limit) { return list(`jobs?${stale(q, r)}&select=*&limit=${limit}`); },
     async staleExports(q, r, limit) { return list(`exports?${stale(q, r)}&select=*&limit=${limit}`); },
@@ -238,6 +251,12 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
         : await fetchImpl(rest(`project_documents?project_id=eq.${enc(a.projectId)}&owner_id=eq.${enc(a.ownerId)}&version=eq.${a.expectedVersion}`), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body });
       // A failed check or unstorable text: the database will not hold this document, and sending it again cannot work.
       // The caller has to be able to say so instead of retrying a "server error" for ever.
+      // A clip this document names was deleted after it was checked (project_documents_assets).
+      if (r.status === 409) {
+        const { message } = (await r.json().catch(() => ({}))) as { message?: string };
+        if (message === "unknown_asset") return "unknown_asset";
+        throw new Error("db_409");
+      }
       if (r.status === 400) {
         const { code } = (await r.json().catch(() => ({}))) as { code?: string };
         if (code === "23514" || code === "22P05") return "refused";

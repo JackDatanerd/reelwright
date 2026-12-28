@@ -47,6 +47,49 @@ jobs:
           NEXT_PUBLIC_API_URL: https://api.example.workers.dev
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # The Worker's database client and queue handlers against a real Postgres behind a real PostgREST, which is what a
+  # Supabase project puts between them. The unit tests use a fake database and cannot see what a request really does.
+  database-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgrest: v12.2.12
+            sha256: 5de4092f1719da3353c40bf96c8dec6913f2254a7cd0b61cc05f233153b557d5
+          - postgrest: v14.3
+            sha256: 3d619a36f0532c736857a5d6ead168b2864e2a383ab167d67acdd3d38e97508e
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Get PostgREST
+        run: |
+          curl -fsSL -o postgrest.tar.xz "https://github.com/PostgREST/postgrest/releases/download/${{ matrix.postgrest }}/postgrest-${{ matrix.postgrest }}-linux-static-x86-64.tar.xz"
+          echo "${{ matrix.sha256 }}  postgrest.tar.xz" | sha256sum -c -
+          tar xf postgrest.tar.xz -C "$RUNNER_TEMP"
+      - name: Database contract
+        run: POSTGREST_BIN="$RUNNER_TEMP/postgrest" pnpm --filter @reelwright/workers test:contract
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+
   # The image ships Debian bookworm's FFmpeg, which is older than the runner's. The real-FFmpeg tests run on it too:
   # an export graph that worked on the newer one has failed on this one.
   media-on-image-ffmpeg:

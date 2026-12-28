@@ -169,12 +169,21 @@ describe("R2 store: Session 5", () => {
 });
 
 describe("PostgREST client: claiming a row", () => {
-  it("quotes the lease time inside the or filter and reports whether a row matched", async () => {
-    let url = "";
-    const db = createDb("https://sb.test", "A", "S", (async (u: string) => { url = u; return new Response("[]"); }) as never);
-    expect(await db.claimJob("j", 1, "2026-01-01T00:00:00.000Z", "2026-01-01T00:16:00.000Z")).toBe(false);
-    expect(decodeURIComponent(url)).toContain('or=(status.eq.queued,and(status.eq.running,touched_at.lt."2026-01-01T00:00:00.000Z"))');
-    expect(url).toContain("attempts=eq.1");
+  // What these requests DO is checked against a real database in contract/.
+  it("asks a database function, so that the answer is not filtered by the row's new state", async () => {
+    let url = "", body = "";
+    const db = createDb("https://sb.test", "A", "S", (async (u: string, i: RequestInit) => { url = u; body = String(i.body); return new Response("true"); }) as never);
+    expect(await db.claimJob("j", 1, "2026-01-01T00:00:00.000Z", "2026-01-01T00:16:00.000Z")).toBe(true);
+    expect(url).toBe("https://sb.test/rest/v1/rpc/claim_job");
+    expect(JSON.parse(body)).toEqual({ p_id: "j", p_attempts: 1, p_lease_before: "2026-01-01T00:00:00.000Z", p_started_at: "2026-01-01T00:16:00.000Z" });
+  });
+  it("writes the status back when there is nothing else to write", async () => {
+    const bodies: string[] = [];
+    const db = createDb("https://sb.test", "A", "S", (async (_u: string, i: RequestInit) => { bodies.push(String(i.body)); return new Response("[{}]"); }) as never);
+    const row = { id: "j", status: "running", attempts: 1 };
+    await db.updateIfUnchanged("jobs", row, {});
+    await db.updateIfUnchanged("jobs", row, { status: "queued" });
+    expect(bodies).toEqual(['{"status":"running"}', '{"status":"queued"}']);
   });
 });
 

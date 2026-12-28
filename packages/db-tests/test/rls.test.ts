@@ -527,6 +527,8 @@ describe("audit of the database rules", () => {
     await sa(`insert into public.transcripts (asset_id, project_id, owner_id, provider, model, audio_ms, word_count, tokens) values ('${a}', '${p}', '${E}', 'x', 'y', 700, 0, '[]')`);
     const e = (await sa(`insert into public.exports (project_id, owner_id, doc_version, document) values ('${p}', '${E}', 1, '{"schemaVersion":1}') returning id`))[0]!.id;
     await sa(`update public.exports set status = 'done', duration_ms = 500 where id = '${e}'`);
+    // The Worker writes this one when the provider answers, whether or not a transcript comes of it.
+    await sa(`insert into public.usage_log (owner_id, project_id, kind, duration_ms) values ('${E}', '${p}', 'transcribe', 700)`);
     await as(E, "authenticated", `delete from public.projects where id = '${p}'`);
     const log = () => sa(`select kind, duration_ms::int as ms, project_id from public.usage_log where owner_id = '${E}' order by kind`);
     expect(await log()).toEqual([{ kind: "export", ms: 500, project_id: null }, { kind: "transcribe", ms: 700, project_id: null }]);
@@ -534,8 +536,71 @@ describe("audit of the database rules", () => {
     await db.exec(`delete from auth.users where id = '${E}'`);
     expect(await log()).toEqual([]);
   });
+  it("no function can be called from the browser, although Supabase grants every new one to it", async () => {
+    const open = await db.query<{ proname: string }>(`select proname from pg_proc where pronamespace = 'public'::regnamespace and prorettype <> 'trigger'::regtype
+      and (has_function_privilege('anon', oid, 'execute') or has_function_privilege('authenticated', oid, 'execute'))`);
+    expect(open.rows).toEqual([]);
+  });
   it("the setup guide lists every migration", () => {
     const guide = readFileSync(join(root, "../../docs/STAGING-SETUP.md"), "utf8");
     for (const f of readdirSync(root)) expect(guide).toContain(f);
+  });
+});
+
+describe("claims, retention and clips in use", () => {
+  const F = "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1";
+  const sa = (sql: string) => rows(null, "service_role", sql);
+  const project = async () => (await sa(`insert into public.projects (owner_id, name) values ('${F}', 'p') returning id`))[0]!.id as string;
+  const clip = async (p: string) => (await sa(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${p}', '${F}', 'f', 'video/mp4', 1, 'mp4') returning id`))[0]!.id as string;
+  const doc = (p: string, version: number, assetId?: string) => `('${p}', '${F}', ${version}, '${JSON.stringify({ schemaVersion: 1, project: { version, tokens: assetId ? [{ assetId }] : [] } })}')`;
+  beforeAll(async () => { await db.exec(`insert into auth.users (id) values ('${F}')`); });
+
+  it("a row is claimed once, and again only after its lease", async () => {
+    const a = await clip(await project());
+    const j = (await sa(`insert into public.jobs (asset_id, owner_id, kind) values ('${a}', '${F}', 'process_media') returning id`))[0]!.id;
+    const claim = async (attempts: number, lease: string) => (await sa(`select claim_job('${j}', ${attempts}, now() - interval '${lease}', now()) as v`))[0]!.v;
+    expect(await claim(0, "16 minutes")).toBe(true);
+    expect(await claim(0, "16 minutes")).toBe(false); // another delivery, having read the row before
+    expect(await claim(1, "16 minutes")).toBe(false); // still within the lease
+    expect(await claim(1, "-1 minute")).toBe(true);
+  });
+
+  it("an older export tried again keeps its files, and both go when a newer one has replaced them", async () => {
+    const p = await project();
+    const add = async (status: string, age: string) => (await sa(`insert into public.exports (project_id, owner_id, doc_version, document, status, created_at, finished_at)
+      values ('${p}', '${F}', 1, '{"schemaVersion":1,"kept":true}', '${status}', now() - interval '${age}', now() - interval '${age}') returning id`))[0]!.id as string;
+    const retried = await add("failed", "3 hours"), newer = await add("done", "2 hours");
+    await sa(`update public.exports set status = 'done', finished_at = now() where id = '${retried}'`);
+    const prune = () => sa("select prune_exports(now() - interval '1 hour', now() - interval '7 days', 20)");
+    await prune();
+    const state = async () => Object.fromEntries((await sa(`select id, files_removed_at is not null as gone, document ? 'kept' as kept from public.exports where project_id = '${p}'`)).map((r) => [r.id as string, [r.gone, r.kept]]));
+    expect(await state()).toEqual({ [retried]: [false, true], [newer]: [false, true] });
+
+    await add("done", "90 minutes"); // made after both of them
+    await sa(`update public.exports set finished_at = now() - interval '2 hours' where id <> '${newer}' and project_id = '${p}' and created_at < now() - interval '150 minutes'`);
+    await sa(`update public.exports set finished_at = now() - interval '61 minutes' where project_id = '${p}' and created_at between now() - interval '100 minutes' and now() - interval '80 minutes'`);
+    await sa(`update public.exports set results_meta = '{"key":"k"}' where id = '${newer}'`);
+    await prune();
+    // The one with results_meta gives up its document; the one without keeps it, for results.
+    expect((await state())[newer]).toEqual([true, false]);
+    expect((await state())[retried]).toEqual([true, true]);
+  });
+
+  it("a saved project cannot name a clip that is not there, and a named clip is not deleted", async () => {
+    const p = await project(), a = await clip(p), elsewhere = await clip(await project());
+    await expect(sa(`insert into public.project_documents (project_id, owner_id, version, document) values ${doc(p, 0, elsewhere)}`)).rejects.toThrow(/unknown_asset/);
+    await sa(`insert into public.project_documents (project_id, owner_id, version, document) values ${doc(p, 0, a)}`);
+    const del = async () => (await sa(`select delete_asset('${a}') as v`))[0]!.v;
+    expect(await del()).toBe("in_use");
+    await sa(`update public.project_documents set version = 1, document = '{"schemaVersion":1,"project":{"version":1}}' where project_id = '${p}'`);
+    expect(await del()).toBe("deleted");
+    expect(await del()).toBe("deleted");
+    await expect(sa(`update public.project_documents set version = 2, document = '${JSON.stringify({ schemaVersion: 1, project: { version: 2, sequence: [{ assetId: a }] } })}' where project_id = '${p}'`)).rejects.toThrow(/unknown_asset/);
+  });
+
+  it("another person's full account is not revealed by the project cap", async () => {
+    await sa(`insert into public.projects (owner_id, name) select '${F}', 'x' from generate_series(1, 100 - (select count(*)::int from public.projects where owner_id = '${F}'))`);
+    await expect(as(B, "authenticated", `insert into public.projects (owner_id, name) values ('${F}', 'forged')`)).rejects.toThrow(/row-level security/);
+    await expect(sa(`insert into public.projects (owner_id, name) values ('${F}', 'one too many')`)).rejects.toThrow(/too_many_projects/);
   });
 });

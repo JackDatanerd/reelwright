@@ -51,6 +51,12 @@ async function keep(d: Deps, key: string, body: string): Promise<void> {
   }
 }
 
+/** The paid call, for the cost records. A record that cannot be written must not lose the answer that was paid for. */
+async function recordCost(d: Deps, asset: AssetRow): Promise<void> {
+  try { await d.db.logTranscribeCost({ owner_id: asset.owner_id, project_id: asset.project_id, duration_ms: asset.duration_ms ?? 0 }); }
+  catch (e) { console.error("cost record", e instanceof Error ? e.message : "unknown"); }
+}
+
 /** Does the real work. Throws Retryable / Permanent; returns when the transcript is stored. */
 async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   if (asset.status !== "ready") throw new Permanent("not_ready");
@@ -70,11 +76,18 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
     const data = await d.storage.getBytes(audioKey).catch(() => { throw new Retryable("storage_failed"); });
     if (!data) throw new Permanent("audio_missing");
 
-    result = await d.transcriber.transcribe({
-      audio: { data, filename: "audio.m4a", mimeType: "audio/mp4" },
-      ...(params.mainLanguage ? { mainLanguage: params.mainLanguage } : {}),
-      secondaryLanguages: params.secondaryLanguages,
-    });
+    try {
+      result = await d.transcriber.transcribe({
+        audio: { data, filename: "audio.m4a", mimeType: "audio/mp4" },
+        ...(params.mainLanguage ? { mainLanguage: params.mainLanguage } : {}),
+        secondaryLanguages: params.secondaryLanguages,
+      });
+    } catch (e) {
+      // An answer that cannot be read was still an answer: it is billed.
+      if (e instanceof TranscriberError && e.code === "bad_response") await recordCost(d, asset);
+      throw e;
+    }
+    await recordCost(d, asset);
 
     // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
     // (re-serialised JSON: same data, not the same bytes).

@@ -1,0 +1,284 @@
+/**
+ * The Worker's real database client and queue handlers against a real database API. The unit tests use a fake `Db`,
+ * which cannot know what PostgREST does with a request: that is how a claim that was reported lost, and an empty
+ * update that matched nothing, shipped and left every job unable to finish. Storage and containers are faked here.
+ */
+import { documentAssetIds, emptyProject, serializeDocument, type Project } from "@reelwright/core";
+import { LIMITS, exportPrefix, keys } from "@reelwright/media";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { handleJob } from "../src/consumer";
+import type { Deps } from "../src/env";
+import { handleExport } from "../src/export";
+import { createDb } from "../src/supabase";
+import { sweep } from "../src/sweep";
+import { api, jwt, restFetch, sql, sqlLater, startStack } from "./stack";
+
+const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const service = jwt({ role: "service_role" }), tokenA = jwt({ role: "authenticated", sub: A }), tokenB = jwt({ role: "authenticated", sub: B });
+
+const real = createDb("http://supabase.test", "anon", service, ((u: string, i?: RequestInit) => restFetch(String(u).replace("http://supabase.test", api), i)) as typeof fetch);
+// Every method that is called is noted, so that a new one cannot be added without being tried here.
+const called = new Set<string>();
+const db = new Proxy(real, { get: (t, name: string) => { called.add(name); return t[name as keyof typeof t]; } });
+
+/** The browser's own requests: its token, the database's rules. */
+async function web(token: string, path: string, method = "GET", body?: unknown) {
+  const r = await fetch(`${api}/${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", prefer: "return=representation" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  return { status: r.status, body: (await r.json().catch(() => null)) as never };
+}
+
+let stop: () => void;
+beforeAll(async () => {
+  stop = await startStack();
+  sql(`insert into auth.users (id) values ('${A}'), ('${B}')`);
+});
+afterAll(() => stop?.());
+
+let queue: { jobId?: string; exportId?: string; cont?: boolean }[] = [];
+let replies: unknown[] = []; // what the container answers, in order
+let words: { text: string; startMs: number; endMs: number; type: "word" }[] = [];
+const deps = {
+  db, now: () => Date.now(),
+  enqueue: async (m: never) => { queue.push(m); },
+  stopTask: async () => {},
+  storage: {
+    head: async () => ({ size: 10, etag: "e" }), getBytes: async (key: string) => (key.endsWith(".m4a") ? new Uint8Array(4) : null),
+    putBytes: async () => {}, delete: async () => {}, deletePrefix: async () => {}, list: async () => [], presignGet: async () => "", presignPut: async () => "",
+  },
+  runMedia: async () => replies.shift(), runExport: async () => replies.shift(), runFaces: async () => replies.shift(),
+  transcriber: { transcribe: async () => ({ provider: "p", model: "m", language: "en", words, audioEvents: [], warnings: [], raw: {} }) },
+} as unknown as Deps;
+
+/** Delivers everything on the queue, continuations included. */
+async function drain() {
+  for (let i = 0; queue.length && i < 20; i++) {
+    const m = queue.shift()!;
+    await (m.exportId ? handleExport(m as never, deps) : handleJob(m as never, deps));
+  }
+}
+
+let project = "", asset = "";
+const newProject = () => sql(`insert into public.projects (owner_id, name) values ('${A}', 'p') returning id`);
+const newAsset = (status: string, extra = "") => sql(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext, status, has_audio, duration_ms)
+  values ('${project}', '${A}', 'a.mp4', 'video/mp4', 5, 'mp4', '${status}', true, 4000) returning id${extra}`);
+beforeEach(() => {
+  sql("delete from public.projects");
+  sql("delete from public.storage_deletions");
+  queue = []; replies = []; words = [];
+  project = newProject();
+  asset = newAsset("ready");
+});
+
+const jobState = (id: string) => sql(`select status || ' ' || attempts || ' ' || coalesce(error, '-') from public.jobs where id = '${id}'`);
+const anyLanguage = { mainLanguage: null, secondaryLanguages: [] };
+const media = { ok: true, info: { durationMs: 4000, width: 10, height: 10, fps: 30, hasAudio: false } };
+const script = (assetId: string, version: number): Project => ({
+  ...emptyProject(), version,
+  tokens: [{ id: "w0", assetId, kind: "word", start: 0, end: 1000, text: "hello" }, { id: "w1", assetId, kind: "word", start: 1000, end: 2000, text: "there" }],
+  sequence: [{ id: "c1", assetId, firstTokenId: "w0", lastTokenId: "w1", removed: [] }],
+});
+
+describe("background work finishes", () => {
+  it("processes a clip whose container takes longer than one delivery", async () => {
+    sql(`update public.assets set status = 'uploaded' where id = '${asset}'`);
+    const job = (await db.createJobIfNone(asset, A))!;
+    replies = [{ pending: true }, { pending: true }, media];
+    queue = [{ jobId: job.id }];
+    await drain();
+    expect(jobState(job.id)).toBe("done 1 -");
+    expect(sql(`select status from public.assets where id = '${asset}'`)).toBe("ready");
+  });
+
+  it("finds faces over several deliveries", async () => {
+    const job = (await db.createJobIfNone(asset, A, "faces"))!;
+    replies = [{ pending: true }, { ok: true }];
+    queue = [{ jobId: job.id }];
+    await drain();
+    expect(jobState(job.id)).toBe("done 1 -");
+  });
+
+  it("transcribes, and records the cost of an answer with no speech too", async () => {
+    sql("delete from public.usage_log");
+    words = [{ text: "hello", startMs: 0, endMs: 500, type: "word" }];
+    const job = (await db.createJobIfNone(asset, A, "transcribe", anyLanguage))!;
+    await handleJob({ jobId: job.id }, deps);
+    expect(jobState(job.id)).toBe("done 1 -");
+    expect((await db.userTranscript(tokenA, asset))?.audio_ms).toBe(4000);
+
+    asset = newAsset("ready");
+    words = [];
+    const silent = (await db.createJobIfNone(asset, A, "transcribe", anyLanguage))!;
+    await handleJob({ jobId: silent.id }, deps);
+    expect(jobState(silent.id)).toBe("failed 1 no_speech");
+    expect(sql("select count(*) from public.usage_log where kind = 'transcribe' and duration_ms = 4000")).toBe("2");
+  });
+
+  it("renders an export, and keeps what results will need", async () => {
+    const created = (await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: serializeDocument(script(asset, 1)), ratio: "9:16" }))!;
+    const outputs = { videoKey: keys.exportVideo(exportPrefix(A, project, created.id)) };
+    replies = [{ pending: true }, { ok: true, outputs, info: { durationMs: 2000 } }];
+    queue = [{ exportId: created.id }];
+    await drain();
+    expect(sql(`select status || ' ' || coalesce(error, '-') || ' ' || (results_meta -> 'features' is not null) from public.exports where id = '${created.id}'`)).toBe("done - true");
+  });
+
+  it("the sweeper gives a dead delivery's job to a new one", async () => {
+    sql(`update public.assets set status = 'uploaded' where id = '${asset}'`);
+    const job = (await db.createJobIfNone(asset, A))!;
+    expect(await db.claimJob(job.id, 0, new Date(Date.now() - 1000).toISOString(), new Date().toISOString())).toBe(true);
+    const later = { ...deps, now: () => Date.now() + (LIMITS.runningLeaseSec + 60) * 1000 };
+    await sweep(later);
+    expect(jobState(job.id)).toContain("queued 1");
+    replies = [media];
+    await drain();
+    expect(jobState(job.id)).toBe("done 2 -");
+  });
+});
+
+describe("two writers at once", () => {
+  const stored = (version: number) => serializeDocument(script(asset, version));
+  const empty = (version: number) => serializeDocument({ ...emptyProject(), version });
+  /** Until the other writer has done its write and is holding the transaction open. */
+  async function holding() {
+    for (let i = 0; i < 200; i++) {
+      if (sql("select count(*) from pg_stat_activity where wait_event = 'PgSleep'") !== "0") return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error("the other writer never got there");
+  }
+
+  it("a delete waits for a save that is writing the clip in, and then refuses", async () => {
+    await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: null, version: 0, document: empty(0) });
+    const saving = sqlLater(`begin; update public.project_documents set version = 1, document = '${JSON.stringify(stored(1))}' where project_id = '${project}'; select pg_sleep(2); commit`);
+    await holding();
+    expect(await db.deleteAsset(asset)).toBe("in_use");
+    await saving;
+  });
+
+  it("a save waits for a delete in progress, and then refuses", async () => {
+    await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: null, version: 0, document: empty(0) });
+    const deleting = sqlLater(`begin; select public.delete_asset('${asset}'); select pg_sleep(2); commit`);
+    await holding();
+    expect(await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: 0, version: 1, document: stored(1) })).toBe("unknown_asset");
+    await deleting;
+  });
+});
+
+describe("the database and the app agree on which clips a project names", () => {
+  it("finds every kind of reference", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    // Only the fields that hold a reference: documentAssetIds() reads nothing else.
+    const project = {
+      tokens: [{ assetId: id(1) }], sequence: [{ assetId: id(2) }], overlays: [{ assetId: id(3) }],
+      music: { assetId: id(4) }, publish: { cover: { assetId: id(5) } }, sfx: [{ assetId: id(6) }, { kind: "pop" }],
+    } as unknown as Project;
+    const found = sql(`select unnest(public.document_asset_ids('${JSON.stringify({ schemaVersion: 1, project })}')) order by 1`).split("\n");
+    expect(found).toEqual([...documentAssetIds(project)].sort());
+    expect(found).toHaveLength(6);
+  });
+});
+
+describe("every other request", () => {
+  it("reads and writes what the Worker reads and writes", async () => {
+    expect((await db.userProject(tokenA, project))?.id).toBe(project);
+    expect(await db.userProject(tokenB, project)).toBeNull();
+    const reserved = await db.reserveAsset({ project_id: project, owner_id: A, filename: "b.mp4", content_type: "video/mp4", size_bytes: 9, ext: "mp4" });
+    expect(reserved.code).toBe("ok");
+    const up = (reserved as { asset: { id: string } }).asset.id;
+    expect((await db.userAsset(tokenA, up))?.status).toBe("uploading");
+    expect(await db.markUploaded(up, "e")).toBe(true);
+    expect(await db.markUploaded(up, "e")).toBe(false);
+    expect(await db.uploadedAssets(new Date(Date.now() + 60_000).toISOString(), 5)).toHaveLength(1);
+    await db.failUnfinishedAsset(up, "timeout");
+    expect(await db.retryAsset(up)).toBe(true);
+    await db.updateAsset(up, { status: "ready" });
+    expect((await db.getAsset(up))?.status).toBe("ready");
+
+    const job = (await db.createJobIfNone(up, A))!;
+    expect(await db.createJobIfNone(up, A)).toBeNull();
+    expect((await db.getJob(job.id))?.id).toBe(job.id);
+    expect((await db.liveJob(up, "process_media"))?.id).toBe(job.id);
+    await db.updateJob(job.id, { status: "failed" });
+    expect(await db.staleJobs(new Date().toISOString(), new Date().toISOString(), 5)).toEqual([]);
+
+    const transcript = { asset_id: up, project_id: project, owner_id: A, provider: "p", model: "m", language: null, main_language: null, secondary_languages: [], audio_ms: 1, word_count: 0, warnings: [], tokens: [] };
+    expect(await db.hasTranscript(up)).toBe(false);
+    expect(await db.createTranscript(transcript)).toBe("created");
+    expect(await db.createTranscript(transcript)).toBe("exists");
+    expect(await db.transcribedInProject(project)).toEqual(expect.any(Array));
+    expect(await db.assetIdsInProject(project)).toContain(up);
+    expect(await db.audioAssetIdsInProject(project)).toEqual([]);
+
+    const doc = (version: number) => serializeDocument({ ...emptyProject(), version });
+    const save = (expectedVersion: number | null, version: number) => db.saveDocument({ projectId: project, ownerId: A, expectedVersion, version, document: doc(version) });
+    expect(await save(null, 0)).toBe("saved");
+    expect(await save(null, 0)).toBe("conflict");
+    expect(await save(0, 1)).toBe("saved");
+    expect(await save(0, 2)).toBe("conflict");
+    expect((await db.userDocument(tokenA, project))?.version).toBe(1);
+    expect(await db.userDocument(tokenB, project)).toBeNull();
+
+    const made = (await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: doc(1), ratio: "9:16" }))!;
+    expect(await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: doc(1), ratio: "9:16" })).toBeNull();
+    expect((await db.getExport(made.id))?.status).toBe("queued");
+    expect((await db.userExport(tokenA, made.id))?.id).toBe(made.id);
+    expect(await db.userExports(tokenB, project, 30)).toEqual([]);
+    expect(await db.userExports(tokenA, project, 30)).toHaveLength(1);
+    expect(await db.claimExport(made.id, 0, new Date(0).toISOString(), new Date().toISOString())).toBe(true);
+    await db.updateExport(made.id, { status: "failed" });
+    expect((await db.requeueFailedExport(made.id))?.status).toBe("queued");
+    expect(await db.staleExports(new Date(Date.now() + 60_000).toISOString(), new Date().toISOString(), 5)).toHaveLength(1);
+    await db.updateExport(made.id, { status: "done" });
+    await db.pruneExports(new Date().toISOString(), new Date().toISOString(), 5);
+
+    const spent = await db.spend(A, "faces", 1, 5);
+    expect(spent).toBeTruthy();
+    await db.unspend(spent!);
+    await db.deleteUsageBefore(new Date().toISOString());
+    await db.logTranscribeCost({ owner_id: A, project_id: "99999999-9999-4999-8999-999999999999", duration_ms: 5 }); // a deleted project
+
+    const log = await db.addCommandLog({ owner_id: A, project_id: project, kind: "command", provider: "p", model: "m", outcome: "pending", input_tokens: null, output_tokens: null, audio_ms: null, cost_usd: null }, new Date().toISOString());
+    await db.updateCommandLog(log, { outcome: "ok", cost_usd: 0.000123 });
+    expect(await db.commandCountSince(A, new Date(0).toISOString())).toBeGreaterThan(0);
+
+    const result = { owner_id: A, project_id: project, export_id: made.id, platform: "tiktok" as const, render_key: "old", posted_on: "2026-12-01", views: 1, avg_watch_ms: 5, features: {} };
+    expect(await db.savePostResult(result)).toBe("no_consent");
+    await db.giveResultConsent(A);
+    await db.giveResultConsent(A);
+    expect(await db.userResultConsent(tokenA)).toBe(true);
+    expect(await db.savePostResult(result)).toBe("saved");
+    await db.rekeyPostResult(A, project, "tiktok", "old", "new");
+    expect(await db.savePostResult({ ...result, render_key: "new", views: 2 })).toBe("saved");
+    const rows = await db.userPostResults(tokenA);
+    expect(rows.map((r) => r.views)).toEqual([2]);
+    await db.deletePostResult(A, rows[0]!.id);
+    await db.withdrawResultConsent(A);
+
+    sql(`select public.queue_storage_deletion('u/${A}/${project}/${up}/')`);
+    const due = await db.dueDeletions(new Date(Date.now() + 1000).toISOString(), 5);
+    await db.finishDeletion(due[0]!.id);
+    await db.deleteAbandonedUploads(new Date(0).toISOString());
+    expect(await db.deleteAsset(up)).toBe("deleted");
+  });
+
+  it("serves the browser's own queries under row-level security", async () => {
+    const made = await web(tokenA, "projects", "POST", { name: "mine" });
+    expect(made.status).toBe(201);
+    const id = (made.body as { id: string }[])[0]!.id;
+    expect((await web(tokenA, `projects?id=eq.${id}`, "PATCH", { name: "renamed" })).status).toBe(200);
+    for (const q of [
+      "projects?select=id,name,created_at&order=created_at.desc",
+      `assets?select=id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind&project_id=eq.${project}&order=created_at.desc`,
+      `jobs?select=asset_id,status,error&kind=eq.transcribe&asset_id=in.(${asset})&order=created_at.desc`,
+      `transcripts?select=asset_id,warnings&project_id=eq.${project}&order=created_at`,
+    ]) expect((await web(tokenA, q)).status).toBe(200);
+    expect((await web(tokenB, "projects?select=id")).body).toEqual([]);
+    expect((await web(tokenA, "rpc/claim_job", "POST", { p_id: asset, p_attempts: 0, p_lease_before: new Date(), p_started_at: new Date() })).status).toBe(403);
+    expect((await web(tokenA, `projects?id=eq.${id}`, "DELETE")).status).toBe(200);
+  });
+
+  it("has tried every method of the database client", () => {
+    const auth = ["verifyUser", "deleteUser"]; // Supabase Auth, not the database API
+    expect(Object.keys(real).filter((name) => !auth.includes(name) && !called.has(name))).toEqual([]);
+  });
+});

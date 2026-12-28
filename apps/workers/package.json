@@ -6,6 +6,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:contract": "vitest run --config vitest.contract.config.ts",
     "dev": "wrangler dev",
     "deploy:staging": "node -e \"console.error('Use the Deploy staging workflow: a manual deploy would replace the live settings with the placeholders in wrangler.jsonc.');process.exit(1)\"",
     "e2e:staging": "tsx scripts/e2e-staging.ts",

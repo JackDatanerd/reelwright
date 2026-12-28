@@ -23,6 +23,7 @@ export function makeWorld() {
   const documents: DocumentRow[] = [];
   const exportRows: ExportRow[] = [];
   const deleted: string[] = [];
+  const costs: { owner_id: string; project_id: string; duration_ms: number }[] = [];
   const signed: { op: string; key: string; ttl: number }[] = [];
   const reads: string[] = [];
   const writes: string[] = [];
@@ -82,7 +83,15 @@ export function makeWorld() {
     },
     async markUploaded(aid, etag) { const a = assets.find((x) => x.id === aid); if (a?.status !== "uploading") return false; a.status = "uploaded"; a.source_etag = etag; return true; },
     async retryAsset(aid) { const a = assets.find((x) => x.id === aid); if (a?.status !== "failed") return false; a.status = "uploaded"; a.error = null; return true; },
-    async deleteAsset(aid) { const i = assets.findIndex((x) => x.id === aid); if (i >= 0) assets.splice(i, 1); },
+    async deleteAsset(aid) {
+      // Mirrors delete_asset(): a clip the saved project names stays.
+      const named = (v: unknown): boolean => typeof v === "object" && v !== null && Object.entries(v).some(([k, x]) => (k === "assetId" && x === aid) || named(x));
+      const i = assets.findIndex((x) => x.id === aid);
+      if (i < 0) return "deleted";
+      if (documents.some((r) => r.project_id === assets[i]!.project_id && named(r.document))) return "in_use";
+      assets.splice(i, 1); return "deleted";
+    },
+    async logTranscribeCost(c) { costs.push(c); },
     async deleteUser(uid) { deletedUsers.push(uid); },
     async spend(owner, kind, amount, limit) {
       if (spends.filter((x) => x.owner === owner && x.kind === kind).reduce((n, x) => n + x.amount, 0) + amount > limit) return null;
@@ -216,7 +225,7 @@ export function makeWorld() {
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, reads, writes, transcribeCalls,
-    multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
+    costs, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

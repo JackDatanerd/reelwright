@@ -341,7 +341,10 @@ export function parseDocument(raw: unknown): ParseResult {
 export const fitsDocument = (p: Project): boolean =>
   p.tokens.length <= DOCUMENT_LIMITS.maxTokens && p.sequence.length <= DOCUMENT_LIMITS.maxClips && documentBytes(p) <= DOCUMENT_LIMITS.maxBytes;
 
-/** The asset ids a project refers to. The API checks each belongs to the project's owner. */
+/**
+ * The asset ids a project refers to. The API checks each belongs to the project's owner.
+ * The database reads the same places (document_asset_ids, Section 1 migration): a new one must be added there too.
+ */
 export function documentAssetIds(p: Project): string[] {
   return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : []), ...(p.publish?.cover ? [p.publish.cover.assetId] : []), ...(p.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : []))])];
 }

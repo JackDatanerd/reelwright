@@ -102,7 +102,7 @@ function Projects({ email }: { email: string }) {
   async function rename(p: Project) {
     const next = window.prompt("New name for the project", p.name)?.trim();
     if (!next || next === p.name) return;
-    const { error } = await supabase().from("projects").update({ name: next.slice(0, 120) }).eq("id", p.id);
+    const { error } = await supabase().from("projects").update({ name: Array.from(next).slice(0, 120).join("") }).eq("id", p.id);
     if (error) setErr("Could not rename the project."); else await load();
   }
   async function remove(p: Project) {

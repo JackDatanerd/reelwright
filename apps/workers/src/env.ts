@@ -92,6 +92,8 @@ export interface ExportStatusRow {
 export interface ExportRow extends ExportStatusRow {
   /** Snapshot of the project document taken when Export was pressed. Written by the Worker only. */
   document: unknown;
+  /** What a post result needs, kept when the files and the document are removed. Never read by the browser. */
+  results_meta?: unknown;
 }
 /** Session 29: one post's results, as stored. */
 export interface PostResultRow {
@@ -112,7 +114,10 @@ export interface Db {
   markUploaded(id: string, etag: string | null): Promise<boolean>;
   /** failed -> uploaded, only if it is still failed. */
   retryAsset(id: string): Promise<boolean>;
-  deleteAsset(id: string): Promise<void>;
+  /** Deletes the row unless the saved project names the clip. Checked and deleted in one step. */
+  deleteAsset(id: string): Promise<"deleted" | "in_use">;
+  /** The cost record of one paid transcription call. */
+  logTranscribeCost(c: { owner_id: string; project_id: string; duration_ms: number }): Promise<void>;
   deleteUser(id: string): Promise<void>;
   /** The new event's id, or null when it would pass the daily limit. */
   spend(ownerId: string, kind: UsageKind, amount: number, limit: number): Promise<string | null>;
@@ -135,7 +140,7 @@ export interface Db {
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
   finishDeletion(id: number): Promise<void>;
   deleteUsageBefore(before: string): Promise<void>;
-  /** Queues the files of superseded and long-failed exports for removal. */
+  /** Queues the files of superseded and long-failed exports for removal, and drops documents nothing can read again. */
   pruneExports(supersededBefore: string, failedBefore: string, limit: number): Promise<void>;
   /** Clips of a project that have a transcript, or a transcription on the way, with their length. */
   transcribedInProject(projectId: string): Promise<{ assetId: string; audioMs: number }[]>;
@@ -190,7 +195,7 @@ export interface Db {
   userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
   /** Failed -> queued, attempts 0. null if it is not failed any more or the project has another live export. */
   requeueFailedExport(id: string): Promise<ExportRow | null>;
-  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused">;
+  saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown }): Promise<"saved" | "conflict" | "refused" | "unknown_asset">;
 }
 
 export interface UploadedPart { number: number; size: number; etag: string }

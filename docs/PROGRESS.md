@@ -1301,3 +1301,17 @@ Added: settings and database checks before a deploy, face detection and stop che
 from a lockfile, pinned actions, job timeouts, read-only workflow permissions, web logs and static file caching.
 NOT checked: the workflows on GitHub, the Docker build, the schema check against a real Supabase project, or the browser
 check (it now runs on pushes to main).
+
+## Section 1 (database and access rules) audit, round 1
+Run migration `20270103000100_audit_claims_retention.sql`, THEN redeploy the API Worker and the web app. Until both are
+done no background job can finish. Clips and exports already failed as `timeout` can be tried again afterwards.
+Fixed: a claim that worked was reported lost (PostgREST re-applies an `or=` filter to the row it returns), and "is this
+still mine?" sent an empty update that matches nothing, so no media, transcription, face or export job could finish; an
+older export tried again was deleted by the next sweep; a delete and a save at once could leave the project naming a
+missing clip; a paid transcription with no speech left no cost record; the project cap told a stranger whether an
+account was full; a long project name could be cut through an emoji.
+Added: a contract test (real Postgres and PostgREST) in CI, Supabase's function and sequence grants in the test
+database, export documents dropped once nothing can read them (`exports.results_meta` keeps what results need),
+indexes for the sweeper, safer function search paths.
+Local run of the contract test: `apps/workers/contract/stack.ts` says what it needs; use a throwaway server.
+NOT checked: hosted Supabase, Postgres 17 (tested on 16), the new CI job on GitHub, account deletion through Supabase Auth.

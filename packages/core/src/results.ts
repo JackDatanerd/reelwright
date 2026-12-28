@@ -8,7 +8,7 @@ import { brollSpans } from "./broll";
 import { cutsOf } from "./beat-cuts";
 import { placeSfx } from "./sfx";
 import { createTimeMap, type TimeMap } from "./timemap";
-import { POST_PLATFORMS, type PostPlatform } from "./publish";
+import { POST_PLATFORMS, legacyRenderKey, renderKey, type PostPlatform } from "./publish";
 import type { Project } from "./types";
 
 /** The numbers of the test, in one place (approved in Session 29; minViews added to them). */
@@ -104,6 +104,23 @@ export function videoFeatures(project: Project): VideoFeatures | null {
     music: project.music ? 1 : 0,
     soundsPer10s: per10s(placeSfx(project, tm).placed.length),
   };
+}
+
+/** What a result needs from the exported project: measured once, and enough after the project copy is gone. */
+export interface ResultsMeta { features: VideoFeatures; key: string; legacyKey: string }
+
+/** null = nothing that could be posted (no video, or nothing to fingerprint). */
+export function resultsMeta(project: Project): ResultsMeta | null {
+  const features = videoFeatures(project), key = renderKey(project);
+  return features && key ? { features, key, legacyKey: legacyRenderKey(project) } : null;
+}
+
+export function parseResultsMeta(raw: unknown): ResultsMeta | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const o = raw as Record<string, unknown>;
+  const features = parseFeatures(o.features);
+  return features && typeof o.key === "string" && o.key !== "" && typeof o.legacyKey === "string"
+    ? { features, key: o.key, legacyKey: o.legacyKey } : null;
 }
 
 export function parseFeatures(raw: unknown): VideoFeatures | null {

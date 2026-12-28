@@ -244,7 +244,11 @@ describe("layout: the zoomed timeline follows the playhead", () => {
   // jsdom has no layout, so give the scroller a size: 800 px visible of 3200 px.
   const sizes = { clientWidth: 800, scrollWidth: 3200 };
   beforeAll(() => {
-    for (const k of ["clientWidth", "scrollWidth"] as const) Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get() { return this.classList?.contains("tl-scroll") ? sizes[k] : 0; } });
+    // At Fit the strip fits the panel; zoomed in it is wider.
+    for (const k of ["clientWidth", "scrollWidth"] as const) Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get() {
+      if (!this.classList?.contains("tl-scroll")) return 0;
+      return k === "scrollWidth" && (this.querySelector(".tl-strip") as HTMLElement | null)?.style.width === "100%" ? sizes.clientWidth : sizes[k];
+    } });
   });
   afterAll(() => { for (const k of ["clientWidth", "scrollWidth"] as const) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[k]; });
   const scroller = () => screen.getByTestId("timeline-scroll");

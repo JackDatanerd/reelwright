@@ -33,8 +33,17 @@ export function normalizeCaptionStyle(raw: unknown): CaptionStyleSetting {
   }
   if (o.highlight === false) out.highlight = false;
   if (o.popStress === true) out.popStress = true;
+  if (typeof o.maxWords === "number" && MAX_WORDS_CHOICES.includes(o.maxWords)) out.maxWords = o.maxWords;
+  if (isColor(o.activeColor) && o.activeColor.length === 7) out.activeColor = o.activeColor.toLowerCase();
   return out;
 }
+
+export const MAX_WORDS_CHOICES: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8];
+/** No template's line is meant to hold more. */
+const MAX_CHARS = 42;
+export const ACCENT_SWATCHES: ReadonlyArray<{ name: string; hex: string }> = [
+  { name: "Lime", hex: "#c8f53c" }, { name: "Yellow", hex: "#ffd60a" }, { name: "Coral", hex: "#ff6b5a" }, { name: "Blue", hex: "#5ab0ff" }, { name: "White", hex: "#ffffff" },
+];
 
 const isBoxRatio = (r: string): r is BoxRatio => (BOX_RATIOS as readonly string[]).includes(r);
 
@@ -65,6 +74,13 @@ export function resolveTemplate(raw: unknown): Template {
     emphasis: { fill: s.highlight === false ? null : highlightColor(base), pop: s.popStress === true },
   };
   applyBrand(t, isObj(raw) ? raw.brand : undefined);
+  if (s.maxWords !== undefined) {
+    // More words need more room as well, or the character limit would still split them where it did before.
+    const room = (n: number) => Math.max(n, Math.round((n * s.maxWords!) / base.limits.maxWords));
+    t.limits = { ...t.limits, maxWords: s.maxWords, maxChars: Math.min(MAX_CHARS, room(t.limits.maxChars)), idealChars: Math.min(MAX_CHARS, room(t.limits.idealChars)) };
+  }
+  // The person's own choice for this project wins over the brand's accent.
+  if (s.activeColor) paintActive(t, s.activeColor);
   return t;
 }
 
@@ -95,11 +111,7 @@ function applyBrand(t: Template, brand: unknown): void {
   // The box keeps the template's own transparency.
   if (panel) t.box.fill = panel + t.box.fill.slice(7);
   if (accent) {
-    if (t.activeWord.mode === "color") t.activeWord.fill = accent;
-    if (t.activeWord.mode === "box") {
-      t.activeWord.boxFill = accent;
-      t.activeWord.fill = textOn(accent);
-    }
+    paintActive(t, accent);
     if (t.emphasis?.fill) t.emphasis.fill = accent;
   }
   if (text || accent || outline || panel) keepReadable(t, { text: text !== null, panel: panel !== null, outline: outline !== null });
@@ -149,6 +161,14 @@ function keepReadable(t: Template, chose: { text: boolean; panel: boolean; outli
   if (t.emphasis?.fill) t.emphasis.fill = pick(t.emphasis.fill);
 }
 
+/** The word being spoken in `color`: the letters themselves, or the box behind them with readable letters on it. */
+function paintActive(t: Template, color: string): void {
+  if (t.activeWord.mode === "color") t.activeWord.fill = color;
+  if (t.activeWord.mode === "box") {
+    t.activeWord.boxFill = color;
+    t.activeWord.fill = textOn(color);
+  }
+}
 
 /** The template's own accent where it has one that differs from the text, else yellow. */
 export function highlightColor(t: Template): string {
@@ -198,6 +218,18 @@ export function withBox(raw: unknown, box: CaptionBox | null, ratio: string = "9
   return Object.keys(others).length ? { ...rest, boxes: others } : rest;
 }
 
+/** Set the most words one caption may hold; `null` goes back to the template's own. */
+export function withMaxWords(raw: unknown, maxWords: number | null): CaptionStyleSetting {
+  const { maxWords: _drop, ...rest } = normalizeCaptionStyle(raw);
+  return maxWords === null || !MAX_WORDS_CHOICES.includes(maxWords) ? rest : { ...rest, maxWords };
+}
+
+/** Set the colour of the word being spoken; `null` goes back to the template's (or the brand's). */
+export function withActiveColor(raw: unknown, color: string | null): CaptionStyleSetting {
+  const { activeColor: _drop, ...rest } = normalizeCaptionStyle(raw);
+  return color === null || !isColor(color) || color.length !== 7 ? rest : { ...rest, activeColor: color.toLowerCase() };
+}
+
 /** What the chunker needs from a template (matches core's CaptionOptions). */
 export function captionOptionsOf(t: Template): { maxWords: number; maxChars: number; maxDurationMs: number; idealChars: number } {
   return { maxWords: t.limits.maxWords, maxChars: t.limits.maxChars, maxDurationMs: t.limits.maxDurationMs, idealChars: t.limits.idealChars };
@@ -207,6 +239,6 @@ export function captionOptionsOf(t: Template): { maxWords: number; maxChars: num
 export function sameStyle(a: unknown, b: unknown): boolean {
   const x = normalizeCaptionStyle(a);
   const y = normalizeCaptionStyle(b);
-  return x.templateId === y.templateId && x.highlight === y.highlight && x.popStress === y.popStress && x.case === y.case && x.punctuation === y.punctuation && JSON.stringify(x.box ?? null) === JSON.stringify(y.box ?? null)
+  return x.templateId === y.templateId && x.maxWords === y.maxWords && x.activeColor === y.activeColor && x.highlight === y.highlight && x.popStress === y.popStress && x.case === y.case && x.punctuation === y.punctuation && JSON.stringify(x.box ?? null) === JSON.stringify(y.box ?? null)
     && BOX_RATIOS.every((r) => JSON.stringify(x.boxes?.[r] ?? null) === JSON.stringify(y.boxes?.[r] ?? null));
 }

@@ -1,7 +1,7 @@
 "use client";
 // Session 28 (SPEC 13.14, target page 2): the parts only the phone layout has. Every button here calls
 // the same function the desktop editor calls; nothing in this file edits a project by itself.
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export const PHONE_TABS = [
   { id: "script", label: "Script" }, { id: "media", label: "Media" }, { id: "captions", label: "Captions" },
@@ -23,12 +23,22 @@ export function PhoneTabs({ tab, media, onChange }: { tab: PhoneTab; media: bool
 /** The "⋯" menu of the top bar. Its contents are passed in; choosing a button closes it. */
 export function PhoneMenu({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  // A tap anywhere else, or Escape from anywhere, puts it away.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => { const t = e.target as Node; if (!menu.current?.contains(t) && !button.current?.contains(t)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", key); };
+  }, [open]);
   return (
     <>
-      <button className="secondary" aria-label="More" aria-expanded={open} aria-controls="phone-menu" onClick={() => setOpen((o) => !o)}>⋯</button>
-      <div id="phone-menu" className="phone-menu" hidden={!open}
-        onClick={(e) => { if (e.target instanceof HTMLElement && e.target.closest("button")) setOpen(false); }}
-        onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}>{children}</div>
+      <button ref={button} className="secondary" aria-label="More" aria-expanded={open} aria-controls="phone-menu" onClick={() => setOpen((o) => !o)}>⋯</button>
+      <div ref={menu} id="phone-menu" className="phone-menu" hidden={!open}
+        onClick={(e) => { if (e.target instanceof HTMLElement && e.target.closest("button")) setOpen(false); }}>{children}</div>
     </>
   );
 }

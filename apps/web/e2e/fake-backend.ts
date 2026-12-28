@@ -26,7 +26,7 @@ export function makeVideo(o: { still?: boolean; silentSec?: number } = {}): stri
   return videoFile;
 }
 
-/** The sound shape of a video as the pipeline makes it: 50 peaks a second, 0..1, from the file's real audio. */
+/** The sound shape of a video as the pipeline makes it: 50 peaks a second, 0..255, from the file's real audio. */
 export function waveformOf(videoFile: string): { version: 1; peaksPerSec: number; durationMs: number; peaks: number[] } {
   const pcm = execFileSync("ffmpeg", ["-v", "error", "-i", videoFile, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], { maxBuffer: 1 << 26 });
   const per = 160; // 8000 / 50
@@ -34,7 +34,7 @@ export function waveformOf(videoFile: string): { version: 1; peaksPerSec: number
   for (let i = 0; i + 1 < pcm.length; i += per * 2) {
     let m = 0;
     for (let k = i; k < Math.min(pcm.length - 1, i + per * 2); k += 2) m = Math.max(m, Math.abs(pcm.readInt16LE(k)));
-    peaks.push(Math.round((m / 32768) * 1000) / 1000);
+    peaks.push(Math.min(255, Math.round((m / 32768) * 255))); // the pipeline's own scale
   }
   return { version: 1, peaksPerSec: 50, durationMs: 2400, peaks };
 }

@@ -74,6 +74,10 @@ export interface CaptionStyleSetting {
   highlight?: false;
   /** Session 20: make marked words pop when spoken. Off unless true. */
   popStress?: true;
+  /** The most words in one caption; absent = the template's own. */
+  maxWords?: number;
+  /** "#rrggbb" for the word being spoken; absent = the template's (or the brand's). */
+  activeColor?: string;
 }
 
 /** The shapes that may have their own caption box. The same list as core's OTHER_RATIOS (a test keeps them equal). */

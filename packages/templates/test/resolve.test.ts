@@ -1,6 +1,6 @@
 import { resolveOptions } from "@reelwright/core";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TEMPLATE_ID, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate } from "../src";
+import { DEFAULT_TEMPLATE_ID, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withActiveColor, withMaxWords, withCase, withPunctuation, withTemplate } from "../src";
 
 describe("normalizeCaptionStyle (saved JSON is untrusted)", () => {
   it("an empty style, which every project had before templates, means the default template", () => {
@@ -99,5 +99,23 @@ describe("sameStyle", () => {
     expect(sameStyle({}, { templateId: "first-pop" })).toBe(false);
     expect(sameStyle({ templateId: "first-pop" }, { templateId: "first-pop", case: "upper" })).toBe(false);
     expect(sameStyle({ templateId: "first-pop", punctuation: "keep" }, { templateId: "first-pop", punctuation: "strip" })).toBe(false);
+  });
+});
+
+describe("words per caption and the active word colour", () => {
+  const base = TEMPLATES.find((t) => t.activeWord.mode !== "none")!;
+  const set = (maxWords: number | null, color: string | null) => withActiveColor(withMaxWords({ templateId: base.id }, maxWords), color);
+  it("change the limit and the colour, and can be taken back", () => {
+    const t = resolveTemplate(set(2, "#ffd60a"));
+    expect(t.limits.maxWords).toBe(2);
+    expect(JSON.stringify(t.activeWord)).toContain("#ffd60a");
+    expect(resolveTemplate(set(null, null))).toEqual(resolveTemplate({ templateId: base.id }));
+    expect(sameStyle(set(2, null), set(3, null))).toBe(false);
+    expect(sameStyle(set(2, "#ffd60a"), set(2, "#ffd60a"))).toBe(true);
+  });
+  it("ignore saved values that are not usable", () => {
+    const n = normalizeCaptionStyle({ templateId: base.id, maxWords: 4000, activeColor: "url(x)" });
+    expect(n.activeColor).toBeUndefined();
+    expect(n.maxWords === undefined || n.maxWords <= 8).toBe(true);
   });
 });

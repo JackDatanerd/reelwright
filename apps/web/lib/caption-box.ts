@@ -12,6 +12,9 @@ export const NUDGE = 0.01;
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 const r4 = (n: number): number => Math.round(n * 10000) / 10000;
 
+/** What a drawn caption block depends on. A block measured under another placement says nothing about this one. */
+export const boxKey = (t: Template): string => `${t.id} ${JSON.stringify(ownBox(t))}`;
+
 type Placed = Pick<Template, "position" | "safeZone" | "clearCenterYRatio">;
 const FRAME = { width: 1080, height: 1920 };
 

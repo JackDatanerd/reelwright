@@ -79,6 +79,8 @@ export function CaptionFrame({ box, height, top, disabled, hold = (b) => b, onDr
     // ONE commit for the whole drag (never one per pointer event), and none if nothing moved.
     if (d.last.cx !== d.start.cx || d.last.cy !== d.start.cy || d.last.w !== d.start.w) onCommit(d.last);
   };
+  // The browser took the pointer (a system gesture, a call): the move was not finished, so nothing is saved.
+  const cancel = () => { drag.current = null; onDraft(null); };
   const key = (e: React.KeyboardEvent<HTMLElement>) => {
     const dir: Dir | undefined = ({ ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" } as const)[e.key as "ArrowUp"];
     if (!dir || disabled || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -92,9 +94,9 @@ export function CaptionFrame({ box, height, top, disabled, hold = (b) => b, onDr
     <div className="caption-frame" data-testid="caption-box" data-box={`${box.cx},${box.cy},${box.w}`} role="group" aria-label="Caption box. Drag to move, or use the arrow keys."
       tabIndex={disabled ? -1 : 0} aria-disabled={disabled} data-disabled={disabled ? "true" : undefined}
       style={{ left: pct(r.x), top: pct(y), width: pct(r.w), height: pct(r.h) }}
-      onPointerDown={begin("move")} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onKeyDown={key}>
-      <span className="cb-handle left" data-testid="caption-box-left" role="presentation" onPointerDown={begin("left")} onPointerMove={move} onPointerUp={end} onPointerCancel={end} />
-      <span className="cb-handle right" data-testid="caption-box-right" role="presentation" onPointerDown={begin("right")} onPointerMove={move} onPointerUp={end} onPointerCancel={end} />
+      onPointerDown={begin("move")} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onKeyDown={key}>
+      <span className="cb-handle left" data-testid="caption-box-left" role="presentation" onPointerDown={begin("left")} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} />
+      <span className="cb-handle right" data-testid="caption-box-right" role="presentation" onPointerDown={begin("right")} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} />
     </div>
   );
 }

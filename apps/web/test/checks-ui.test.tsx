@@ -74,7 +74,7 @@ const shown = () => current.join(" ");
 const published = () => document.querySelector("canvas")?.dataset.caption;
 
 beforeAll(() => {
-  vi.stubGlobal("fetch", async (url: string) => ({ ok: true, json: async () => ({ peaksPerSec: 50, peaks: [...Array<number>(Math.round(world.quiet * 50)).fill(0.01), ...Array<number>(300).fill(0.8)], url }) }));
+  vi.stubGlobal("fetch", async (url: string) => ({ ok: true, json: async () => ({ peaksPerSec: 50, peaks: [...Array<number>(Math.round(world.quiet * 50)).fill(3), ...Array<number>(300).fill(204)], url }) }));
   configure({ asyncUtilTimeout: 4000 }); // a slow CI machine should not fail a correct test
   const P = HTMLMediaElement.prototype;
   Object.defineProperty(P, "currentTime", { configurable: true, get() { return m(this).t; }, set(v: number) { m(this).t = v; } });

@@ -9,6 +9,7 @@ import { unlockOnGesture } from "./audio";
 import { BrollPreview } from "./broll";
 import { PlayerController, type Frame } from "./player";
 import { stageFraming } from "./reframe";
+import { boxKey } from "./caption-box";
 
 export type PlayerProblem = "load_failed" | "play_blocked" | null;
 
@@ -58,7 +59,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll };
   const [source, setSource] = useState<{ w: number; h: number } | null>(null);
   /** The last caption block drawn (frame pixels). Kept while no caption is on screen, so the caption box can still be shown. */
-  const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number; key: string } | null>(null);
 
   const [playing, setPlaying] = useState(false);
   /** The video is loading or has run out of data while playing: sound that goes with it should wait. */
@@ -289,7 +290,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           placed = place;
           drawn.current = key;
           const laid = drawCaption(ctx as unknown as Ctx2D, cap, shape, tpl, f.timelineMs, opts);
-          if (laid.lines.length > 0) { const b = laid.block; setBlock((o) => (o && o.left === b.left && o.top === b.top && o.right === b.right && o.bottom === b.bottom ? o : { ...b })); }
+          if (laid.lines.length > 0) { const b = laid.block; const at = boxKey(tpl); setBlock((o) => (o && o.key === at && o.left === b.left && o.top === b.top && o.right === b.right && o.bottom === b.bottom ? o : { ...b, key: at })); }
           canvas.current!.dataset.caption = cap?.text ?? ""; // the words on screen, readable by browser tests
           canvas.current!.dataset.template = tpl.id;
         }
@@ -309,7 +310,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   const hasMoved = useCallback(() => moved.current, []);
   const seek = useCallback(async (ms: number) => { moved.current = true; setProblem(null); const f = await ctl.current?.seek(ms); if (f) setTimelineMs(f.timelineMs); return f ?? null; }, []);
   const play = useCallback(async () => { setProblem(null); await ctl.current?.play(); }, []);
-  const pause = useCallback(() => { ctl.current?.setRate(1); setRateState(1); ctl.current?.pause(); }, []);
+  const pause = useCallback(() => { ctl.current?.pause(); }, []); // the chosen speed stays for the next Play
   const toggle = useCallback(() => (ctl.current?.playing ? pause() : void play()), [pause, play]);
   const setRate = useCallback((r: number) => { ctl.current?.setRate(r); setRateState(r); }, []);
   const setLoop = useCallback((r: { start: number; end: number } | null) => { ctl.current?.setLoop(r); setLoopState(r); }, []);

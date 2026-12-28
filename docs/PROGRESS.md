@@ -1315,3 +1315,27 @@ database, export documents dropped once nothing can read them (`exports.results_
 indexes for the sweeper, safer function search paths.
 Local run of the contract test: `apps/workers/contract/stack.ts` says what it needs; use a throwaway server.
 NOT checked: hosted Supabase, Postgres 17 (tested on 16), the new CI job on GitHub, account deletion through Supabase Auth.
+
+## Section 18 (main editor) audit, round 1
+
+Fixed: keys on a focused slider, dropdown, tick box, button or timeline mark act on that control only, and undo still
+works from them; Enter and Space press cut words and "Accept all suggested labels"; Delete on a sound or B-roll mark
+removes that mark; trim buttons and arrows work on a clip that starts or ends with cut words; Ctrl+K needs a script;
+Split and Remove are off while a suggestion is previewed; one undo for a Ctrl+Enter edit; the timeline follows the
+playhead when clips overflow at Fit; the caption frame follows a box moved while no caption is on screen; a cancelled
+touch saves nothing; the phone menu closes on an outside tap; phone clips keep their 72 px minimum; waveform peaks
+(0..255) were read as 0..1 by the hook's sound check.
+
+Built: time ruler, section, caption and voice lanes; "Most words per caption" and "Active word colour"; the chosen
+preview speed stays after Pause (K still returns to 1x).
+
+Decisions to confirm: on a Mac the Delete key (sent as Backspace) cuts, and Shift+Delete joins captions; on a screen at
+most 820 px high the help line under the timeline is hidden (the same text is under "Keys and tips").
+
+Changed outside the section: `packages/templates` (two new caption style settings), so redeploy the API and media Workers
+with the web app. No migration from this work.
+
+Speed: the script is no longer rebuilt on each playhead step and off-screen lines are not laid out. Still not instant on
+very long scripts (about 9,000 words).
+
+Not verified: a real Mac, a real phone, Safari, a deployed site.

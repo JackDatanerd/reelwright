@@ -1,8 +1,10 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { dragTrimToken, dropIndex, snapPoints, snapTime, framingKeys, type Ratio, type Caption, type Project, type SnapPoint, type Span, type TimeMap } from "@reelwright/core";
 import { laneGeometry } from "../../lib/music";
-import { clipLabel, trimPreview, stripX } from "../../lib/timeline";
+import { clipLabel, trimPreview, sectionRuns, stripMs, stripX } from "../../lib/timeline";
+import type { Wave } from "../../lib/waveform";
+import { CaptionLane, Ruler, SectionLane, VoiceLane, type Place } from "./lanes";
 import { clipSpeedEnds, speedText } from "./speed-panel";
 import { scrollToShow } from "../../lib/zoom";
 
@@ -39,17 +41,26 @@ export interface TimelineProps {
   snapBeats?: boolean;
   /** Session 28: a finger, not a mouse. Dragging scrolls the strip, so lines are reordered with their arrows instead. */
   touch?: boolean;
+  /** Sound shapes of the videos, for the voice lane. */
+  waves?: ReadonlyMap<string, Wave>;
 }
 
 /** A trim handle has to move this far before it counts: a click, or a hand that shook, changes nothing. */
 const DRAG_PX = 4;
 
+const NO_WAVES: ReadonlyMap<string, Wave> = new Map();
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16", touch = false }: TimelineProps) {
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16", touch = false, waves = NO_WAVES }: TimelineProps) {
   const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
   const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
-  const widths = useRef(new Map<string, number>());
+  // Worked out once per edit: each of these reads the whole transcript or every caption.
+  const labels = useMemo(() => new Map(project.sequence.map((c) => [c.id, clipLabel(project, c.id)])), [project]);
+  const captionsOf = useMemo(() => {
+    const out = new Map<string, Caption[]>();
+    for (const c of captions) { const list = out.get(c.clipId); if (list) list.push(c); else out.set(c.clipId, [c]); }
+    return out;
+  }, [captions]);
   const total = Math.max(1, timeMap.duration);
   const scroller = useRef<HTMLDivElement>(null);
   // Where the clips really are, so the lanes can line up with them. Null until measured (and where nothing is laid out).
@@ -71,19 +82,41 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
     watch.observe(el);
     return () => watch.disconnect();
   }, [project.sequence, timeMap, zoom]);
-  const boxes = drawn && drawn.clips.length === project.sequence.length
+  // One way of placing a moment, shared by every lane above and below the strip. It only changes when the clips as drawn
+  // do, so the memoised lanes are not redrawn on every step of the playhead.
+  const boxes = useMemo(() => (drawn && drawn.clips.length === project.sequence.length
     ? project.sequence.map((c, i) => ({ start: timeMap.clipStart(c.id), end: timeMap.clipEnd(c.id), left: drawn.clips[i]![0], width: drawn.clips[i]![1] }))
-    : null;
+    : null), [drawn, project.sequence, timeMap]);
+  const at = useMemo((): Place => {
+    // Without measurements (nothing laid out) time is taken as proportional.
+    const width = boxes ? drawn!.width : 800 * Math.max(1, zoom);
+    const share = (ms: number) => (boxes ? stripX(boxes, ms) / width : ms / total);
+    return {
+      width,
+      px: (ms) => share(ms) * width,
+      css: (ms) => `${share(ms) * 100}%`,
+      span: (start, end) => ({ left: `${share(start) * 100}%`, width: `${(share(end) - share(start)) * 100}%` }),
+      lane: boxes ? `${width}px` : `${Math.max(1, zoom) * 100}%`,
+    };
+  }, [boxes, drawn, total, zoom]);
   /** Percent across the lanes at a timeline time. */
-  const across = (ms: number) => (boxes ? (stripX(boxes, ms) / drawn!.width) * 100 : (ms / total) * 100);
-  const laneWidth = boxes ? `${drawn!.width}px` : `${Math.max(1, zoom) * 100}%`;
-  // When zoomed in, keep the playhead on screen. Scrolling by hand is left alone: this runs only when the playhead or the zoom moves.
+  const across = (ms: number) => (at.px(ms) / at.width) * 100;
+  const laneWidth = at.lane;
+  // Keep the playhead on screen whenever the strip is wider than the panel: zoomed in, or many clips at Fit.
+  // Scrolling by hand is left alone: this runs only when the playhead or the layout moves.
   useEffect(() => {
     const el = scroller.current;
-    if (!el || zoom <= 1) return;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
     const next = scrollToShow({ left: el.scrollLeft, width: el.clientWidth }, (across(playheadMs) / 100) * el.scrollWidth);
     if (next !== null) el.scrollLeft = next;
-  }, [playheadMs, zoom, total]);
+  }, [playheadMs, zoom, total, at]);
+
+  // Lane callbacks keep one identity for the same reason as `at`.
+  const seekRef = useRef(seek);
+  seekRef.current = seek;
+  const goTo = useCallback((ms: number) => seekRef.current(ms), []);
+  const goToX = useCallback((x: number) => seekRef.current(boxes ? stripMs(boxes, x) : (x / at.width) * total), [boxes, at.width, total]);
+  const runs = useMemo(() => sectionRuns(project, timeMap), [project, timeMap]);
 
   const trimHandlePointer = {
     down: (e: React.PointerEvent<HTMLButtonElement>, clipId: string, edge: "start" | "end") => {
@@ -96,7 +129,8 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
     move: (e: React.PointerEvent<HTMLButtonElement>) => {
       if (!drag) return;
       const len = timeMap.clipEnd(drag.clipId) - timeMap.clipStart(drag.clipId);
-      const px = widths.current.get(drag.clipId) || 1;
+      // The width of the clip as drawn, read only while a handle is held (reading it on every redraw forces a layout).
+      const px = e.currentTarget.parentElement?.getBoundingClientRect().width || 1;
       const dx = e.clientX - drag.x0;
       const token = Math.abs(dx) < DRAG_PX ? null : dragTrimToken(project, drag.clipId, drag.edge, (dx * len) / px, timeMap);
       if (token !== drag.token) setDrag({ ...drag, token });
@@ -115,10 +149,14 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
   return (
     <div className="timeline" role="group" aria-label="Timeline" data-testid="timeline">
       <div className="tl-scroll" ref={scroller} data-testid="timeline-scroll">
+      {/* The desktop-only lanes: a phone keeps the strip and the lanes it can act on. */}
+      {!touch && <Ruler total={total} at={at} seek={goToX} />}
+      {!touch && runs.length > 0 && <SectionLane runs={runs} at={at} seek={goTo} />}
+      {!touch && captions.length > 0 && <CaptionLane captions={captions} at={at} seek={goTo} />}
       {broll.length > 0 && (
         <div className="tl-broll" style={{ width: laneWidth }} data-testid="broll-lane" role="group" aria-label="B-roll lane">
           {broll.map((b) => (
-            <button key={b.id} className="tl-broll-bar" style={{ left: `${across(b.start)}%`, width: `${across(b.end) - across(b.start)}%` }}
+            <button key={b.id} data-broll={b.id} className="tl-broll-bar" style={{ left: `${across(b.start)}%`, width: `${across(b.end) - across(b.start)}%` }}
               title={`${b.name}: ${seconds(b.start)} to ${seconds(b.end)}`} aria-label={`B-roll ${b.name}, ${seconds(b.start)} to ${seconds(b.end)}`} onClick={() => seek(b.start)}>{b.name}</button>
           ))}
         </div>
@@ -127,16 +165,15 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
         {project.sequence.map((c, i) => {
           const start = timeMap.clipStart(c.id);
           const len = timeMap.clipEnd(c.id) - start;
-          const label = clipLabel(project, c.id);
-          const mine = captions.filter((x) => x.clipId === c.id);
+          const label = labels.get(c.id) ?? "";
+          const mine = captionsOf.get(c.id) ?? [];
           const here = playheadMs >= start && playheadMs < start + len;
           const from = drop ? project.sequence.findIndex((x) => x.id === drop.from) : -1;
           const marker = drop && drop.from !== c.id && drop.index === i ? (i <= from ? " drop-before" : " drop-after") : "";
           const cls = `tl-clip${selected === c.id ? " selected" : ""}${marker}`;
           return (
-            <div key={c.id} className={cls} style={{ flexGrow: Math.max(len, 1), flexBasis: 0, minWidth: 56 }} data-clip={c.id} draggable={!disabled && !touch && !drag} tabIndex={0} role="button" aria-pressed={selected === c.id}
+            <div key={c.id} className={cls} style={{ flexGrow: Math.max(len, 1), flexBasis: 0 }} data-clip={c.id} draggable={!disabled && !touch && !drag} tabIndex={0} role="button" aria-pressed={selected === c.id}
               aria-label={`Clip ${i + 1} of ${project.sequence.length}: ${label}, ${seconds(len)}`}
-              ref={(el) => { if (el) widths.current.set(c.id, el.getBoundingClientRect().width); }}
               onClick={(e) => {
                 select(c.id);
                 const r = e.currentTarget.getBoundingClientRect();
@@ -184,6 +221,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
           );
         })}
       </div>
+        {!touch && waves.size > 0 && <VoiceLane segments={timeMap.segments} waves={waves} at={at} />}
         {music && (() => {
           const g = laneGeometry(total, music.durationMs, music.blocks);
           const place = (pct: number) => (boxes ? across((pct / 100) * total) : pct);
@@ -201,7 +239,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
         {sfx.length > 0 && (
           <div className="tl-sfx" style={{ width: laneWidth }} data-testid="sfx-lane" role="group" aria-label="Sound effects lane">
             {sfx.map((s) => (
-              <button key={s.id} className="tl-sfx-mark" style={{ left: `${across(s.at)}%` }} data-ms={s.at}
+              <button key={s.id} data-sfx={s.id} className="tl-sfx-mark" style={{ left: `${across(s.at)}%` }} data-ms={s.at}
                 title={`${s.name} at ${seconds(s.at)}`} aria-label={`Sound effect ${s.name} at ${seconds(s.at)}`} onClick={() => seek(Math.max(0, s.at - s.hitMs))}>{s.name}</button>
             ))}
           </div>

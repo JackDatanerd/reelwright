@@ -13,7 +13,7 @@ import {
   beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice,
 } from "@reelwright/core";
 import {
-  CASE_MODES, PUNCTUATION_MODES, TEMPLATES, captionOptionsOf, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
+  CASE_MODES, PUNCTUATION_MODES, TEMPLATES, ACCENT_SWATCHES, MAX_WORDS_CHOICES, captionOptionsOf, withActiveColor, withMaxWords, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
   ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor,
 } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
@@ -33,6 +33,8 @@ import { ScriptLines } from "./script-lines";
 import { PastePanel, type PasteTarget } from "./paste-panel";
 import { SCRIPT_VIDEOS_TEXT, ScriptVideos } from "./script-videos";
 import { useThumbs } from "../../lib/use-thumbs";
+import { useWaveforms } from "../../lib/waveform";
+import { isMac, useMac } from "../../lib/platform";
 import { liveMeasureDeps } from "../../lib/measure-live";
 import { hookPieces, measureHook, viewOf, MEASURE_TEXT } from "../../lib/measure";
 import { grabFrames } from "../../lib/frame-source";
@@ -54,7 +56,7 @@ import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useEmojiFont, useTemplateFont } from "../../lib/use-template-font";
-import { BOX_TEXT, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
+import { BOX_TEXT, boxKey, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
 import { BeatPanel } from "./beat-panel";
 import { BrollPanel } from "./broll-panel";
@@ -146,6 +148,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   // Session 28: the phone layout. One section at a time under the preview; the same state and functions as desktop.
   const phone = usePhone();
+  const mac = useMac();
   const [phoneTab, setPhoneTab] = useState<PhoneTab>("script");
   const [extending, setExtending] = useState(false);
   const extendingRef = useRef(false);
@@ -782,17 +785,17 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (r.changed) { setNote(done); setPick(null); setHistory(commit(history, r.project)); } else setNote(timelineMessage(r));
   }, [history, raw, previewing]);
   const splitNow = useCallback(() => {
-    if (!history) return;
+    if (!history || raw || previewing) return;
     const at = splitTokenAt(history.present, keys.current.player.at());
     if (!at) { setNote("Move the playhead into a clip, away from its very start or end, then press S."); return; }
     timelineEdit((p) => splitClip(p, at.clipId, at.tokenId, newClipId(p)), "Split the clip at the playhead. Nothing moved, and the captions are unchanged.");
-  }, [history, timelineEdit]);
+  }, [history, raw, previewing, timelineEdit]);
   const removeClip = useCallback((id: string | null) => {
-    if (!history || !id) return;
+    if (!history || !id || raw || previewing) return;
     if (history.present.sequence.length < 2) { setNote("A project needs at least one clip. Cut words in the script instead."); return; }
     setClipPick(null);
     timelineEdit((p) => rippleDeleteClip(p, id), "Removed the clip and closed the gap. Undo brings it back.");
-  }, [history, timelineEdit]);
+  }, [history, raw, previewing, timelineEdit]);
   const reuseLine = useCallback((id: string) => timelineEdit((p) => reuseClip(p, id, newClipId(p)), "Added the line again, right after. Move it where you want it. Undo takes it back."), [timelineEdit]);
   const joinLine = useCallback((id: string) => timelineEdit((p) => joinClips(p, id), "Joined with the next line. Undo takes it back."), [timelineEdit]);
   const trimEdge = useCallback((id: string, edge: "start" | "end", tokenId: string) => timelineEdit((p) => trimClip(p, id, edge, tokenId), "Trimmed the clip. Undo brings back what was cut off."), [timelineEdit]);
@@ -823,6 +826,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     timelineEdit((p) => setLabels(p, labels), "Labelled. Undo takes it back.");
   }, [timelineEdit]);
   const thumbs = useThumbs(project ?? null);
+  const waves = useWaveforms([...new Set(derived.segments.map((s) => s.assetId))].join(","), async (id) => (await liveMeasureDeps.playback(id)).waveformUrl);
 
   // Framing (Session 14). The panel acts on the clip selected on the timeline, else the clip under the playhead.
   const atHead = useMemo(() => {
@@ -1010,6 +1014,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandNext, setCommandNext] = useState<Project | null>(null);
   const openCommand = () => {
+    if (itemsRef.current.length === 0) return; // no script yet: the button is disabled, so the shortcut does nothing too
     player.pause(); setPick(null); setRaw(null); setExportOpen(false);
     if (previewing) stopPreview();
     setCommandOpen(true);
@@ -1040,9 +1045,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       if (!cursor || r.error) return edited;
       try {
         const run = cursor.which === "split" ? splitAtCursor : mergeAtCursor;
-        const moved = run(edited.present, cursor.clipId, tokenId, cursor.offset, optionsRef.current);
+        const moved = run(r.project, cursor.clipId, tokenId, cursor.offset, optionsRef.current);
         setNote("");
-        return moved.changed ? commit(edited, moved.project) : edited;
+        // The new spelling and the caption break are one key press, so one Undo.
+        return moved.changed ? commit(h, { ...moved.project, version: h.present.version + 1 }) : edited;
       } catch (e) {
         if (!(e instanceof CoreError)) throw e;
         setNote(CAPTION_KEY_MESSAGE.not_shown);
@@ -1078,16 +1084,39 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (next.kind === "word" && !next.removed) { setPick({ anchor: next.key, to: next.key }); jump(next); }
   }, [jump]);
 
-  const keys = useRef({ capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || postOpen, commandOpen, openCommand });
-  keys.current = { capKey, player, cut, splitNow, removeClip, selectedClip, labOpen: labOpen || postOpen, commandOpen, openCommand };
+  // Once per edit or selection: it reads the transcript, and four panels show it.
+  const targetLabel = useMemo(() => (project && targetClip ? clipLabel(project, targetClip.id) : ""), [project, targetClip?.id]);
+  // One identity until something a word shows changes, so the memoised script is left alone while only the playhead moves.
+  const scriptWord = useCallback((it: ScriptItem, i: number) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} covered={it.kind === "word" && brolled.has(`${it.clipId}:${it.tokenId}`)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} adding={adding === it.key} click={click} edit={setEditing} finish={finish} add={addWord} step={step} />,
+    [starts, player.active, emphasised, brolled, picked, shortened, editing, adding, click, finish, addWord, step]);
+
+  // Delete on something in the timeline acts on that thing: a sound, a piece of B-roll, or the clip it is in.
+  const deleteInTimeline = (el: HTMLElement): boolean => {
+    const sound = el.closest<HTMLElement>("[data-sfx]")?.dataset.sfx;
+    if (sound) { if (history) sfxDone(removeSfx(history.present, sound), "Removed the sound effect. Undo brings it back."); return true; }
+    const over = el.closest<HTMLElement>("[data-broll]")?.dataset.broll;
+    if (over) { if (history && !raw && !previewing) brollDone(removeOverlay(history.present, over), "Removed the B-roll. Undo brings it back."); return true; }
+    if (el.closest(".tl-captions, .tl-sections")) return true; // nothing to delete there
+    const clip = el.closest<HTMLElement>("[data-clip]")?.dataset.clip ?? selectedClip;
+    if (!clip) return false;
+    removeClip(clip);
+    return true;
+  };
+
+  const keys = useRef({ capKey, player, cut, splitNow, deleteInTimeline, labOpen: labOpen || postOpen, commandOpen, openCommand });
+  keys.current = { capKey, player, cut, splitNow, deleteInTimeline, labOpen: labOpen || postOpen, commandOpen, openCommand };
   useEffect(() => {
-    const typing = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest("input:not([type='range']), textarea, select, [contenteditable='true']");
-    // Enter, Space and Backspace belong to us only on the page body, the position slider or a script word, never on another button or link.
-    const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || (!!t.closest(".script, .stage") && !t.closest(".line-head")) || t.matches("input[type='range']");
+    const is = (t: EventTarget | null, selector: string): t is HTMLElement => t instanceof HTMLElement && !!t.closest(selector);
+    // Where letters are being typed (the browser's own undo works there)…
+    const typing = (t: EventTarget | null) => is(t, "textarea, [contenteditable='true'], input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='button']):not([type='file'])");
+    const position = (t: EventTarget | null) => is(t, "input[data-position]");
+    // Enter, Space, Backspace and Delete belong to us only on the page body, the position slider or a script word, never on another control.
+    const ours = (t: EventTarget | null) => !(t instanceof HTMLElement) || t === document.body || (!!t.closest(".script, .stage") && !t.closest(".line-head")) || position(t);
     const down = (e: KeyboardEvent) => {
       // Ctrl/Cmd+K opens the command bar from anywhere, also from a text field.
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k" && !keys.current.labOpen) { e.preventDefault(); if (!keys.current.commandOpen) keys.current.openCommand(); return; }
       if (typing(e.target) || keys.current.labOpen || keys.current.commandOpen) return; // the Hook lab, the posting screen and the command bar cover the editor: its keys do nothing there
+      // Undo works from a dropdown, a tick box or a slider too: they are where the change being undone was just made.
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
         if (k !== "z" && k !== "y") return;
@@ -1096,24 +1125,31 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         return;
       }
       if (e.altKey || e.repeat) return;
-      // A focused pause button keeps Enter and Space for itself, so it works from the keyboard.
-      if ((e.key === "Enter" || e.key === " ") && e.target instanceof HTMLElement && e.target.matches(".gap")) return;
-      const { capKey: ck, player: pl, cut: cutNow, splitNow: splitHere, removeClip: dropClip, selectedClip: pickedClip } = keys.current;
       const k = e.key.toLowerCase();
+      // A control keeps its keys. A slider other than the playback position still lets the playback keys through.
+      if (is(e.target, "input, select") && !position(e.target) && !(is(e.target, "input[type='range']") && [" ", "j", "k", "l"].includes(k))) return;
+      // Enter and Space press a focused button (a pause, a cut word, "Accept all"). Only an uncut script word gives them up.
+      if ((e.key === "Enter" || e.key === " ") && e.target instanceof HTMLButtonElement && !e.target.matches(".script .word:not(.cut)")) return;
+      const { capKey: ck, player: pl, cut: cutNow, splitNow: splitHere, deleteInTimeline: dropHere } = keys.current;
+      // A Mac's delete key is Backspace, so it cuts there, and Shift with it joins captions.
+      const onMac = isMac();
+      const deletes = e.key === "Delete" || (onMac && e.key === "Backspace" && !e.shiftKey);
+      const joins = e.key === "Backspace" && (!onMac || e.shiftKey);
       if (e.key === "Enter" && ours(e.target)) { e.preventDefault(); ck("split"); }
-      else if (e.key === "Backspace" && ours(e.target)) { e.preventDefault(); ck("merge"); }
-      else if (e.key === "Delete" && (ours(e.target) || (e.target instanceof HTMLElement && !!e.target.closest(".timeline")))) {
+      else if (deletes && (ours(e.target) || is(e.target, ".timeline"))) {
         e.preventDefault();
-        if (pickedClip && e.target instanceof HTMLElement && e.target.closest(".timeline")) dropClip(pickedClip); else cutNow();
+        if (!(is(e.target, ".timeline") && dropHere(e.target))) cutNow();
       }
+      else if (joins && ours(e.target)) { e.preventDefault(); ck("merge"); }
       else if (k === "s") splitHere();
-      else if (e.key === " " && ours(e.target)) { e.preventDefault(); pl.toggle(); }
-      else if (k === "k") pl.pause();
+      else if (e.key === " " && (ours(e.target) || is(e.target, "input[type='range']"))) { e.preventDefault(); pl.toggle(); }
+      // K also goes back to normal speed (the J K L convention); the Pause button and Space keep the chosen speed.
+      else if (k === "k") { pl.pause(); pl.setRate(1); }
       else if (k === "l") { if (pl.isPlaying()) pl.setRate(pl.rate >= 2 ? 1 : pl.rate + 0.5); else void pl.play(); }
       else if (k === "j") void pl.seek(Math.max(0, pl.at() - 1000));
     };
-    // A focused button also "clicks" on Space-up; stop that for words.
-    const up = (e: KeyboardEvent) => { if (e.key === " " && e.target instanceof HTMLElement && e.target.closest(".script") && !e.target.matches(".gap")) e.preventDefault(); };
+    // A focused button also "clicks" on Space-up; stop that for the words Space plays from.
+    const up = (e: KeyboardEvent) => { if (e.key === " " && e.target instanceof HTMLElement && e.target.matches(".script .word:not(.cut)")) e.preventDefault(); };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
@@ -1241,7 +1277,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <div className="row word-row">
                   <button className="secondary" disabled={!!raw || !!previewing || (!pick && !chosen)} onClick={() => cut()} title="Delete">{picked.size > 1 ? "Cut the picked words" : "Cut this word"}</button>
                   <button className="secondary" disabled={!chosen || !!raw || !!previewing} onClick={() => capKey("split")} title="Enter">Start a caption on this word</button>
-                  <button className="secondary" disabled={!chosen || !!raw || !!previewing} onClick={() => capKey("merge")} title="Backspace">Join with the caption before</button>
+                  <button className="secondary" disabled={!chosen || !!raw || !!previewing} onClick={() => capKey("merge")} title={mac ? "Shift+Delete" : "Backspace"}>Join with the caption before</button>
                   <button className="secondary restore-all" disabled={!!previewing || !hasRemovals(history.present)} onClick={() => restoreAll()}>Bring all cuts back</button>
                   <button className="secondary" disabled={!!raw || !!previewing || markTargets.length === 0} onClick={() => markWords(markTargets, !allMarked)}>{allMarked ? "Remove keyword mark" : "Mark as keyword"}</button>
                   <button className="secondary" disabled={!!raw || !!previewing || wordItems.length === 0} onClick={() => { const last = wordItems[wordItems.length - 1]; if (last) setAdding(last.key); }}>Add a word after</button>
@@ -1253,11 +1289,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip} actions={phone ? lineActions : undefined}
-                  word={(it, i) => <Word it={it} startReason={i > 0 ? starts.get(it.key) ?? null : null} active={player.active === it.key} emph={it.kind === "word" && emphasised.has(it.tokenId)} covered={it.kind === "word" && brolled.has(`${it.clipId}:${it.tokenId}`)} selected={picked.has(it.key)} shortMs={shortened.get(it.key) ?? null} editing={editing === it.key} adding={adding === it.key} click={click} edit={setEditing} finish={finish} add={addWord} step={step} />} />
+                  word={scriptWord} />
                 {!phone && <details className="help">
                   <summary>Keys and tips</summary>
                   <p className="muted">
-                    Click a word to jump to it; Shift+click another to pick everything between. Delete cuts the picked words (or the word being spoken); a crossed-out word is a cut, and one click brings it back. Enter starts a caption on the word being spoken; Backspace joins its caption to the one before.
+                    Click a word to jump to it; Shift+click another to pick everything between. Delete cuts the picked words (or the word being spoken); a crossed-out word is a cut, and one click brings it back. Enter starts a caption on the word being spoken; {mac ? "Shift+Delete" : "Backspace"} joins its caption to the one before.
                     Ctrl/Cmd+K opens the command bar. Space plays and pauses, K pauses, L plays (again to speed up), J goes back a second. Double-click or F2 fixes a spelling. Click a pause to hold it, or to bring back a removed one.
                   </p>
                 </details>}
@@ -1329,14 +1365,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               {zone && <ZoneOverlay zone={zone} />}
               {ready && !raw && (
                 <CaptionFrame box={dragBox ?? boxShown} height={player.block ? (player.block.bottom - player.block.top) / size.height : 0.08}
-                  top={player.block && !dragBox ? player.block.top / size.height : null} disabled={!!previewing} hold={holdCaption}
+                  top={player.block && !dragBox && player.block.key === boxKey(template) ? player.block.top / size.height : null} disabled={!!previewing} hold={holdCaption}
                   onDraft={setDragBox} onCommit={commitBox} />
               )}
             </div>
           </div>
           <div className="row transport">
             <button disabled={duration === 0} onClick={() => player.toggle()}>{player.playing ? "Pause" : "Play"}</button>
-            <input type="range" aria-label="Position" min={0} max={duration} step={10} value={Math.min(player.timelineMs, duration)} disabled={duration === 0}
+            <input type="range" aria-label="Position" data-position min={0} max={duration} step={10} value={Math.min(player.timelineMs, duration)} disabled={duration === 0}
               onChange={(e) => void player.seek(Number(e.currentTarget.value))} />
             <span className="muted time" data-testid="time">{fmt(player.timelineMs)} / {fmt(duration)}{player.rate !== 1 ? ` · ${player.rate}×` : ""}</span>
           </div>
@@ -1377,6 +1413,18 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                     <option value="">Template's own ({PUNCT_LABEL[ownText.punctuation]})</option>
                     {PUNCTUATION_MODES.map((m) => <option key={m} value={m}>{PUNCT_LABEL[m]}</option>)}
                   </select></div>
+                <div className="field"><label htmlFor="cap-words">Most words per caption</label>
+                  <select id="cap-words" value={normalizeCaptionStyle(history.present.captionStyle).maxWords ?? ""} onChange={(e) => chooseStyle(withMaxWords(history.present.captionStyle, e.currentTarget.value === "" ? null : Number(e.currentTarget.value)))}>
+                    <option value="">Template's own ({(templateById(template.id) ?? template).limits.maxWords})</option>
+                    {MAX_WORDS_CHOICES.map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select></div>
+                {template.activeWord.mode !== "none" && (
+                  <div className="field"><span id="cap-active">Active word colour</span>
+                    <span className="swatches" role="group" aria-labelledby="cap-active">
+                      <button className="secondary" aria-pressed={normalizeCaptionStyle(history.present.captionStyle).activeColor === undefined} onClick={() => chooseStyle(withActiveColor(history.present.captionStyle, null))}>Template's own</button>
+                      {ACCENT_SWATCHES.map((c) => <button key={c.hex} className="swatch" style={{ background: c.hex }} aria-label={c.name} title={c.name} aria-pressed={normalizeCaptionStyle(history.present.captionStyle).activeColor === c.hex} onClick={() => chooseStyle(withActiveColor(history.present.captionStyle, c.hex))} />)}
+                    </span></div>
+                )}
                 <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
               </section>
               <section aria-label="Keywords" data-tab="captions">
@@ -1405,26 +1453,26 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} /></div>
               <section aria-label="Framing" data-tab="effects">
                 <h2>Framing</h2>
-                <ReframePanel onCancel={cancelAuto} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} srcMs={targetSrcMs} source={player.source} auto={auto.kind === "working" || autoClip.current === targetId ? auto : { kind: "idle", text: "" }} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
+                <ReframePanel onCancel={cancelAuto} clip={targetClip} label={targetLabel} srcMs={targetSrcMs} source={player.source} auto={auto.kind === "working" || autoClip.current === targetId ? auto : { kind: "idle", text: "" }} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
                   onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onAutoAll={() => void autoReframeAll()} onRescan={() => void autoReframe(true)} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
               </section>
               <section aria-label="B-roll" data-tab="effects">
                 <h2>B-roll</h2>
                 <BrollPanel project={history.present} videos={videos} spans={overlayList} disabled={!!raw || !!previewing}
                   words={brollWords ? { text: brollWords.map((x) => x.text).join(" "), count: brollWords.length } : null}
-                  line={targetClip ? clipLabel(history.present, targetClip.id) : ""} add={addBroll} swap={swapBroll}
+                  line={targetLabel} add={addBroll} swap={swapBroll}
                   change={(id, c) => brollDone(updateOverlay(history.present, id, c), "")} remove={(id) => brollDone(removeOverlay(history.present, id), "Removed the B-roll. Undo brings it back.")}
                   goTo={(ms) => void player.seek(ms)} />
               </section>
               <section aria-label="Clip speed" data-tab="effects">
                 <h2>Clip speed</h2>
-                <SpeedPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""}
+                <SpeedPanel project={history.present} clip={targetClip} label={targetLabel}
                   lengthMs={targetClip && derived.timeMap ? derived.timeMap.clipEnd(targetClip.id) - derived.timeMap.clipStart(targetClip.id) : 0}
                   disabled={!!raw || !!previewing} change={changeSpeed} />
               </section>
               <section aria-label="Effects" data-tab="effects">
                 <h2>Effects</h2>
-                <EffectsPanel project={history.present} clip={targetClip} label={targetClip ? clipLabel(history.present, targetClip.id) : ""} span={spans[history.present.sequence.findIndex((c) => c.id === targetClip?.id)] ?? null}
+                <EffectsPanel project={history.present} clip={targetClip} label={targetLabel} span={spans[history.present.sequence.findIndex((c) => c.id === targetClip?.id)] ?? null}
                   beats={beatState} missing={missingTriggers(history.present)} disabled={!!raw || !!previewing} change={changeFx} useTrackTimes={useTrackTimes} />
               </section>
               <section aria-label="Sound" data-tab="sound">
@@ -1455,8 +1503,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
 
       <section className="bottom" aria-label="Timeline panel" data-selected={selectedClip && !trimLine ? "true" : undefined} hidden={!phone && !showsTimeline(view)}>
         <div className="tl-toolbar">
-          <button className="secondary" disabled={!ready || !!raw || !derived.timeMap} onClick={() => splitNow()} title="S">Split clip at the playhead</button>
-          <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => removeClip(selectedClip)} title="Delete, with a clip selected on the timeline">Remove the selected clip</button>
+          <button className="secondary" disabled={!ready || !!raw || !!previewing || !derived.timeMap} onClick={() => splitNow()} title="S">Split clip at the playhead</button>
+          <button className="secondary" disabled={!ready || !!raw || !!previewing || !selectedClip} onClick={() => removeClip(selectedClip)} title="Delete, with a clip selected on the timeline">Remove the selected clip</button>
           <button className="secondary" disabled={!ready || !!raw || !selectedClip} onClick={() => selectedClip && reuseLine(selectedClip)}>Use the selected clip again</button>
           <button className="secondary" disabled={!ready || !!raw || !selectedClip || history?.present.sequence.at(-1)?.id === selectedClip} onClick={() => selectedClip && joinLine(selectedClip)}>Join with the next clip</button>
           {beats && <label className="check"><input type="checkbox" checked={snapBeats} onChange={(e) => setSnapBeats(e.currentTarget.checked)} /> Snap to beats</label>}
@@ -1470,7 +1518,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
             sfx={sfx.placed.map((x) => ({ id: x.sfx.id, at: x.atMs, hitMs: x.sfx.hitMs, name: x.sfx.builtin ? SFX_NAME[x.sfx.builtin] : musicFiles.find((f) => f.id === x.sfx.assetId)?.filename ?? "Sound" }))}
             music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
-            select={(id) => { setTrimLine(null); setClipPick(id); }} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} touch={phone} />
+            select={(id) => { setTrimLine(null); setClipPick(id); }} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} touch={phone} waves={waves} />
         )}
       </section>
       {longShot && phoneTab === "script" && (

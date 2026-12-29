@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, sourceMatrix, waveformFile, waveformPcmArgs,
+  LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, SOURCE_FORMATS, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, sourceMatrix, waveformFile, waveformPcmArgs,
   DURATION_TOLERANCE_MS, keyAllowed, type JobError, type ProxyOptions, type RunRequest, type RunResult,
 } from "@reelwright/media";
 import { run } from "./exec";
@@ -87,6 +87,21 @@ function pictureShortfall(probed: unknown): number {
   return Number.isFinite(total) && Number.isFinite(picture) ? total - picture : 0;
 }
 
+/** Whether the last picture shown has no length of its own. False when that cannot be told. */
+export async function lastFrameOpen(input: string): Promise<boolean> {
+  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", "V:0", "-show_entries", "packet=pts_time,duration_time,flags", "-of", "json=compact=1", input], { timeoutMs: 120_000, maxStdout: 64 * 1024 * 1024 });
+  if (r.timedOut || r.code !== 0) return false;
+  try {
+    let last = -Infinity;
+    let open = false;
+    for (const p of (JSON.parse(r.stdout.toString("utf8")) as { packets?: Array<{ pts_time?: string; duration_time?: string; flags?: string }> }).packets ?? []) {
+      const at = Number(p.pts_time);
+      if (at >= last && !p.flags?.includes("D")) { last = at; open = !(Number(p.duration_time) > 0); }
+    }
+    return open;
+  } catch { return false; }
+}
+
 /** Probe, make proxy/audio/waveform, upload. All files live in a fresh temp dir that is always removed. */
 export async function processMedia(req: RunRequest, storage: Storage, log: (m: string) => void = () => {}): Promise<RunResult> {
   if (!keyAllowed(req.prefix, req.originalKey)) return fail("probe_failed");
@@ -107,7 +122,7 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     log(`probe ok ${p.info.width}x${p.info.height} claims ${p.info.durationMs}ms audio=${p.info.hasAudio}${p.info.hdr ? ` hdr=${p.info.hdr}` : ""}`);
 
     const proxy = join(dir, "proxy.mp4");
-    const look: ProxyOptions = { hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json) };
+    const look: ProxyOptions = { hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json), holdLast: await lastFrameOpen(input) };
     const px = await encodeProxy(input, proxy, look, p.info.durationMs, report, [10, 70]);
     if (px.timedOut) return fail("timeout");
     if (px.code !== 0) { log(px.stderr.slice(-500)); return fail("ffmpeg_failed"); }

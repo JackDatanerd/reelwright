@@ -1,3 +1,15 @@
+# Export rendering (audit of Section 7, round 1)
+
+No migration. Redeploy the media-worker image, the API Worker and the web app (core and media changed). Any order works.
+
+Fixed: a mono voice was exported 3 dB quieter than the preview played it; a cut near the end of an MP4 whose last frame is outside its edit list failed the export; the upload preview lost the last picture of some MKV and browser recordings; a word of 1-2 ms on a sped line made a project that could never be exported; a failed loudness measurement was reported as a silent video.
+
+Changed, TELL ME IF NOT WANTED: with loudness off, exports of mono recordings are now 3 dB louder than before (the level of the file and the preview). With loudness on, effects and music sit 3 dB lower against a mono voice, as in the preview.
+
+Not verified: the built export image (run on FFmpeg 5.1.6 built from source); real phone or screen recordings. Clips uploaded before this keep their old preview file.
+
+Your checks: (1) export a phone clip with sound in one channel, with a sound effect and music: the balance matches the preview; (2) export a screen recording that ends on a still screen.
+
 # Sound and effects (audit of Section 12, round 2)
 
 No migration of its own. Redeploy the API Worker FIRST (or with the web app): the old one refuses the new music settings.

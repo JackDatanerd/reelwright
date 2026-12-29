@@ -48,7 +48,10 @@ export function speechSpans(project: Project, tm: TimeMap = createTimeMap(projec
       for (const s of segs) {
         const a = Math.max(t.start, s.srcStart);
         const b = Math.min(t.end, s.srcEnd);
-        if (b > a) raw.push({ start: segmentTimeline(s, a), end: segmentTimeline(s, b) });
+        if (b <= a) continue;
+        const span = { start: segmentTimeline(s, a), end: segmentTimeline(s, b) };
+        // A word of a millisecond or two can round to no time at all on a sped piece, which an export plan refuses.
+        if (span.end > span.start) raw.push(span);
       }
     }
   }

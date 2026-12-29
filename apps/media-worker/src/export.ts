@@ -144,12 +144,13 @@ function writeSfxTrack(output: string, voices: readonly SfxVoice[], total: numbe
  * picture can only be cut correctly knowing where its frames are.
  */
 async function pictureTimes(path: string, stream: "V:0" | "a:0" = "V:0"): Promise<Float64Array | null> {
-  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", stream, "-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", path], { timeoutMs: 120_000, maxStdout: 32 * 1024 * 1024 });
+  const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", stream, "-show_entries", "packet=pts_time,flags:format=start_time", "-of", "json=compact=1", path], { timeoutMs: 120_000, maxStdout: 32 * 1024 * 1024 });
   if (r.timedOut || r.code !== 0) return null;
   try {
-    const j = JSON.parse(r.stdout.toString("utf8")) as { packets?: Array<{ pts_time?: string }>; format?: { start_time?: string } };
+    const j = JSON.parse(r.stdout.toString("utf8")) as { packets?: Array<{ pts_time?: string; flags?: string }>; format?: { start_time?: string } };
     const from = Number(j.format?.start_time ?? 0) || 0;
-    const times = Float64Array.from((j.packets ?? []).map((p) => (Number(p.pts_time) - from) * 1000).filter(Number.isFinite));
+    const times = Float64Array.from(// A packet marked "discard" (outside an MP4's edit list) is never shown: a cut opened on it gets no picture.
+    (j.packets ?? []).filter((p) => !p.flags?.includes("D")).map((p) => (Number(p.pts_time) - from) * 1000).filter(Number.isFinite));
     return times.length ? times.sort() : null;
   } catch { return null; }
 }
@@ -214,7 +215,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
+    const local = new Map<string, { path: string; hasAudio: boolean; mono: boolean; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
@@ -243,7 +244,8 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       if (times === null) return fail("input_failed");
       // Only B-roll needs to know how far its file's sound goes (see `brollHold`).
       const sound = info.info.hasAudio && (plan.broll ?? []).some((b) => b.assetId === id) ? await pictureTimes(path, "a:0") : null;
-      local.set(id, { soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
+      const channels = (json as { streams?: Array<{ codec_type?: string; channels?: number }> }).streams?.find((s) => s.codec_type === "audio")?.channels;
+      local.set(id, { mono: channels === 1, soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
     }
 
     await progress(10);
@@ -274,7 +276,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const lead = s.speed ? 0 : s.lead;
       const preMs = Math.max(0, holdFrame(l.times, s.srcStart) - lead);
       const hold = voiceHold(l.times, s.srcStart - lead - preMs, s.srcStart, Math.max(s.srcEnd, s.srcStart + (frames * 1000) / plan.fps));
-      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, hasAudio: l.hasAudio, srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
+      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, hasAudio: l.hasAudio, ...(l.mono ? { mono: true } : {}), srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -295,7 +297,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const durationMs = Math.ceil(unwarp(s.speed, base + bodyMs + s.tail)) + 100 - startMs;
       const pcm = join(dir, "piece.f32");
       const sound = join(dir, `sound-${i}.f32`);
-      const r = await ffmpeg(pcmArgs(seg.path, pcm, { startMs, durationMs }), deadline, log);
+      const r = await ffmpeg(pcmArgs(seg.path, pcm, { startMs, durationMs, ...(seg.mono ? { mono: true } : {}) }), deadline, log);
       if (r.code !== 0) return failed(r.code);
       const frames = Math.round(s.lead * perMs) + Math.round(bodyMs * perMs) + Math.round(s.tail * perMs);
       if (!(await stretchSound(pcm, startMs, sound, { keys: s.speed, srcStartMs: s.srcStart, leadMs: s.lead, frames, deadline }))) return fail("timeout");
@@ -388,11 +390,14 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     // and while it peaks above the limit the sound is encoded again under a lower ceiling (the picture is only copied).
     let ceilingDb: number | undefined;
     let measuredOutput: Loudness | null = null;
+    // Whether the finished file was measured at all: a failed measurement says nothing about silence.
+    let measured = false;
     for (let attempt = 0; ; attempt++) {
       const muxed = await ffmpeg(muxArgs(list, final, output, { totalMs, loudness, ...(ceilingDb === undefined ? {} : { ceilingDb }) }), deadline, log);
       if (muxed.code !== 0) return failed(muxed.code);
       const m = await ffmpeg(loudnessMeasureArgs(output), deadline, log);
-      measuredOutput = m.code === 0 ? parseLoudness(m.stderr) : null;
+      measured = m.code === 0 && m.stderr.includes('"input_i"');
+      measuredOutput = measured ? parseLoudness(m.stderr) : null;
       const over = loudness && measuredOutput ? measuredOutput.tp - TARGET_PEAK_DB : 0;
       if (over <= PEAK_SLACK_DB || attempt === PEAK_RETRIES) break;
       ceilingDb = (ceilingDb ?? TARGET_PEAK_DB) - over - 0.3;
@@ -412,7 +417,8 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const report = l === null
         ? { v: 1, silent: true }
         : { v: 1, silent: false, integratedLufs: l.i, truePeakDb: l.tp, lra: l.lra, targetLufs: TARGET_LUFS, targetPeakDb: TARGET_PEAK_DB };
-      await storage.uploadBytes(keys.exportLoudness(req.prefix), new TextEncoder().encode(JSON.stringify(report)), "application/json");
+      if (measured) await storage.uploadBytes(keys.exportLoudness(req.prefix), new TextEncoder().encode(JSON.stringify(report)), "application/json");
+      else log("loudness report skipped: the finished file could not be measured");
     } catch (e) { log(`loudness report skipped: ${(e as Error).message}`); }
     return { ok: true, info: { durationMs: Math.round(totalMs), frames: allFrames, bytes }, outputs: { videoKey } };
   } finally {

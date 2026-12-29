@@ -73,8 +73,9 @@ function source(name: string, audio: string, seconds: number): string {
   return file;
 }
 
+// A mono file is measured as it plays, on both speakers ("dualmono"), which is how the export holds it.
 const lufs = (file: string): number => {
-  const r = spawnSync("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", "ebur128", "-f", "null", "-"]);
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", "ebur128=dualmono=true", "-f", "null", "-"]);
   return Number([...r.stderr.toString().matchAll(/I:\s+(-?[\d.]+) LUFS/g)].pop()![1]);
 };
 const rmsDb = (x: Float32Array, fromSec: number, toSec: number): number => {

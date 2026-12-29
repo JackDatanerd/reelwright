@@ -48,6 +48,8 @@ export interface ProxyOptions {
   matrix?: SourceMatrix | null;
   /** The picture ends this long before the sound does: its last frame is held for that long. */
   holdSec?: number;
+  /** The last picture has no length of its own (see `keepLast` in proxyArgs). */
+  holdLast?: boolean;
   /** Report how far the encode is on stdout (FFmpeg's `-progress` lines). */
   progress?: boolean;
 }
@@ -66,6 +68,9 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
     `scale=w='max(2,2*trunc(iw*sar*${k}/2+0.5))':h='max(2,2*trunc(ih*${k}/2+0.5))'`,
     "setsar=1",
     ...(o.hdr ? [tonemapFilter(o.hdr)] : []),
+    // A last frame with no length of its own (some MKV and browser recordings) is dropped by the rate conversion, and
+    // with it the last change on screen. One output frame of copies gives it a length.
+    ...(o.holdLast ? [`tpad=stop_mode=clone:stop_duration=${(1 / PROXY_FPS + 0.001).toFixed(3)}`] : []),
     `fps=fps=${PROXY_FPS}:start_time=0`,
     ...(o.holdSec ? [`tpad=stop_mode=clone:stop_duration=${o.holdSec.toFixed(3)}`] : []),
     "format=yuv420p",
@@ -151,6 +156,8 @@ export interface ExportSegmentInput {
   /** Local file of the original this segment reads. */
   path: string;
   hasAudio: boolean;
+  /** The file's sound has one channel. It goes to both sides at full level, as the preview plays it. */
+  mono?: boolean;
   /** Source span start in ms. */
   srcStartMs: number;
   /** Crossfade audio taken before the start / after the end of the span (ms). The picture never uses it. */
@@ -408,6 +415,9 @@ export const AUDIO_RATE = 48000;
 export const TARGET_LUFS = -14;
 export const TARGET_PEAK_DB = -1.5;
 
+/** One channel copied to both sides. FFmpeg's own up-mix would lower each by 3 dB. */
+const MONO_TO_STEREO = "pan=stereo|c0=c0|c1=c0";
+
 const samples = (ms: number): number => Math.round((ms * AUDIO_RATE) / 1000);
 /** Append `next` to `acc`: an equal-power crossfade over exactly `overlap` samples, or a plain join. */
 const joinAudio = (acc: string, next: string, overlap: number, out: string): string =>
@@ -470,8 +480,9 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
       parts.push(`[${under}]format=yuv420p${effects ? `,${effects}` : ""}[v${i}]`);
     }
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
+    // A stretched sound is already stereo (see pcmArgs).
     const source = s.speed?.sound !== undefined ? `[${soundInput++}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,`
-      : s.hasAudio && !s.speed ? `[${i}:a:0]${audioFromZero(AUDIO_RATE)},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
+      : s.hasAudio && !s.speed ? `[${i}:a:0]${audioFromZero(AUDIO_RATE)},${s.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
     // The file's own sound was opened `pre` early along with the picture; those samples are not part of the piece.
     const skip = s.hasAudio && !s.speed ? samples(pre) : 0;
     parts.push(`${source}atrim=${skip ? `start_sample=${skip}:end_sample=${skip + len}` : `end_sample=${len}`},asetpts=PTS-STARTPTS[a${i}]`);
@@ -678,6 +689,6 @@ export function sfxMixArgs(base: string, effects: string, output: string, o: { t
 }
 
 /** Session 22: the source sound of one sped piece, as raw stereo f32le at AUDIO_RATE, ready to be stretched. */
-export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number }): string[] {
-  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...SOURCE(input), "-map", "0:a:0", "-af", `${audioFromZero(AUDIO_RATE)},aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
+export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number; mono?: boolean }): string[] {
+  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...SOURCE(input), "-map", "0:a:0", "-af", `${audioFromZero(AUDIO_RATE)},${o.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
 }

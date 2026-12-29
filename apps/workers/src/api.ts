@@ -5,7 +5,7 @@ import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import type { CommandLog, Deps, DocumentRow, UploadedPart } from "./env";
-import { dispatch, stopContainer } from "./dispatch";
+import { dispatch, refund, stopContainer } from "./dispatch";
 import { finishUpload, originalKey, partCount, partSize } from "./uploads";
 import { storedAnswer } from "./transcribe";
 import { AuthUnavailable } from "./supabase";
@@ -341,7 +341,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     return c.json({ status: "queued", jobId: job.id }, 202);
   });
 
-  // Stop looking for faces. The day's allowance is not given back: the container may already have done the work.
+  // Stop looking for faces. The day's allowance comes back only if nothing ran; otherwise the work may have been done.
   app.post("/api/assets/:assetId/faces/cancel", async (c) => {
     const d = getDeps();
     const assetId = c.req.param("assetId");
@@ -354,6 +354,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       const job = await d.db.liveJob(asset.id, "faces");
       if (!job) break;
       if (await d.db.updateIfUnchanged("jobs", job, patch)) {
+        if (neverRan(job)) await refund(d, job.spend_id);
         await stopContainer(d, job.id);
         return c.json({ status: "cancelled" }, 200);
       }
@@ -765,6 +766,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (!row) return c.json({ error: "not_found" }, 404);
       if (row.status !== "queued" && row.status !== "running") break;
       if (await d.db.updateIfUnchanged("exports", row, patch)) {
+        if (neverRan(row)) await refund(d, row.spend_id);
         await stopContainer(d, exportId);
         return c.json({ exportId, status: "failed" }, 200);
       }
@@ -937,6 +939,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
   });
   return app;
 }
+
+/** Still waiting, and no attempt of this request has used a container. */
+const neverRan = (row: { status: string; attempts: number; attempt_base?: number }): boolean => row.status === "queued" && row.attempts - (row.attempt_base ?? 0) === 0;
 
 /** What was taken from the day's allowance goes back when the work it paid for could not even be recorded. */
 async function refundOnError<T>(d: Deps, spent: string, work: () => Promise<T>): Promise<T> {

@@ -1607,3 +1607,21 @@ Known limits: two browser tests (B-roll playing, clip speed playing) fail now an
 without this change. FFmpeg took 20,000 crop positions on 4.2 and 6.1; the image's 5.1 was not tried.
 
 Not verified: real Supabase, the built media-worker image, a real phone.
+
+## Background jobs (audit of Section 4, round 3)
+
+Run `20270111000100_container_slots.sql` FIRST, then deploy the API Worker. No web or media-worker change.
+
+Fixed: a container that never started used up the job's three attempts; one bad row could stall the exports and upload
+sweeps; the sweeper recorded a finished clip's job as `timeout` and refunded it; two copies of one follow-up message
+could both reach the container; a transcription's closing write was not retried on the last attempt; queue errors did
+not say which job.
+
+Added: a limit on containers working at once (`LIMITS.maxContainers` 20, `maxContainersPerUser` 3; SET THE FIRST TO
+WHAT THE CLOUDFLARE ACCOUNT ALLOWS); work over the limit stays queued at no cost; cancelling work that has not run
+gives its allowance back.
+
+Known limits: waiting work is not served strictly first come, first served; one user's clips, face runs and exports
+share their 3 places. A follow-up delivery that crashes outright (not an error) now waits for the sweeper (16 minutes).
+
+Not verified: real Cloudflare, including what a refused container start looks like there.

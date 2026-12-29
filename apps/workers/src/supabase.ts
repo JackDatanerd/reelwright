@@ -85,15 +85,18 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async spend(ownerId, kind, amount, limit) { return rpc<string | null>("spend", { p_owner: ownerId, p_kind: kind, p_amount: amount, p_limit: limit }); },
     async unspend(id) { await remove(`usage_events?id=eq.${enc(id)}`); },
     async claimJob(id, attempts, leaseBefore, startedAt) { return claim("claim_job", id, attempts, leaseBefore, startedAt); },
-    async claimExport(id, attempts, leaseBefore, startedAt) { return claim("claim_export", id, attempts, leaseBefore, startedAt); },
+    async startContainerWork(table, id, attempts, leaseBefore, startedAt, max, maxPerOwner) {
+      return rpc<"claimed" | "taken" | "full">("start_container_work", { p_table: table, p_id: id, p_attempts: attempts, p_lease_before: leaseBefore, p_started_at: startedAt, p_max: max, p_max_per_owner: maxPerOwner });
+    },
+    async touchUploaded(id) { await patched(`assets?id=eq.${enc(id)}&status=eq.uploaded`, { status: "uploaded" }); },
     async updateIfUnchanged(table, row, patch) {
       // "Is it still mine?" is asked with nothing to change. PostgREST writes nothing and returns nothing for an empty
       // body, so write the status it already has: that also marks the row as alive.
       const body = Object.values(patch).some((v) => v !== undefined) ? patch : { status: row.status };
       return patched(`${table}?id=eq.${enc(row.id)}&status=eq.${row.status}&attempts=eq.${row.attempts}&select=id`, body);
     },
-    async passOn(table, id, attempt, hop) {
-      return patched(`${table}?id=eq.${enc(id)}&status=eq.running&attempts=eq.${attempt}&hop=eq.${hop}&select=id`, { hop: hop + 1 });
+    async passOn(table, id, attempt, hop, status = "running") {
+      return patched(`${table}?id=eq.${enc(id)}&status=eq.${status}&attempts=eq.${attempt}&hop=eq.${hop}&select=id`, { hop: hop + 1 });
     },
     async assetInLiveExport(assetId) { return rpc<boolean>("asset_in_live_export", { p_asset: assetId }); },
     async failUnfinishedAsset(id, error) { await patched(`assets?id=eq.${enc(id)}&status=in.(uploaded,processing)`, { status: "failed", error }); },
@@ -212,7 +215,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       // One statement: only a row that is still failed changes. The unique index refuses it if another export of the project is live (409).
       const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed&attempts=eq.${attempts}&files_removed_at=is.null`), {
         method: "PATCH", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null }),
+        body: JSON.stringify({ status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null, refused: 0 }),
       });
       if (r.status === 409) return null;
       return one<ExportRow>(r);

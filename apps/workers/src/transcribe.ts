@@ -1,6 +1,6 @@
 import { TranscriberError, holdSoundPauses, transcriptTokens, type TranscriptResult } from "@reelwright/core";
 import { LIMITS, assetPrefix, keys, type TranscribeError, type TranscribeParams } from "@reelwright/media";
-import { claimJob, releasing, settle } from "./dispatch";
+import { claimJob, firmly, releasing, settle, type Held } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
 
 export const TRANSCRIBE_MAX_ATTEMPTS = 3;
@@ -83,7 +83,7 @@ const wasSending = (job: JobRow): boolean => job.params.sending === true;
 /** The paid call, for the cost records. A record that cannot be written must not lose the answer that was paid for. */
 async function recordCost(d: Deps, asset: AssetRow): Promise<void> {
   try { await d.db.logTranscribeCost({ owner_id: asset.owner_id, project_id: asset.project_id, duration_ms: asset.duration_ms ?? 0 }); }
-  catch (e) { console.error("cost record", e instanceof Error ? e.message : "unknown"); }
+  catch (e) { console.error("cost record", asset.id, e instanceof Error ? e.message : "unknown"); }
 }
 
 /**
@@ -176,10 +176,14 @@ export async function handleTranscribe(job: JobRow, d: Deps): Promise<Transcribe
   if (!asset) return "ack";
   const attempt = job.attempts + 1;
   if (!(await claimJob(job, d))) return "ack"; // another delivery has it; the sweeper picks up a dead one
-  return releasing("jobs", job.id, attempt, attempt < TRANSCRIBE_MAX_ATTEMPTS, d, () => finish(job, asset, attempt, d));
+  const held = { attempt, startedMs: d.now(), claimed: true, hop: job.hop ?? 0 };
+  return releasing("jobs", job.id, held, attempt < TRANSCRIBE_MAX_ATTEMPTS, d, () => finish(job, asset, held, d));
 }
 
-async function finish(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Promise<TranscribeOutcome> {
+async function finish(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promise<TranscribeOutcome> {
+  const { attempt } = held;
+  // The write that closes the job: on the last attempt nothing else will make it.
+  const close = (patch: Parameters<typeof settle>[3]) => firmly(held, TRANSCRIBE_MAX_ATTEMPTS, attempt, () => settle("jobs", job.id, attempt, patch, d));
   let failure: Retryable | Permanent | null = null;
   const interrupted = wasSending(job); // read before the run, which marks the row itself
   try {
@@ -187,12 +191,12 @@ async function finish(job: JobRow, asset: AssetRow, attempt: number, d: Deps): P
   } catch (e) {
     failure = classify(e);
     const status = e instanceof TranscriberError ? e.status : undefined;
-    console.error("transcribe failed", failure.code, status ?? "");
+    console.error("transcribe failed", job.id, failure.code, status ?? "");
   }
 
   const finished = new Date(d.now()).toISOString();
   if (failure === null) {
-    await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d);
+    await close({ status: "done", error: null, finished_at: finished });
     return "ack";
   }
   if (failure instanceof Retryable && attempt < TRANSCRIBE_MAX_ATTEMPTS) {
@@ -202,8 +206,8 @@ async function finish(job: JobRow, asset: AssetRow, attempt: number, d: Deps): P
     return (await settle("jobs", job.id, attempt, { status: "queued", error: failure.code, ...clear }, d)) ? "retry" : "ack";
   }
   // Only the attempt that closes the job gives anything back, and a delete cannot happen twice.
-  if ((await settle("jobs", job.id, attempt, { status: "failed", error: failure.code, finished_at: finished }, d)) && job.spend_id && REFUNDED.has(failure.code)) {
-    await d.db.unspend(job.spend_id).catch((e) => console.error("refund", e instanceof Error ? e.message : "unknown"));
+  if ((await close({ status: "failed", error: failure.code, finished_at: finished })) && job.spend_id && REFUNDED.has(failure.code)) {
+    await d.db.unspend(job.spend_id).catch((e) => console.error("refund", job.id, e instanceof Error ? e.message : "unknown"));
   }
   return "ack";
 }

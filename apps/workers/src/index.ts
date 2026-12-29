@@ -51,7 +51,7 @@ export default {
         if (out === "retry") m.retry({ delaySeconds: 30 * m.attempts });
         else m.ack();
       } catch (e) {
-        console.error("job error", e instanceof Error ? e.message : "unknown");
+        console.error("job error", isExportMessage(m.body) ? m.body.exportId : m.body.jobId, e instanceof Error ? e.message : "unknown");
         m.retry({ delaySeconds: 60 });
       }
     }

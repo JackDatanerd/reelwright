@@ -1,6 +1,6 @@
 import { faceSampleMs } from "@reelwright/core";
-import { assetPrefix, isPending, keys, type FacesError } from "@reelwright/media";
-import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, type Held } from "./dispatch";
+import { assetPrefix, isPending, isUnstarted, keys, type FacesError } from "@reelwright/media";
+import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
 
 // Session 14: the queue handler for kind = "faces". Same shape as the media and transcription handlers: three tries for
@@ -16,15 +16,18 @@ export async function handleFaces(job: JobRow, d: Deps, cont = false, continuing
   if (!asset) return "ack";
   const held = await take("jobs", job, cont, d, continuing, hop);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
-  return releasing("jobs", job.id, held.attempt, held.claimed && held.attempt < FACES_MAX_ATTEMPTS, d, () => find(job, asset, held, d));
+  if (held === "full") { await waitForRoom("jobs", job, d); return "ack"; }
+  const used = held.attempt - (job.attempt_base ?? 0);
+  return releasing("jobs", job.id, held, held.claimed && used < FACES_MAX_ATTEMPTS, d, () => find(job, asset, held, used, d));
 }
 
-async function find(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promise<"ack" | "retry"> {
+async function find(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps): Promise<"ack" | "retry"> {
   const { attempt } = held;
 
   let error: FacesError | null = null;
   let answered = false;
   let threw = false;
+  let gaveUp = false;
   if (asset.status !== "ready") error = "not_ready";
   else if (asset.kind === "audio") error = "not_video";
   else {
@@ -37,9 +40,13 @@ async function find(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promise<
     } catch (e) {
       r = { ok: false, error: "ffmpeg_failed" };
       threw = true;
-      console.error("runFaces threw", e instanceof Error ? e.message : "unknown");
+      console.error("runFaces threw", job.id, e instanceof Error ? e.message : "unknown");
     }
-    if (isPending(r)) {
+    if (isUnstarted(r)) {
+      if ((await notStarted("jobs", job, held, d)) === "waiting") return "ack";
+      gaveUp = threw = answered = true;
+      error = "ffmpeg_failed";
+    } else if (isPending(r)) {
       if ((await handOver("jobs", job.id, held, d)) === "waiting") return "ack";
       await stopContainer(d, job.id);
       answered = true; // stopped just now
@@ -54,11 +61,11 @@ async function find(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promise<
 
   const finished = new Date(d.now()).toISOString();
   if (error === null) {
-    await firmly(held, FACES_MAX_ATTEMPTS, attempt, () => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
+    await firmly(held, FACES_MAX_ATTEMPTS, used, () => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
     return "ack";
   }
-  if (!PERMANENT.has(error) && attempt < FACES_MAX_ATTEMPTS) return (await settle("jobs", job.id, attempt, { status: "queued", error }, d)) ? "retry" : "ack";
+  if (!gaveUp && !PERMANENT.has(error) && used < FACES_MAX_ATTEMPTS) return (await settle("jobs", job.id, attempt, { status: "queued", error }, d)) ? "retry" : "ack";
   if (!answered) await stopContainer(d, job.id);
-  if ((await firmly(held, FACES_MAX_ATTEMPTS, attempt, () => settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d))) && (threw || REFUNDED.has(error))) await refund(d, job.spend_id);
+  if ((await firmly(held, FACES_MAX_ATTEMPTS, used, () => settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d))) && (threw || REFUNDED.has(error))) await refund(d, job.spend_id);
   return "ack";
 }

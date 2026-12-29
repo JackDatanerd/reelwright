@@ -18,6 +18,13 @@ export const LIMITS = {
    * does not hold a consumer slot that other work is waiting for, nor keep its own next message queued past the lease.
    */
   jobWaitSec: 20,
+  /** Containers working at once: all users, and one user. Keep the first within the Cloudflare account's limits. */
+  maxContainers: 20,
+  maxContainersPerUser: 3,
+  /** Times a container may fail to start before the work is given up (about 45 minutes of waiting). */
+  maxStartRefusals: 30,
+  /** Seconds before work that is waiting for a container asks again. */
+  startAgainSec: 30,
   /** One attempt of a job or export, across all its deliveries. */
   maxJobSec: 45 * 60,
   /** A "running" row older than this has no consumer left (15-minute limit plus a margin). */

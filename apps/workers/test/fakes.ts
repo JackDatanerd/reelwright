@@ -117,15 +117,22 @@ export function makeWorld() {
     },
     async unspend(sid) { const i = spends.findIndex((x) => x.id === sid); if (i >= 0) spends.splice(i, 1); },
     async claimJob(jid, attempts, _lease, startedAt) { const j = jobs.find((x) => x.id === jid); if (!j || j.attempts !== attempts || (j.status !== "queued" && !stale.has(jid))) return false; stale.delete(jid); j.status = "running"; j.attempts = attempts + 1; j.started_at = startedAt; return true; },
-    async claimExport(eid, attempts, _lease, startedAt) { const e = exportRows.find((x) => x.id === eid); if (!e || e.attempts !== attempts || (e.status !== "queued" && !stale.has(eid))) return false; stale.delete(eid); e.status = "running"; e.attempts = attempts + 1; e.started_at = startedAt; return true; },
+    async startContainerWork(table, rid, attempts, _lease, startedAt, max, maxPerOwner) {
+      const t: any = (table === "jobs" ? jobs : exportRows).find((x) => x.id === rid);
+      if (!t || t.attempts !== attempts || (t.status !== "queued" && !stale.has(rid))) return "taken";
+      const busy = [...jobs.filter((j) => j.kind !== "transcribe"), ...exportRows].filter((x) => x.status === "running" && !stale.has(x.id));
+      if (busy.length >= max || busy.filter((x) => x.owner_id === t.owner_id).length >= maxPerOwner) return "full";
+      stale.delete(rid); t.status = "running"; t.attempts = attempts + 1; t.started_at = startedAt; return "claimed";
+    },
+    async touchUploaded() {},
     async updateIfUnchanged(table, row, patch) {
       const t = (table === "jobs" ? jobs : exportRows).find((x) => x.id === row.id);
       if (!t || t.status !== row.status || t.attempts !== row.attempts) return false;
       Object.assign(t, patch); return true;
     },
-    async passOn(table, rid, attempt, hop) {
+    async passOn(table, rid, attempt, hop, status = "running") {
       const t = (table === "jobs" ? jobs : exportRows).find((x) => x.id === rid);
-      if (!t || t.status !== "running" || t.attempts !== attempt || (t.hop ?? 0) !== hop) return false;
+      if (!t || t.status !== status || t.attempts !== attempt || (t.hop ?? 0) !== hop) return false;
       t.hop = hop + 1; return true;
     },
     async assetInLiveExport(aid) {
@@ -198,7 +205,7 @@ export function makeWorld() {
       const e = exportRows.find((x) => x.id === eid);
       if (!e || e.status !== "failed" || e.attempts !== attempts || e.files_removed_at) return null;
       if (exportRows.some((x) => x.project_id === e.project_id && (x.status === "queued" || x.status === "running"))) return null;
-      Object.assign(e, { status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null });
+      Object.assign(e, { status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null, refused: 0 });
       return { ...e };
     },
     async saveDocument(a) {

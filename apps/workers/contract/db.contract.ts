@@ -124,7 +124,7 @@ describe("background work finishes", () => {
 
   it("passes the wait on once, and keeps what an export was paid from", async () => {
     const made = (await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: serializeDocument(script(asset, 1)), ratio: "9:16", spendId: "11111111-1111-4111-8111-111111111111" }))!;
-    expect(await db.claimExport(made.id, 0, new Date(0).toISOString(), new Date().toISOString())).toBe(true);
+    expect(await db.startContainerWork("exports", made.id, 0, new Date(0).toISOString(), new Date().toISOString(), 20, 3)).toBe("claimed");
     expect(await db.passOn("exports", made.id, 1, 0)).toBe(true);
     expect(await db.passOn("exports", made.id, 1, 0)).toBe(false);
     expect((await db.getExport(made.id))?.hop).toBe(1);
@@ -144,6 +144,33 @@ describe("background work finishes", () => {
     replies = [media];
     await drain();
     expect(jobState(job.id)).toBe("done 2 -");
+  });
+});
+
+describe("room for containers", () => {
+  const start = (id: string, max: number, per: number, table: "jobs" | "exports" = "jobs") =>
+    db.startContainerWork(table, id, 0, new Date(Date.now() - 60_000).toISOString(), new Date().toISOString(), max, per);
+  const queued = async () => (await db.createJobIfNone(newAsset("uploaded"), A))!.id;
+
+  it("claims only while there is room, in all and for its owner", async () => {
+    sql("delete from public.projects"); project = newProject();
+    const one = await queued(), two = await queued();
+    expect(await start(one, 5, 1)).toBe("claimed");
+    expect(await start(one, 5, 1)).toBe("taken");
+    expect(await start(two, 5, 1)).toBe("full");
+    expect(await start(two, 1, 5)).toBe("full");
+    const made = (await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: serializeDocument(emptyProject()), ratio: "9:16" }))!;
+    expect(await start(made.id, 5, 1, "exports")).toBe("full");
+    expect(await start(made.id, 5, 2, "exports")).toBe("claimed");
+    expect(jobState(two)).toBe("queued 0 -");
+    expect(await db.passOn("jobs", two, 0, 0, "queued")).toBe(true);
+    expect(await db.passOn("jobs", two, 0, 0, "queued")).toBe(false);
+  });
+
+  it("gives the last place to only one of two claims at once", async () => {
+    sql("delete from public.projects"); project = newProject();
+    const ids = [await queued(), await queued()];
+    expect((await Promise.all(ids.map((id) => start(id, 1, 5)))).sort()).toEqual(["claimed", "full"]);
   });
 });
 
@@ -213,6 +240,7 @@ describe("every other request", () => {
     expect(await db.uploadedAssets(new Date(Date.now() + 60_000).toISOString(), 5)).toHaveLength(1);
     await db.failUnfinishedAsset(up, "timeout");
     expect(await db.retryAsset(up)).toBe(true);
+    await db.touchUploaded(up);
     await db.updateAsset(up, { status: "ready" });
     expect((await db.getAsset(up))?.status).toBe("ready");
 
@@ -249,7 +277,7 @@ describe("every other request", () => {
     expect((await db.userExport(tokenA, made.id))?.id).toBe(made.id);
     expect(await db.userExports(tokenB, project, 30)).toEqual([]);
     expect(await db.userExports(tokenA, project, 30)).toHaveLength(1);
-    expect(await db.claimExport(made.id, 0, new Date(0).toISOString(), new Date().toISOString())).toBe(true);
+    expect(await db.startContainerWork("exports", made.id, 0, new Date(0).toISOString(), new Date().toISOString(), 20, 3)).toBe("claimed");
     await db.updateExport(made.id, { status: "failed" });
     expect(await db.passOn("exports", made.id, 1, 0)).toBe(false); // not running
     expect(await db.requeueFailedExport(made.id, 0)).toBeNull(); // it has moved on since it was read

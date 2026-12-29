@@ -100,3 +100,17 @@ describe("export progress", () => {
     expect(await read()).toBeNull();
   });
 });
+
+describe("cancelling work that has not run", () => {
+  it("gives the export back, but not once an attempt has used a container", async () => {
+    for (const [attempts, refunds] of [[0, 1], [1, 0]] as const) {
+      const { w, row, cancel } = await exporting();
+      Object.assign(w.exportRows[0]!, { status: "queued", attempts, spend_id: "paid" });
+      const back: string[] = [];
+      w.deps.db.unspend = async (id) => { back.push(id); };
+      expect((await cancel()).status).toBe(200);
+      expect(back).toHaveLength(refunds);
+      expect(row.id).toBeTruthy();
+    }
+  });
+});

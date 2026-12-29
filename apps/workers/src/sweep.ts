@@ -23,15 +23,20 @@ const FILE_BATCH = 100;
  */
 export async function sweep(d: Deps): Promise<void> {
   const ago = (sec: number) => new Date(d.now() - sec * 1000).toISOString();
-  const step = async (name: string, run: () => Promise<void>) => {
-    try { await run(); } catch (e) { console.error("sweep", name, e instanceof Error ? e.message : "unknown"); }
+  const step = async (name: string, run: () => Promise<void>, id = "") => {
+    try { await run(); } catch (e) { console.error("sweep", name, id, e instanceof Error ? e.message : "unknown"); }
   };
 
   await step("jobs", async () => {
     for (const job of await d.db.staleJobs(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
       // Each row on its own: one that fails must not hold up the rest.
       await step("job", async () => {
-        if (job.status === "running" && job.attempts >= MAX_ATTEMPTS) {
+        if (job.status === "running" && job.attempts - (job.attempt_base ?? 0) >= MAX_ATTEMPTS) {
+          // A clip that was stored, with only the closing of the job lost, is finished: nothing is paid back.
+          if (job.kind === "process_media" && (await d.db.getAsset(job.asset_id))?.status === "ready") {
+            if (await d.db.updateIfUnchanged("jobs", job, { status: "done", error: null, finished_at: ago(0) })) await stopContainer(d, job.id);
+            return;
+          }
           if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
           await stopContainer(d, job.id);
           // Read first: a clip already given up on for the file's own fault (and only the job left open) pays nothing back.
@@ -44,32 +49,40 @@ export async function sweep(d: Deps): Promise<void> {
             if (job.kind === "transcribe" && (await lostMidCall(job, d))) await d.db.updateJob(job.id, { error: "transcribe_interrupted" });
           }
         } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
-      });
+      }, job.id);
     }
   });
 
   await step("exports", async () => {
     for (const row of await d.db.staleExports(ago(QUEUED_STALE_SEC), ago(LIMITS.runningLeaseSec), BATCH)) {
-      if (row.status === "running" && row.attempts - (row.attempt_base ?? 0) >= EXPORT_MAX_ATTEMPTS) {
-        if (!(await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) }))) continue;
-        await stopContainer(d, row.id);
-        await refund(d, row.spend_id);
-      } else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
+      await step("export", async () => {
+        if (row.status === "running" && row.attempts - (row.attempt_base ?? 0) >= EXPORT_MAX_ATTEMPTS) {
+          if (!(await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
+          await stopContainer(d, row.id);
+          await refund(d, row.spend_id);
+        } else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
+      }, row.id);
     }
   });
 
   // An upload that was accepted but never got its job (the call stopped half way).
   await step("uploaded", async () => {
     for (const a of await d.db.uploadedAssets(ago(QUEUED_STALE_SEC), BATCH)) {
-      const job = await d.db.createJobIfNone(a.id, a.owner_id);
-      if (job) await dispatch(d, { jobId: job.id });
+      await step("upload", async () => {
+        const job = await d.db.createJobIfNone(a.id, a.owner_id);
+        if (job) await dispatch(d, { jobId: job.id });
+        // It has one, waiting its turn: to the back of the line, so that a long wait cannot hide an upload with none.
+        else await d.db.touchUploaded(a.id);
+      }, a.id);
     }
   });
 
   // A clip left "processing" with no job behind it (the second of two writes failed): fail it, so Try again is offered.
   await step("stranded", async () => {
     for (const a of await d.db.processingAssets(ago(LIMITS.runningLeaseSec), BATCH)) {
-      if (!(await d.db.liveJob(a.id, "process_media"))) await d.db.failUnfinishedAsset(a.id, "timeout");
+      await step("stranded clip", async () => {
+        if (!(await d.db.liveJob(a.id, "process_media"))) await d.db.failUnfinishedAsset(a.id, "timeout");
+      }, a.id);
     }
   });
 

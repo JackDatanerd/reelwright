@@ -35,6 +35,9 @@ export const TRANSIENT_JOB_ERRORS: readonly JobError[] = ["ffmpeg_failed", "stor
 
 /** The container is still working: ask again. No job may hold one queue invocation open for longer than Cloudflare allows. */
 export interface Pending { pending: true }
+/** The container could not be started (no room, say): nothing has touched the file. */
+export interface Unstarted { unstarted: true }
+export const isUnstarted = (r: unknown): r is Unstarted => typeof r === "object" && r !== null && (r as { unstarted?: unknown }).unstarted === true;
 export const isPending = (r: unknown): r is Pending => typeof r === "object" && r !== null && (r as { pending?: unknown }).pending === true;
 
 export interface MediaInfo {

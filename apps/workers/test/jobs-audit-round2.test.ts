@@ -145,7 +145,7 @@ describe("containers, messages and progress", () => {
     const message = next(w);
     await handleJob(message, w.deps);
     await handleJob(message, w.deps);
-    expect(w.queue).toEqual([{ jobId, cont: true, attempt: 1, hop: 2 }]);
+    expect(w.queue).toEqual([{ jobId, cont: true, attempt: 1, hop: 3 }]);
     expect(w.stopped).toEqual([]);
   });
 

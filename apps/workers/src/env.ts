@@ -1,4 +1,4 @@
-import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams, Pending } from "@reelwright/media";
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams, Pending, Unstarted } from "@reelwright/media";
 import type { Planner, Token, Transcriber } from "@reelwright/core";
 
 export interface Env {
@@ -41,11 +41,11 @@ export interface Deps {
   enqueue(msg: QueueMessage, delaySec?: number): Promise<void>;
   /** Destroy a job's or export's container, if it has one (cancelled, or given up on). */
   stopTask(id: string): Promise<void>;
-  runMedia(req: RunRequest): Promise<RunResult | Pending>;
+  runMedia(req: RunRequest): Promise<RunResult | Pending | Unstarted>;
   /** Render an export in the sandboxed container (Session 8). */
-  runExport(req: ExportRequest): Promise<ExportRunResult | Pending>;
+  runExport(req: ExportRequest): Promise<ExportRunResult | Pending | Unstarted>;
   /** Find faces in a clip's proxy in the sandboxed container (Session 14, for Auto-reframe). */
-  runFaces(req: FacesRequest): Promise<FacesRunResult | Pending>;
+  runFaces(req: FacesRequest): Promise<FacesRunResult | Pending | Unstarted>;
   /** The speech-to-text provider (ElevenLabs scribe_v3 in production, a mock in tests). */
   transcriber: Transcriber;
   /** Session 25: the command bar's model; null until the owner has chosen one. */
@@ -88,6 +88,10 @@ export interface JobRow {
   spend_id?: string | null;
   /** How many times the current wait was passed to a new queue message. */
   hop?: number;
+  /** Attempts that do not count against the budget: ones whose container never started. */
+  attempt_base?: number;
+  /** How many times the container could not be started. */
+  refused?: number;
 }
 export interface TranscriptRow {
   id: string; asset_id: string; project_id: string; owner_id: string; provider: string; model: string; language: string | null;
@@ -117,6 +121,7 @@ export interface ExportRow extends ExportStatusRow {
   /** The allowance event this request was paid from, to give back if we fail it. */
   spend_id?: string | null;
   hop?: number;
+  refused?: number;
 }
 /** What the sweeper needs of an export: never the document, which can be megabytes. */
 export type StaleExport = Pick<ExportRow, "id" | "status" | "attempts" | "attempt_base" | "spend_id">;
@@ -162,11 +167,14 @@ export interface Db {
 
   /** queued (or running past its lease) -> running, only if nobody else took it since it was read. */
   claimJob(id: string, attempts: number, leaseBefore: string, startedAt: string): Promise<boolean>;
-  claimExport(id: string, attempts: number, leaseBefore: string, startedAt: string): Promise<boolean>;
+  /** Claims a new attempt that needs a container, if there is room for one more, in all and for its owner. */
+  startContainerWork(table: "jobs" | "exports", id: string, attempts: number, leaseBefore: string, startedAt: string, max: number, maxPerOwner: number): Promise<"claimed" | "taken" | "full">;
+  /** Sends a clip that is still "uploaded" to the back of the sweeper's line. */
+  touchUploaded(id: string): Promise<void>;
   /** Changes a stale row only if it still has the status and attempts it was read with. */
   updateIfUnchanged(table: "jobs" | "exports", row: { id: string; status: string; attempts: number }, patch: Record<string, unknown>): Promise<boolean>;
   /** hop -> hop + 1 while this attempt still runs the row; false if another delivery did it, or the row moved. */
-  passOn(table: "jobs" | "exports", id: string, attempt: number, hop: number): Promise<boolean>;
+  passOn(table: "jobs" | "exports", id: string, attempt: number, hop: number, status?: "queued" | "running"): Promise<boolean>;
   /** Fails an asset that is still waiting for processing; a ready one is left alone. */
   failUnfinishedAsset(id: string, error: string): Promise<void>;
 

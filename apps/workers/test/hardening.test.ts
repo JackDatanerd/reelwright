@@ -56,7 +56,7 @@ describe("a killed consumer", () => {
       const job = (await w.deps.db.createJobIfNone(a.id, U1))!;
       job.status = "running"; job.attempts = MAX_ATTEMPTS; w.stale.add(job.id);
       await sweep(w.deps);
-      expect(job.status).toBe("failed");
+      expect(job.status).toBe(status === "ready" ? "done" : "failed");
       expect(a.status).toBe(status === "ready" ? "ready" : "failed");
     }
   });

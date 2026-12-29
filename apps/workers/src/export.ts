@@ -1,8 +1,8 @@
 import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, resultsMeta, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type ResultsMeta, type TextOf } from "@reelwright/core";
-import { assetPrefix, exportPrefix, isPending, keys, type ExportError, type ExportMessage } from "@reelwright/media";
+import { assetPrefix, exportPrefix, isPending, isUnstarted, keys, type ExportError, type ExportMessage } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps, ExportRow } from "./env";
-import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, type Held } from "./dispatch";
+import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
@@ -62,9 +62,10 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   if (row.status === "done") return "ack"; // duplicate delivery
   const held = await take("exports", row, msg.cont === true, d, msg.attempt, msg.hop);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
+  if (held === "full") { await waitForRoom("exports", row, d); return "ack"; }
   // The budget is this request's own: a Retry starts a new one, while `attempts` goes on counting.
   const used = held.attempt - (row.attempt_base ?? 0);
-  return releasing("exports", row.id, held.attempt, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d));
+  return releasing("exports", row.id, held, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d));
 }
 
 async function render(row: ExportRow, held: Held, used: number, d: Deps): Promise<Outcome> {
@@ -79,13 +80,14 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
   let called = false;
   let answered = false;
   let threw = false;
+  let gaveUp = false;
   try {
     const parsed = parseDocument(row.document);
     if (!parsed.ok) throw new Stop("invalid_project");
     const project = parsed.project;
     // Only 9:16 takes results. Kept on the row so that the document can be dropped once the files are.
     // (Never a reason to fail the export: without it, results are measured from the document, which then stays.)
-    if (row.ratio === "9:16") try { meta = await measuredMeta(project, row.project_id, d); } catch (e) { console.error("results meta", e instanceof Error ? e.message : "unknown"); }
+    if (row.ratio === "9:16") try { meta = await measuredMeta(project, row.project_id, d); } catch (e) { console.error("results meta", row.id, e instanceof Error ? e.message : "unknown"); }
     const template = resolveTemplate(project.captionStyle);
     if (!isRatio(row.ratio)) throw new Stop("invalid_project");
     const built = planFor(project, row.ratio);
@@ -125,7 +127,12 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
       answered = !isPending(result);
     } catch (e) {
       threw = true;
-      console.error("runExport threw", e instanceof Error ? e.message : "unknown");
+      console.error("runExport threw", row.id, e instanceof Error ? e.message : "unknown");
+      throw new Stop("ffmpeg_failed");
+    }
+    if (isUnstarted(result)) {
+      if ((await notStarted("exports", row, held, d)) === "waiting") return "ack";
+      gaveUp = threw = true;
       throw new Stop("ffmpeg_failed");
     }
     if (isPending(result)) {
@@ -144,7 +151,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
     // A blip while only re-checking a render that is under way: deliver the message again, at no cost to the export.
     if (!(e instanceof Stop) && !called && !held.claimed) throw e;
     code = e instanceof Stop ? e.code : "interrupted";
-    if (!(e instanceof Stop)) console.error("export error", e instanceof Error ? e.message : "unknown");
+    if (!(e instanceof Stop)) console.error("export error", row.id, e instanceof Error ? e.message : "unknown");
   }
 
   const finished = new Date(d.now()).toISOString();
@@ -153,7 +160,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
     await tries(() => settle("exports", row.id, attempt, done, d));
     return "ack";
   }
-  if (!PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
+  if (!gaveUp && !PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
   if (!answered) await stopContainer(d, row.id);
   if ((await firmly(held, EXPORT_MAX_ATTEMPTS, used, () => settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d))) && (threw || EXPORT_REFUNDED.has(code!))) await refund(d, row.spend_id);
   return "ack";

@@ -1,9 +1,9 @@
 import type { JobMessage, RunResult } from "@reelwright/media";
-import { assetPrefix, isPending, keys } from "@reelwright/media";
+import { assetPrefix, isPending, isUnstarted, keys } from "@reelwright/media";
 import type { AssetRow, Deps, JobRow } from "./env";
 import { handleFaces } from "./faces";
 import { handleTranscribe } from "./transcribe";
-import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, type Held } from "./dispatch";
+import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 
 const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "too_long", "too_big_dimensions", "upload_missing",
   "timeout", // a second run of the same file would take just as long
@@ -33,12 +33,14 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
 
   const held = await take("jobs", job, msg.cont === true, d, msg.attempt, msg.hop);
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
-  return releasing("jobs", job.id, held.attempt, held.claimed && held.attempt < MAX_ATTEMPTS, d, () => process(job, asset, held, d));
+  if (held === "full") { await waitForRoom("jobs", job, d); return "ack"; }
+  const used = held.attempt - (job.attempt_base ?? 0);
+  return releasing("jobs", job.id, held, held.claimed && used < MAX_ATTEMPTS, d, () => process(job, asset, held, used, d));
 }
 
-async function process(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promise<Outcome> {
+async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps): Promise<Outcome> {
   const { attempt } = held;
-  const firm = <T>(work: () => Promise<T>) => firmly(held, MAX_ATTEMPTS, attempt, work);
+  const firm = <T>(work: () => Promise<T>) => firmly(held, MAX_ATTEMPTS, used, work);
   // An earlier run stored the result and then could not close the job: a finished clip is never processed again.
   if (asset.status === "ready") {
     await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: new Date(d.now()).toISOString() }, d);
@@ -60,6 +62,8 @@ async function process(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promi
   let answered = false;
   /** The call to the container itself failed: not the file's doing. */
   let threw = false;
+  /** No container could be had, too many times over. */
+  let gaveUp = false;
   if (asset.source_etag) {
     try {
       if ((await d.storage.head(keys.original(prefix, asset.ext)))?.etag !== asset.source_etag) result = { ok: false, error: "probe_failed" }; // swapped or gone since the upload was accepted
@@ -77,9 +81,15 @@ async function process(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promi
     } catch (e) {
       out = { ok: false, error: "ffmpeg_failed" };
       threw = true;
-      console.error("runMedia threw", e instanceof Error ? e.message : "unknown");
+      console.error("runMedia threw", job.id, e instanceof Error ? e.message : "unknown");
     }
-    if (isPending(out)) {
+    if (isUnstarted(out)) {
+      if (!(await firm(() => settle("jobs", job.id, attempt, {}, d)))) return "ack";
+      await firm(() => d.db.updateAsset(asset.id, { status: "uploaded" })); // waiting again, not being worked on
+      if ((await notStarted("jobs", job, held, d)) === "waiting") return "ack";
+      gaveUp = threw = true;
+      result = { ok: false, error: "ffmpeg_failed" };
+    } else if (isPending(out)) {
       if ((await handOver("jobs", job.id, held, d)) === "waiting") return "ack";
       await stopContainer(d, job.id);
       answered = true; // stopped just now
@@ -111,7 +121,7 @@ async function process(job: JobRow, asset: AssetRow, held: Held, d: Deps): Promi
     return "ack";
   }
   const permanent = PERMANENT.has(result.error);
-  if (!permanent && attempt < MAX_ATTEMPTS) {
+  if (!gaveUp && !permanent && used < MAX_ATTEMPTS) {
     await d.db.updateAsset(asset.id, { status: "uploaded" });
     return (await settle("jobs", job.id, attempt, { status: "queued", error: result.error }, d)) ? "retry" : "ack";
   }

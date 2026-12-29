@@ -4,19 +4,20 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("cloudflare:workers", () => ({ DurableObject: class { constructor(public ctx: unknown, public env: unknown) {} } }));
 const { MediaContainer } = await import("../src/container");
 
-function make(job: () => Promise<Response>) {
+function make(job: () => Promise<Response>, over: { running?: boolean; start?: () => void } = {}) {
   const calls: string[] = [];
   const ctx = {
     container: {
-      running: false, images: { base: {} },
-      start: () => calls.push("start"), destroy: async () => { calls.push("destroy"); },
+      running: over.running ?? false, images: { base: {} },
+      start: over.start ?? (() => calls.push("start")), destroy: async () => { calls.push("destroy"); },
       interceptOutboundHttp: async () => {}, setInactivityTimeout: async () => {},
       getTcpPort: () => ({ fetch: async (url: string) => (url.endsWith("/health") ? new Response("ok") : job()) }),
     },
     exports: { StorageGate: () => ({}) },
+    blockConcurrencyWhile: async (f: () => Promise<void>) => f(),
   };
   const box = new (MediaContainer as unknown as new (c: unknown, e: unknown) => InstanceType<typeof MediaContainer>)(ctx, {});
-  return { calls, run: () => box.run({ jobId: "j", prefix: "p", originalKey: "p/o" }) };
+  return { calls, ctx, run: () => box.run({ jobId: "j", prefix: "p", originalKey: "p/o" }) };
 }
 
 describe("the container call", () => {
@@ -24,6 +25,18 @@ describe("the container call", () => {
     const c = make(async () => { throw new Error("connection lost"); });
     expect(await c.run()).toEqual({ ok: false, error: "ffmpeg_failed" });
     expect(c.calls).toEqual(["start", "destroy"]);
+  });
+
+  it("says the container never started when it could not be", async () => {
+    const c = make(async () => new Response(null), { start: () => { throw new Error("no container instance available"); } });
+    expect(await c.run()).toEqual({ unstarted: true });
+  });
+
+  it("throws, not \"never started\", when a container that was already working cannot be set up again", async () => {
+    const c = make(async () => new Response(null), { running: true });
+    const inner = c.ctx.container as { interceptOutboundHttp: () => Promise<void> };
+    inner.interceptOutboundHttp = async () => { throw new Error("reset"); };
+    await expect(c.run()).rejects.toThrow("reset");
   });
 
   it("leaves a container that is still working alive", async () => {

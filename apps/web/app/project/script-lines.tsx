@@ -39,8 +39,10 @@ export const ScriptLines = memo(function ScriptLines({ project, items, thumbs, d
             onDragOver={(e) => { if (drag) e.preventDefault(); }}
             onDrop={(e) => { e.preventDefault(); if (drag) reorder(drag, at); setDrag(null); }}>
             <div className="line-head">
+              {/* The number the command bar goes by. */}
+              <span className="line-no" aria-hidden="true">{at + 1}</span>
               <span className="thumb" draggable={!disabled} title="Drag to move this line" onDragStart={(e) => { e.dataTransfer.setData("text/plain", clip.id); setDrag(clip.id); }} onDragEnd={() => setDrag(null)}>
-                {thumbs.has(clip.id) ? <img src={thumbs.get(clip.id)} alt="" draggable={false} /> : at + 1}
+                {thumbs.has(clip.id) ? <img src={thumbs.get(clip.id)} alt="" draggable={false} /> : "⠿"}
               </span>
               <input key={clip.label ?? ""} list="section-labels" aria-label={`Label of line ${at + 1}`} placeholder="Label" maxLength={LABEL_MAX} defaultValue={clip.label ?? ""} disabled={disabled}
                 onBlur={(e) => label({ [clip.id]: e.target.value })}

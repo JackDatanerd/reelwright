@@ -1,3 +1,24 @@
+# Paid AI calls (audit of Section 5, round 2)
+
+No migration. Redeploy the API Worker, the web app and the media-worker image (core and media changed).
+
+Fixed: a paid reply cut off on the way was sent again, up to three times, with no cost record; storage refusing the
+answer paid for it again; "start with" moved half a sentence; script line numbers were hidden by thumbnails; a planner
+set up wrongly (400, 404) read as a passing outage and used up commands.
+
+Added: the command bar can put capitals and punctuation back to the template's own; says when estimated fillers or
+pauses were left, and when highlighted words will not show; a transcription whose worker stopped mid-call is not sent
+again by itself (it fails, gives the minutes back and says that trying again may be charged).
+
+Run here: type checks, unit and ffmpeg tests, database tests, web build, browser tests (103 of 103).
+
+Not verified: the real ElevenLabs and planner services, a real Worker being stopped mid-call. Not tested: whether
+ElevenLabs accepts "Swahili also spoken" with no main language, and whether its reply carries the clip's length (used
+for spoken commands).
+
+Your checks: on staging, (1) transcribe one clip with the main language "Not set" and Swahili ticked; (2) speak one
+command and look for its voice cost in the command log.
+
 # Saved documents (audit of Section 8, round 2)
 
 ONE MIGRATION, run it first: `20270109000100_document_set_aside.sql`. Then the API Worker, then the web app.

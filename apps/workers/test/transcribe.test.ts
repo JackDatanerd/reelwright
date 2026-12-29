@@ -185,17 +185,14 @@ describe("transcription job: nothing to transcribe", () => {
 });
 
 describe("transcription job: storage trouble", () => {
-  it("if keeping the raw answer fails, the job retries and succeeds once storage is back", async () => {
+  it("if keeping the raw answer fails, the transcript is saved anyway, without a second paid call", async () => {
     await setup();
     w.setTranscriber(async () => good());
     w.failStoragePuts(true);
-    expect(await handleJob({ jobId }, w.deps)).toBe("retry");
-    expect(job()).toMatchObject({ status: "queued", error: "storage_failed" });
-    expect(w.transcripts).toHaveLength(0);
-    w.failStoragePuts(false);
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(job().status).toBe("done");
     expect(w.transcripts).toHaveLength(1);
+    expect(w.transcribeCalls).toHaveLength(1);
   });
 });
 

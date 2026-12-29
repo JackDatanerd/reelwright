@@ -7,7 +7,7 @@ export const TRANSCRIBE_MAX_ATTEMPTS = 3;
 export type TranscribeOutcome = "ack" | "retry";
 
 /** Failures where the person got nothing and it was not their recording: the minutes go back to their day. */
-const REFUNDED = new Set<TranscribeError>(["transcribe_auth", "transcribe_unavailable", "transcribe_rejected", "transcribe_bad_response", "transcribe_timeout", "transcribe_quota", "storage_failed", "audio_missing", "audio_too_big", "not_ready", "no_audio"]);
+const REFUNDED = new Set<TranscribeError>(["transcribe_auth", "transcribe_unavailable", "transcribe_rejected", "transcribe_bad_response", "transcribe_timeout", "transcribe_quota", "transcribe_interrupted", "storage_failed", "audio_missing", "audio_too_big", "not_ready", "no_audio"]);
 
 /** A failure the job may recover from by trying again. Everything else fails at once. */
 class Retryable extends Error {
@@ -63,12 +63,22 @@ export async function storedAnswer(d: Deps, prefix: string, params: TranscribePa
   } catch { return null; }
 }
 
-async function keep(d: Deps, key: string, body: string): Promise<void> {
+/** Stores part of a paid answer, riding out a short storage blip. False when it could not be stored. */
+async function keep(d: Deps, key: string, body: string): Promise<boolean> {
   for (let i = 1; ; i++) {
-    try { return await d.storage.putBytes(key, body, "application/json"); }
-    catch { if (i >= 3) throw new Retryable("storage_failed"); }
+    try { await d.storage.putBytes(key, body, "application/json"); return true; }
+    catch (e) {
+      if (i >= 3) { console.error("answer not stored", e instanceof Error ? e.message : "unknown"); return false; }
+      await new Promise((done) => setTimeout(done, 250 * i));
+    }
   }
 }
+
+/**
+ * Set on the job just before the provider is called, and cleared when the job is put back after an answer of any kind.
+ * Finding it with no stored answer means the worker stopped during the call.
+ */
+const wasSending = (job: JobRow): boolean => job.params.sending === true;
 
 /** The paid call, for the cost records. A record that cannot be written must not lose the answer that was paid for. */
 async function recordCost(d: Deps, asset: AssetRow): Promise<void> {
@@ -76,8 +86,22 @@ async function recordCost(d: Deps, asset: AssetRow): Promise<void> {
   catch (e) { console.error("cost record", e instanceof Error ? e.message : "unknown"); }
 }
 
+/**
+ * For the sweeper, closing a job whose last run died: true when it died during the paid call, with nothing kept from it.
+ * The call is then recorded here, as no later run will do it.
+ */
+export async function lostMidCall(job: JobRow, d: Deps): Promise<boolean> {
+  if (!wasSending(job)) return false;
+  const asset = await d.db.getAsset(job.asset_id);
+  if (!asset) return false;
+  const kept = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), paramsOf(job)).catch(() => null);
+  if (kept) return false; // recorded by the run that stored it
+  await recordCost(d, asset);
+  return true;
+}
+
 /** Does the real work. Throws Retryable / Permanent; returns when the transcript is stored. */
-async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
+async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Promise<void> {
   if (asset.status !== "ready") throw new Permanent("not_ready");
   if (!asset.has_audio) throw new Permanent("no_audio");
   const params = paramsOf(job);
@@ -87,14 +111,25 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
   // A paid answer for the same file and languages is used again, so a failure after it is never paid for twice.
   let result = await storedAnswer(d, prefix, params);
+  let answerStored = result !== null;
 
   if (!result) {
+    if (wasSending(job)) {
+      // Transcribing again: the new transcript may be in, with only the closing of the job lost.
+      if (await transcribed(job, d)) return;
+      // That call may be billed, so it is recorded, and sending again is the person's choice.
+      await recordCost(d, asset);
+      throw new Permanent("transcribe_interrupted");
+    }
     const audioKey = keys.audio(prefix);
     const head = await d.storage.head(audioKey).catch(() => { throw new Retryable("storage_failed"); });
     if (!head) throw new Permanent("audio_missing");
     if (head.size > LIMITS.maxTranscribeAudioBytes) throw new Permanent("audio_too_big");
     const data = await d.storage.getBytes(audioKey).catch(() => { throw new Retryable("storage_failed"); });
     if (!data) throw new Permanent("audio_missing");
+
+    // False: this attempt no longer owns the job, so it must not spend anything.
+    if (!(await settle("jobs", job.id, attempt, { params: { ...params, sending: true } }, d))) return;
 
     try {
       result = await d.transcriber.transcribe({
@@ -110,22 +145,29 @@ async function run(job: JobRow, asset: AssetRow, d: Deps): Promise<void> {
     await recordCost(d, asset);
 
     // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
-    // (re-serialised JSON: same data, not the same bytes).
-    // A storage blip is tried again here rather than by paying for a second call.
+    // (re-serialised JSON: same data, not the same bytes). Storage that will not take it is no reason to pay again:
+    // the transcript is still saved from the answer in hand.
     await keep(d, keys.transcriptRaw(prefix), JSON.stringify(result.raw));
-    await keep(d, keys.transcriptResult(prefix), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null } }));
+    answerStored = await keep(d, keys.transcriptResult(prefix), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null } }));
   }
 
   const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));
   const tokens = holdSoundPauses(transcriptTokens({ assetId: asset.id, words, ...(asset.duration_ms !== null ? { durationMs: asset.duration_ms } : {}) }), result.audioEvents);
   if (result.words.length === 0 || tokens.length === 0) throw new Permanent("no_speech");
 
-  await d.db.createTranscript({
+  try {
+    await d.db.createTranscript({
     asset_id: asset.id, project_id: asset.project_id, owner_id: asset.owner_id,
     provider: result.provider, model: result.model, language: result.language,
     main_language: params.mainLanguage, secondary_languages: params.secondaryLanguages,
-    audio_ms: asset.duration_ms ?? 0, word_count: result.words.length, warnings: result.warnings, tokens,
-  }, params.replace === true);
+      audio_ms: asset.duration_ms ?? 0, word_count: result.words.length, warnings: result.warnings, tokens,
+    }, params.replace === true);
+  } catch (e) {
+    // With the answer stored, another try costs nothing. Without it, another try is another paid call.
+    if (answerStored) throw e;
+    if (await transcribed(job, d).catch(() => false)) return; // it was saved, and only the reply was lost
+    throw new Permanent("storage_failed");
+  }
 }
 
 /** Queue handler for kind = "transcribe". Same retry rules as the media job: 3 attempts, permanent errors fail at once. */
@@ -139,8 +181,9 @@ export async function handleTranscribe(job: JobRow, d: Deps): Promise<Transcribe
 
 async function finish(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Promise<TranscribeOutcome> {
   let failure: Retryable | Permanent | null = null;
+  const interrupted = wasSending(job); // read before the run, which marks the row itself
   try {
-    await run(job, asset, d);
+    await run(job, asset, attempt, d);
   } catch (e) {
     failure = classify(e);
     const status = e instanceof TranscriberError ? e.status : undefined;
@@ -153,7 +196,10 @@ async function finish(job: JobRow, asset: AssetRow, attempt: number, d: Deps): P
     return "ack";
   }
   if (failure instanceof Retryable && attempt < TRANSCRIBE_MAX_ATTEMPTS) {
-    return (await settle("jobs", job.id, attempt, { status: "queued", error: failure.code }, d)) ? "retry" : "ack";
+    // The process lived to see this failure, so the mark of a call under way is taken off. A job that was already
+    // marked keeps it: the failure was on the way to looking for its answer.
+    const clear = interrupted ? {} : { params: paramsOf(job) };
+    return (await settle("jobs", job.id, attempt, { status: "queued", error: failure.code, ...clear }, d)) ? "retry" : "ack";
   }
   // Only the attempt that closes the job gives anything back, and a delete cannot happen twice.
   if ((await settle("jobs", job.id, attempt, { status: "failed", error: failure.code, finished_at: finished }, d)) && job.spend_id && REFUNDED.has(failure.code)) {

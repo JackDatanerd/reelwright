@@ -2,7 +2,7 @@
 // Session 25 (SPEC 13.11): Ctrl/Cmd+K. Type or speak, review the list of changes, apply them as one undo step.
 // Nothing changes until "Apply". The panel stays mounted while closed, so a preview can come back to its list.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { applyCommands, describeCommand, type Command, type Project } from "@reelwright/core";
+import { applyCommands, commandContext, describeCommand, type Command, type Project } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import { COMMAND_MAX_CHARS, commandError, record, requestPlan, sendVoice, type Recording } from "../../lib/command";
 
@@ -27,7 +27,13 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
   const current = plan && plan.of === project ? plan : null;
   const chosen = useMemo(() => (current ? current.operations.filter((_, i) => !current.off.has(i)) : []), [current]);
   const result = useMemo(() => (current ? applyCommands(current.of, chosen) : null), [current, chosen]);
-  const whyNot = (c: Command) => result?.outcomes.find((o) => o.command === c && !o.changed)?.why;
+  const remarkOn = (c: Command) => { const o = result?.outcomes.find((x) => x.command === c); return o?.why ?? o?.note; };
+  // The bar covers the script, so each change that names a line shows how that line begins.
+  const lineTexts = useMemo(() => { const c = current && commandContext(current.of, TEMPLATES); return c && c.ok ? c.context.lines.map((l) => l.text) : []; }, [current]);
+  const begins = (c: Command) => {
+    const words = "line" in c && c.line !== undefined ? (lineTexts[c.line - 1] ?? "").split(" ").filter(Boolean) : [];
+    return words.length ? `Line ${(c as { line: number }).line}: “${words.slice(0, 6).join(" ")}${words.length > 6 ? "…" : ""}”` : "";
+  };
   const count = result ? result.outcomes.filter((o) => o.changed).length : 0;
 
   const scrim = useRef<HTMLDivElement | null>(null);
@@ -97,7 +103,7 @@ export function CommandBar({ open, projectId, project, saved, savedVersion, onCl
                 <li key={i}>
                   <label>
                     <input type="checkbox" checked={!current.off.has(i)} onChange={() => { const off = new Set(current.off); if (!off.delete(i)) off.add(i); setPlan({ ...current, off }); }} />
-                    <span>{describeCommand(c, TEMPLATES)}{whyNot(c) && <span className="muted"> — {whyNot(c)}</span>}</span>
+                    <span>{describeCommand(c, TEMPLATES)}{remarkOn(c) && <span className="muted"> — {remarkOn(c)}</span>}{begins(c) && <span className="muted command-line">{begins(c)}</span>}</span>
                   </label>
                 </li>
               ))}

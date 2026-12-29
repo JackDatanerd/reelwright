@@ -1,4 +1,4 @@
-import { transcribed } from "./transcribe";
+import { lostMidCall, transcribed } from "./transcribe";
 import { LIMITS } from "@reelwright/media";
 import { MAX_ATTEMPTS, MEDIA_REFUNDED } from "./consumer";
 import { EXPORT_MAX_ATTEMPTS } from "./export";
@@ -39,7 +39,10 @@ export async function sweep(d: Deps): Promise<void> {
           const fileFault = asset?.status === "failed" && !MEDIA_REFUNDED.has(asset.error ?? "");
           if (job.kind === "process_media") await d.db.failUnfinishedAsset(job.asset_id, "timeout");
           // The run died on our side, so what was paid for it goes back (unless the transcript did arrive).
-          if (!fileFault && (job.kind !== "transcribe" || !(await transcribed(job, d)))) await refund(d, job.spend_id);
+          if (!fileFault && (job.kind !== "transcribe" || !(await transcribed(job, d)))) {
+            await refund(d, job.spend_id);
+            if (job.kind === "transcribe" && (await lostMidCall(job, d))) await d.db.updateJob(job.id, { error: "transcribe_interrupted" });
+          }
         } else if (await d.db.updateIfUnchanged("jobs", job, { status: "queued" })) await dispatch(d, { jobId: job.id });
       });
     }

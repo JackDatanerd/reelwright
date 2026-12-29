@@ -550,15 +550,22 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       // Only the code and status: a provider's error body can repeat the script.
       console.error("planner", e instanceof PlannerError ? `${e.code} ${e.status ?? ""}` : "unknown");
       const failed = e instanceof PlannerError ? e : null;
+      // Billed, or possibly billed, with no count from the provider: the input is estimated at four characters a token.
+      const estimate = () => costOf(planner, Math.ceil((prompt.system.length + prompt.user.length) / 4), 0);
       if (failed?.code === "timeout") {
-        // It may still be billed. The provider sent no count, so the input is estimated at four characters a token.
-        await finishCommand(d, id, { outcome: "timeout", ...costOf(planner, Math.ceil((prompt.system.length + prompt.user.length) / 4), 0) });
+        await finishCommand(d, id, { outcome: "timeout", ...estimate() });
         return c.json({ error: "planner_timeout" }, 504);
       }
+      if (failed?.code === "lost" || (failed?.code === "bad_response" && !failed.usage)) {
+        await finishCommand(d, id, { outcome: "provider_error", ...estimate() });
+        return c.json({ error: "planner_lost" }, 502);
+      }
       const keyRefused = failed?.status === 401 || failed?.status === 402 || failed?.status === 403;
-      const unserved = keyRefused || failed?.code === "network" || (failed?.status !== undefined && (failed.status === 429 || failed.status >= 500));
+      // Any other refusal of the request itself is the setup (a model name, a setting): nothing was done or billed.
+      const misSet = !keyRefused && failed?.code === "http" && failed.status !== undefined && failed.status < 500 && ![408, 425, 429].includes(failed.status);
+      const unserved = keyRefused || misSet || failed?.code === "network" || (failed?.status !== undefined && (failed.status === 429 || failed.status >= 500));
       await finishCommand(d, id, { outcome: unserved ? "unavailable" : "provider_error", ...(failed?.usage ? costOf(planner, failed.usage.inputTokens, failed.usage.outputTokens) : {}) });
-      return c.json({ error: keyRefused ? "planner_auth" : "planner_unavailable" }, 502);
+      return c.json({ error: keyRefused ? "planner_auth" : misSet ? "planner_setup" : "planner_unavailable" }, 502);
     }
     const usage = costOf(planner, reply.inputTokens, reply.outputTokens);
     if (reply.stopped) {

@@ -158,7 +158,11 @@ export class ScribeV3Transcriber implements Transcriber {
     for (const code of secondary) form.append("secondary_language_codes", code);
 
     let res: Response;
-    let body: string;
+    let body = "";
+    const failed = (e: unknown, code: "network" | "bad_response", what: string) => {
+      const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      return new TranscriberError(late ? "timeout" : code, `${what}: ${e instanceof Error ? e.message : String(e)}`);
+    };
     try {
       res = await this.fetchImpl(`${this.baseUrl}/v1/speech-to-text`, {
         method: "POST",
@@ -166,10 +170,13 @@ export class ScribeV3Transcriber implements Transcriber {
         body: form,
         signal: AbortSignal.timeout(req.timeoutMs ?? this.timeoutMs),
       });
+    } catch (e) { throw failed(e, "network", "Could not reach ElevenLabs"); }
+    try {
       body = await res.text();
     } catch (e) {
-      const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
-      throw new TranscriberError(late ? "timeout" : "network", `Could not reach ElevenLabs: ${e instanceof Error ? e.message : String(e)}`);
+      // A good status means the work was done, and billed: this is an answer that could not be read, never a
+      // network error that would send the audio (and pay) again. An error status still says what it says.
+      if (res.ok) throw failed(e, "bad_response", "ElevenLabs reply was cut off");
     }
 
     if (!res.ok) {

@@ -44,6 +44,8 @@ export interface Sentence {
   words: Token[];
   /** False when a clip split cuts through it: the words carry on in the next clip, or began in the one before. */
   whole: boolean;
+  /** Its words carry on in the next sentence of the list, which is in the next clip. */
+  runsOn?: true;
 }
 
 /** The same rule captions use, so "Dr." and "..." do not end one. "I." does: here it is far more often "So am I." than an initial. */
@@ -72,7 +74,7 @@ export function sentencesOf(p: Project): Sentence[] {
     const from = index.get(x.words[x.words.length - 1]!.id)!;
     const to = index.get(y.words[0]!.id)!;
     const cut = new Set([...x.clip.removed, ...y.clip.removed]);
-    if (to > from && p.tokens.slice(from + 1, to).every((t) => t.kind !== "word" || cut.has(t.id))) x.whole = y.whole = false;
+    if (to > from && p.tokens.slice(from + 1, to).every((t) => t.kind !== "word" || cut.has(t.id))) { x.whole = y.whole = false; x.runsOn = true; }
   }
   return out.map(({ closed: _c, ...s }) => s);
 }

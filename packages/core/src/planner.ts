@@ -14,8 +14,9 @@ export interface Planner {
   plan(req: PlanRequest): Promise<PlanReply>;
 }
 
+/** "lost": the provider answered well (and bills it) but the reply was cut off on the way. */
 export class PlannerError extends Error {
-  constructor(readonly code: "http" | "network" | "timeout" | "bad_response", message: string, readonly status?: number, /** Tokens the provider counted (and bills) even though there was no usable reply. */ readonly usage?: { inputTokens: number; outputTokens: number }) {
+  constructor(readonly code: "http" | "network" | "timeout" | "lost" | "bad_response", message: string, readonly status?: number, /** Tokens the provider counted (and bills) even though there was no usable reply. */ readonly usage?: { inputTokens: number; outputTokens: number }) {
     super(message);
     this.name = "PlannerError";
   }
@@ -90,7 +91,11 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
     model: opts.model,
     async plan(req) {
       let res: Response;
-      let text: string;
+      let text = "";
+      const failed = (e: unknown, code: "network" | "lost") => {
+        const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+        return new PlannerError(late ? "timeout" : code, `Could not reach ${provider}: ${e instanceof Error ? e.message : String(e)}`);
+      };
       for (let attempt = 1; ; attempt++) {
         try {
           res = await doFetch(wire.url(opts.model), {
@@ -99,10 +104,12 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
             body: JSON.stringify(wire.body(opts.model, req)),
             signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
           });
+        } catch (e) { throw failed(e, "network"); }
+        try {
           text = await res.text();
         } catch (e) {
-          const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
-          throw new PlannerError(late ? "timeout" : "network", `Could not reach ${provider}: ${e instanceof Error ? e.message : String(e)}`);
+          if (res.ok) throw failed(e, "lost");
+          text = "";
         }
         if (attempt > 1 || !BUSY.has(res.status)) break;
         await new Promise((done) => setTimeout(done, opts.retryMs ?? 1500));

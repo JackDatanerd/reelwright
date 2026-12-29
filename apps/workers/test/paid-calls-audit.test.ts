@@ -89,7 +89,7 @@ describe("a failed command", () => {
     [new PlannerError("timeout", "x"), "planner_timeout", "timeout", true],
     [new PlannerError("http", "x", 529), "planner_unavailable", "unavailable", false],
     [new PlannerError("http", "x", 401), "planner_auth", "unavailable", false],
-    [new PlannerError("http", "x", 400), "planner_unavailable", "provider_error", true],
+    [new PlannerError("http", "x", 400), "planner_setup", "unavailable", false],
   ] as const)("%o", async (error, code, outcome, counts) => {
     const { w, send } = bar(throws(error));
     expect((await send()).error).toBe(code);

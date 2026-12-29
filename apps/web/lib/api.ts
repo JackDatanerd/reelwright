@@ -136,6 +136,7 @@ export const ERROR_TEXT: Record<string, string> = {
   same_languages: "It was already transcribed with these languages. Choose others above first.",
   transcribe_timeout: "The transcription service took too long. Trying again may be charged again.",
   transcribe_quota: "The transcription account is out of credit.",
+  transcribe_interrupted: "Transcription was interrupted. Trying again may be charged again.",
   not_ready: "This clip is still being prepared. Try again in a moment.",
   network: "Network error. Check your connection and try again.",
   daily_limit: "You have reached today's limit for this. Try again tomorrow.",

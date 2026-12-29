@@ -81,7 +81,8 @@ export interface AssetRow {
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
   /** Only transcription jobs carry params (language choice). */
-  params: Partial<TranscribeParams> | Record<string, never>;
+  /** `sending`: set while the paid transcription call is under way (see transcribe.ts). */
+  params: (Partial<TranscribeParams> & { sending?: true }) | Record<string, never>;
   started_at?: string | null;
   /** The allowance event this job was paid from (transcription), to give back if we fail it. */
   spend_id?: string | null;

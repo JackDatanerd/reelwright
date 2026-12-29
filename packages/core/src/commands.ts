@@ -6,7 +6,7 @@ import { reconcileCuts } from "./anchors";
 import { duplicateClip, removeTokens, restoreTokens, takenClipIds } from "./clips";
 import { DOCUMENT_LIMITS, fitsDocument } from "./document";
 import { audioSettings, restorePause, setAudioSettings, suggestCleanup, applyCleanup } from "./cleanup";
-import { acceptHook, sentencesOf } from "./hook";
+import { acceptHook, sentencesOf, type Sentence } from "./hook";
 import { setEmphasis } from "./emphasis";
 import { setClipFx } from "./fx";
 import { setCaptionStyle } from "./caption-style";
@@ -41,7 +41,7 @@ export type Command =
   | { op: "restore_cuts"; line?: number }
   | { op: "remove_fillers"; line?: number }
   | { op: "shorten_pauses"; line?: number }
-  | { op: "set_style"; template?: string; case?: "as_typed" | "upper" | "lower" | "title"; punctuation?: "keep" | "strip" | "trim_end"; maxWords?: number; highlight?: boolean; popStress?: boolean; color?: string }
+  | { op: "set_style"; template?: string; case?: "as_typed" | "upper" | "lower" | "title" | "default"; punctuation?: "keep" | "strip" | "trim_end" | "default"; maxWords?: number; highlight?: boolean; popStress?: boolean; color?: string }
   | { op: "mark_keywords"; line: number; text: string; on?: boolean }
   | { op: "set_effect"; effect: "punch" | "whip" | "shake" | "flash"; on: boolean; line?: number }
   | { op: "set_speed"; from: number; to?: number; line?: number }
@@ -81,7 +81,7 @@ export const COMMAND_SPEC: Record<CommandName, Spec> = {
   restore_cuts: { about: "Bring back cut words and shortened pauses (no line = all lines).", required: {}, optional: { line } },
   remove_fillers: { about: "Cut um, uh, er (no line = all lines).", required: {}, optional: { line } },
   shorten_pauses: { about: "Shorten long pauses (no line = all lines).", required: {}, optional: { line } },
-  set_style: { about: "Change the caption template, letter case, punctuation, words per caption (maxWords, 0 = the template's own), highlighting of marked words, the pop on stressed words, or the colour of the word being spoken (color \"default\" = the template's own).", required: {}, optional: { template: { type: "template" }, case: oneOf("as_typed", "upper", "lower", "title"), punctuation: oneOf("keep", "strip", "trim_end"), maxWords: int(0, 8), highlight: bool, popStress: bool, color: { type: "color" } }, some: true },
+  set_style: { about: "Change the caption template, letter case, punctuation, words per caption (maxWords, 0 = the template's own), highlighting of marked words, the pop on stressed words, or the colour of the word being spoken. For case, punctuation and color, \"default\" goes back to the template's own.", required: {}, optional: { template: { type: "template" }, case: oneOf("as_typed", "upper", "lower", "title", "default"), punctuation: oneOf("keep", "strip", "trim_end", "default"), maxWords: int(0, 8), highlight: bool, popStress: bool, color: { type: "color" } }, some: true },
   mark_keywords: { about: "Highlight these exact words in a line (on false removes the highlight).", required: { line, text: phrase }, optional: { on: bool } },
   set_effect: { about: "Turn a picture effect on or off: punch (zoomed in), whip (whip-pan into the line), shake or flash on the beat. No line = all lines.", required: { effect: oneOf("punch", "whip", "shake", "flash"), on: bool }, optional: { line } },
   set_speed: { about: "Playback speed in percent, 100 is normal. `to` makes a ramp from `from` to `to`. No line = all lines.", required: { from: int(SPEED.minPct, SPEED.maxPct) }, optional: { to: int(SPEED.minPct, SPEED.maxPct), line } },
@@ -301,8 +301,8 @@ export function describeCommand(c: Command, templates: readonly CommandTemplate[
     case "set_style": {
       const parts = [
         c.template ? `template ${templates.find((t) => t.id === c.template)?.name ?? c.template}` : "",
-        c.case ? `case: ${c.case.replace("_", " ")}` : "",
-        c.punctuation ? `punctuation: ${c.punctuation.replace("_", " ")}` : "",
+        c.case ? `case: ${c.case === "default" ? "the template's own" : c.case.replace("_", " ")}` : "",
+        c.punctuation ? `punctuation: ${c.punctuation === "default" ? "the template's own" : c.punctuation.replace("_", " ")}` : "",
         c.maxWords !== undefined ? (c.maxWords ? `${c.maxWords} word${c.maxWords === 1 ? "" : "s"} per caption` : "the template's own words per caption") : "",
         c.highlight !== undefined ? `highlighting ${c.highlight ? "on" : "off"}` : "",
         c.popStress !== undefined ? `pop on stressed words ${c.popStress ? "on" : "off"}` : "",
@@ -324,7 +324,7 @@ export function describeCommand(c: Command, templates: readonly CommandTemplate[
 /** Structural changes run after the others, so that line numbers keep meaning what the model saw. */
 const ORDER: Partial<Record<CommandName, number>> = { delete_line: 1, move_line: 2, duplicate_line: 3, start_with: 4, split_line: 5, add_sound: 6 };
 
-export interface CommandOutcome { command: Command; changed: boolean; /** Why this one did nothing. */ why?: string }
+export interface CommandOutcome { command: Command; changed: boolean; /** Why this one did nothing. */ why?: string; /** What it left undone, or what keeps it from showing. */ note?: string }
 export interface AppliedPlan { project: Project; changed: boolean; outcomes: CommandOutcome[] }
 
 /**
@@ -344,20 +344,23 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
     cur = reconcileCuts(before, r.project);
     const changed = JSON.stringify(cur) !== JSON.stringify(before);
     if (!changed) cur = before;
-    outcomes[i] = { command: operations[i]!, changed, ...(changed ? {} : { why: r.why ?? "Already like that." }) };
+    outcomes[i] = { command: operations[i]!, changed, ...(changed ? (r.note ? { note: r.note } : {}) : { why: r.why ?? "Already like that." }) };
   }
+  // Judged at the end: the same plan may turn highlighting on or off.
+  if (cur.captionStyle.highlight === false) for (const o of outcomes) if (o.command.op === "mark_keywords" && o.command.on !== false) o.note = HIGHLIGHT_OFF;
   return cur === p ? { project: p, changed: false, outcomes } : { project: { ...cur, version: p.version + 1 }, changed: true, outcomes };
 }
 
 const GONE = "That line was deleted by an earlier change.";
+const HIGHLIGHT_OFF = "Highlighting is off, so this will not show until it is turned on.";
 
 /** The saved style with a set_style applied. A choice that goes back to the template's own is removed, not stored. */
 function styleAfter(style: Record<string, unknown>, c: Extract<Command, { op: "set_style" }>): Record<string, unknown> {
   const next: Record<string, unknown> = { ...style };
   if (c.template) next.templateId = c.template;
-  if (c.case) next.case = c.case;
-  if (c.punctuation) next.punctuation = c.punctuation;
   const put = (key: string, value: unknown) => { if (value === undefined) delete next[key]; else next[key] = value; };
+  if (c.case) put("case", c.case === "default" ? undefined : c.case);
+  if (c.punctuation) put("punctuation", c.punctuation === "default" ? undefined : c.punctuation);
   if (c.maxWords !== undefined) put("maxWords", c.maxWords || undefined);
   if (c.highlight !== undefined) put("highlight", c.highlight ? undefined : false);
   if (c.popStress !== undefined) put("popStress", c.popStress || undefined);
@@ -388,7 +391,18 @@ function cutAfter(p: Project, pieces: readonly Clip[], words: readonly Token[]):
   return undefined;
 }
 
-function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map<string, Set<string>>): { project: Project; why?: string } {
+/** The whole of the sentence `at` belongs to: one part, or several where lines were split in the middle of it. */
+function wholeSentence(all: readonly Sentence[], at: number): Sentence[] {
+  let a = at, b = at;
+  while (a > 0 && all[a - 1]!.runsOn) a--;
+  while (all[b]!.runsOn) b++;
+  return all.slice(a, b + 1);
+}
+
+/** The words of the video in the order they are heard. */
+const heardOrder = (p: Project): string => sentencesOf(p).flatMap((s) => s.words.map((w) => w.id)).join(" ");
+
+function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map<string, Set<string>>): { project: Project; why?: string; note?: string } {
   const none = (why: string) => ({ project: p, why });
   const target = "line" in c && c.line !== undefined ? lines[c.line - 1] : undefined;
   const has = (id: string) => p.sequence.some((x) => x.id === id);
@@ -424,11 +438,17 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
     case "move_line": return { project: reorderClip(p, target!.clip.id, Math.min(c.to - 1, p.sequence.length - 1)).project };
     case "start_with": {
       const want = new Set(matched(c.text).map((t) => t.id));
-      const s = sentencesOf(p).find((x) => piece(x.clip.id) && x.words.some((w) => want.has(w.id)));
-      if (!s) return none("Those words were cut by an earlier change.");
-      const r = acceptHook(p, { clipId: s.clip.id, firstTokenId: s.words[0]!.id, lastTokenId: s.words[s.words.length - 1]!.id });
-      if (r.changed) return { project: r.project };
-      return none(r.note === "already_first" ? "That sentence already opens the video." : "That sentence cannot be moved cleanly because of a cut next to it.");
+      const all = sentencesOf(p);
+      const at = all.findIndex((x) => piece(x.clip.id) && x.words.some((w) => want.has(w.id)));
+      if (at < 0) return none("Those words were cut by an earlier change.");
+      // Every part of it, last first, so that they end up at the start in the order they are said.
+      let next = p;
+      for (const part of wholeSentence(all, at).reverse()) {
+        const r = acceptHook(next, { clipId: part.clip.id, firstTokenId: part.words[0]!.id, lastTokenId: part.words[part.words.length - 1]!.id });
+        if (r.changed) next = r.project;
+        else if (r.note !== "already_first") return none("That sentence cannot be moved cleanly because of a cut next to it.");
+      }
+      return heardOrder(next) === heardOrder(p) ? none("That sentence already opens the video.") : { project: next };
     }
     case "label_line": return { project: setLabels(p, { [target!.clip.id]: c.label }).project };
     case "restore_cuts": return each((q, id) => {
@@ -444,7 +464,8 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
         : suggestCleanup(p, new Set(all.filter((s) => s.kind === "filler").map((s) => s.id))).filter((s) => s.kind === "pause");
       const here = found.filter((s) => ids.includes(s.clipId));
       const chosen = here.filter((s) => !s.estimated);
-      return chosen.length ? { project: applyCleanup(p, chosen) }
+      const left = here.length - chosen.length;
+      return chosen.length ? { project: applyCleanup(p, chosen), ...(left ? { note: `${left} with estimated times ${left === 1 ? "was" : "were"} left. Tick ${left === 1 ? "it" : "them"} under Clean up.` } : {}) }
         : none(here.length ? "Those times are estimated, so nothing is cut automatically. Tick them under Clean up." : c.op === "remove_fillers" ? "No fillers found." : "No long pauses found.");
     }
     case "set_style": return {

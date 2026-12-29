@@ -43,6 +43,9 @@ export interface FxSpan {
   whip?: true;
   shake?: number[];
   flash?: number[];
+  /** A trigger that fired in the line before and is still running as this one starts (the sound runs straight on). */
+  shakeFrom?: number;
+  flashFrom?: number;
 }
 
 /** The last value <= t in an ascending list. */
@@ -60,7 +63,7 @@ export function fxAt(spans: readonly FxSpan[], t: number): Fx {
   const out: Fx = { ...NO_FX };
   if (s.punch) out.zoom = FX.punchZoom;
 
-  const shook = s.shake ? lastAtOrBefore(s.shake, t) : null;
+  const shook = (s.shake ? lastAtOrBefore(s.shake, t) : null) ?? s.shakeFrom ?? null;
   if (shook !== null && t - shook < FX.shakeMs) {
     const u = (t - shook) / FX.shakeMs;
     const a = FX.shakeShift * (1 - u);
@@ -68,7 +71,7 @@ export function fxAt(spans: readonly FxSpan[], t: number): Fx {
     out.dy += 0.6 * a * Math.sin(2 * Math.PI * 4 * u);
     out.zoom *= 1 + 2 * a; // enough that the shift never shows an edge
   }
-  const lit = s.flash ? lastAtOrBefore(s.flash, t) : null;
+  const lit = (s.flash ? lastAtOrBefore(s.flash, t) : null) ?? s.flashFrom ?? null;
   if (lit !== null && t - lit < FX.flashMs) out.flash = FX.flashAlpha * (1 - (t - lit) / FX.flashMs);
 
   // Whip-pan: in at the start of this clip, out at its end when the next one whips in.
@@ -100,6 +103,14 @@ export function fxSpans(p: Project, tm: TimeMap = createTimeMap(p)): FxSpan[] {
   const triggers = p.music?.triggers;
   // The flash limit holds across clips too, so it is applied once, over the whole timeline.
   let lastFlash = -Infinity;
+  let lastShake = -Infinity;
+  /** Where the run of lines that follow on from each other began. */
+  let runStart = 0;
+  const position = new Map(p.tokens.map((t, i) => [t.id, i]));
+  const runsOn = (c: Clip, index: number) => {
+    const prev = p.sequence[index - 1];
+    return prev !== undefined && prev.assetId === c.assetId && position.get(prev.lastTokenId)! + 1 === position.get(c.firstTokenId)!;
+  };
   return p.sequence.map((c, index) => {
     const start = tm.clipStart(c.id), end = tm.clipEnd(c.id);
     const fx: ClipFx = c.fx ?? {};
@@ -107,7 +118,16 @@ export function fxSpans(p: Project, tm: TimeMap = createTimeMap(p)): FxSpan[] {
     if (fx.punch) span.punch = true;
     if (fx.whip && index > 0) span.whip = true; // nothing to whip from at the very start
     const times = (on: "beat" | "hit") => (on === "beat" ? triggers?.beats : triggers?.hits) ?? [];
-    if (fx.shake) { const at = within(times(fx.shake), start, end, FX.shakeMs); if (at.length) span.shake = at; }
+    const before = p.sequence[index - 1]?.fx;
+    const carries = runsOn(c, index);
+    if (!carries) runStart = start;
+    if (!carries || before?.shake !== fx.shake) lastShake = -Infinity;
+    if (fx.shake) {
+      if (start - lastShake < FX.shakeMs) span.shakeFrom = lastShake;
+      const at = within(times(fx.shake).filter((t) => t - lastShake >= FX.shakeMs), start, end, FX.shakeMs);
+      if (at.length) { span.shake = at; lastShake = at[at.length - 1]!; }
+    }
+    if (carries && fx.flash && before?.flash === fx.flash && lastFlash >= runStart && start - lastFlash < FX.flashMs) span.flashFrom = lastFlash;
     if (fx.flash) {
       const at = within(times(fx.flash).filter((t) => t - lastFlash >= FX.flashGapMs), start, end, FX.flashGapMs);
       if (at.length) { span.flash = at; lastFlash = at[at.length - 1]!; }

@@ -18,16 +18,25 @@ export interface Cut {
   clipId: string;
   /** The last word heard before the cut; null when the piece before it holds no word (then it cannot be nudged). */
   wordId: string | null;
+  /**
+   * The word a sound on this cut is named by: `wordId`, or, when the piece holds no word (a pause split into its own
+   * line), the last word of the sound that runs straight into it from the line before.
+   */
+  anchor: string | null;
   /** Source ms where the piece before the cut ends. */
   srcEnd: number;
 }
 
 export function cutsOf(tm: TimeMap, p: Project): Cut[] {
   const out: Cut[] = [];
+  let carried: string | null = null;
   for (let i = 0; i + 1 < tm.segments.length; i++) {
-    const a = tm.segments[i]!, b = tm.segments[i + 1]!;
+    const a = tm.segments[i]!, b = tm.segments[i + 1]!, prev = tm.segments[i - 1];
+    const wordId = lastWordIn(p, a.clipId, a.srcStart, a.srcEnd)?.id ?? null;
+    const runsOn = prev !== undefined && prev.clipId !== a.clipId && prev.assetId === a.assetId && prev.srcEnd === a.srcStart;
+    carried = wordId ?? (runsOn ? carried : null);
     if (a.assetId === b.assetId && a.srcEnd === b.srcStart) continue;
-    out.push({ at: b.tlStart, clipId: a.clipId, wordId: lastWordIn(p, a.clipId, a.srcStart, a.srcEnd)?.id ?? null, srcEnd: a.srcEnd });
+    out.push({ at: b.tlStart, clipId: a.clipId, wordId, anchor: carried, srcEnd: a.srcEnd });
   }
   return out;
 }

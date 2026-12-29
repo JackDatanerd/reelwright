@@ -225,10 +225,14 @@ function joinReaches(p: Project, played: Array<Array<[number, number]>>): void {
     if (a.spanEnd !== undefined && last[1] === a.spanEnd) {
       const own = p.tokens.find((t) => t.id === a.lastTokenId)!.end;
       if (first[0] >= own && first[0] < last[1] && first[0] > last[0]) last[1] = first[0];
+      // The whole piece is heard again at the start of the next line (the word before it was cut): it is not played twice.
+      else if (first[0] >= own && first[0] === last[0] && first[1] >= last[1]) played[i]!.pop();
     }
     if (b.spanStart !== undefined && first[0] === b.spanStart) {
       const own = p.tokens.find((t) => t.id === b.firstTokenId)!.start;
       if (last[1] <= own && last[1] > first[0] && last[1] < first[1]) first[0] = last[1];
+      // The same from the other side.
+      else if (last[1] <= own && last[1] >= first[1] && last[0] <= first[0]) played[i + 1]!.shift();
     }
   }
 }

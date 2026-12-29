@@ -28,7 +28,8 @@ function wordsOf(p: Project, firstId: string, lastId: string): string {
   const a = p.tokens.findIndex((t) => t.id === firstId);
   const b = p.tokens.findIndex((t) => t.id === lastId);
   const words = p.tokens.slice(a, b + 1).flatMap((t) => (t.kind === "word" ? [t.text ?? ""] : []));
-  if (!words.length) return "a silent shot";
+  // A piece on pauses only is what a split leaves; a line with no words at all is a silent shot.
+  if (!words.length) return p.tokens.slice(a, b + 1).some((t) => t.kind === "gap") && p.tokens.some((t) => t.kind === "word" && t.assetId === p.tokens[a]!.assetId) ? "a pause" : "a silent shot";
   return words.length > 6 ? `${words.slice(0, 3).join(" ")} … ${words.slice(-2).join(" ")}` : words.join(" ");
 }
 

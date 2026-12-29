@@ -88,19 +88,34 @@ export function overlaySpans(p: Project, tm: TimeMap = createTimeMap(p)): Overla
       let end: number;
       let firstWord = -1;
       let lastWord = -1;
+      // A piece made for pauses (what a split leaves) starts and ends on one, and any word inside it is a cut word of this
+      // line. Anything else was put on words: with those cut or trimmed away, it stays hidden.
+      const onPausesOnly = () => {
+        const from = idx.get(o.firstTokenId)!, to = idx.get(o.lastTokenId)!;
+        return p.tokens[from]!.kind === "gap" && p.tokens[to]!.kind === "gap" && p.tokens.slice(from, to + 1).every((t, n) => t.kind === "gap" || (from + n >= a && from + n <= b));
+      };
       if (words.length === 0) {
-        // A silent shot: there are no words to hold on to, so the tokens themselves decide.
+        // A silent shot: there are no words to hold on to, so the tokens themselves decide. B-roll that sits on words
+        // (all of them cut) stays hidden.
+        if (!onPausesOnly()) continue;
         start = o.fromStart ? clipStart : at(pieces, p.tokens[x]!.start);
         end = o.toEnd ? clipEnd : at(pieces, p.tokens[y]!.end);
       } else {
         const held = words.map((i, n) => ({ i, n })).filter((w) => w.i >= x && w.i <= y);
-        if (!held.length) continue;
-        firstWord = held[0]!.n;
-        lastWord = held[held.length - 1]!.n;
-        start = o.fromStart && firstWord === 0 ? clipStart : at(pieces, p.tokens[words[firstWord]!]!.start);
-        end = o.toEnd && lastWord === words.length - 1 ? clipEnd : at(pieces, p.tokens[words[lastWord]!]!.end);
+        if (held.length) {
+          firstWord = held[0]!.n;
+          lastWord = held[held.length - 1]!.n;
+          start = o.fromStart && firstWord === 0 ? clipStart : at(pieces, p.tokens[words[firstWord]!]!.start);
+          end = o.toEnd && lastWord === words.length - 1 ? clipEnd : at(pieces, p.tokens[words[lastWord]!]!.end);
+        } else {
+          // B-roll on pauses only, at an edge of the line (what a split leaves): it covers the lead-in or the tail.
+          const pausesOnly = onPausesOnly();
+          if (pausesOnly && o.fromStart && y < words[0]!) { start = clipStart; end = at(pieces, p.tokens[words[0]!]!.start); }
+          else if (pausesOnly && o.toEnd && x > words[words.length - 1]!) { start = at(pieces, p.tokens[words[words.length - 1]!]!.end); end = clipEnd; }
+          else continue;
+        }
       }
-      if (prev && firstWord >= 0 && firstWord === prev.lastWord + 1) prev.span.end = start;
+      if (prev && prev.lastWord >= 0 && firstWord >= 0 && firstWord === prev.lastWord + 1) prev.span.end = start;
       if (prev) start = Math.max(start, prev.span.end);
       if (end <= start) continue;
       const span: OverlaySpan = { id: o.id, clipId: clip.id, assetId: o.assetId, start, end, srcStart: o.srcStartMs, ...(o.fit ? { fit: true as const } : {}) };
@@ -209,33 +224,110 @@ export function updateOverlay(p: Project, id: string, change: { srcStartMs?: num
 }
 
 /**
- * The B-roll after `clip` was split so that token `k` starts the clip `newId`. What showed stays showing: a piece
- * that ran across the split becomes two, and the second starts in its video where the first stops (`newStart` is
- * where the new clip begins on the timeline). Null = that would be more pieces than a project can hold.
+ * The B-roll after `clip` was split (giving `after`) so that token `k` starts the clip `newId`. What showed stays
+ * showing and nothing else starts to: a piece that ran across the split becomes two, and the second starts in its video
+ * where the first stops. A half can be covered without holding any of the piece's words (it shows over a pause); that
+ * half's piece is put on the pause itself. Null = that would be more pieces than a project can hold.
  */
-export function splitOverlays(before: Project, clip: Clip, k: number, newId: string, newStart: number): Overlay[] | null {
+export function splitOverlays(before: Project, after: Project, clip: Clip, k: number, newId: string): Overlay[] | null {
   const list = before.overlays ?? [];
   const idx = indexOfTokens(before);
   const spans = overlaySpans(before);
+  const tm = createTimeMap(after);
+  const newStart = tm.clipStart(newId);
   const used = new Set(list.map((o) => o.id));
+  const cut = new Set(clip.removed);
+  const a = idx.get(clip.firstTokenId)!, b = idx.get(clip.lastTokenId)!;
+  const heard = (i: number) => before.tokens[i]!.kind === "word" && !cut.has(before.tokens[i]!.id);
+  const pause = (i: number) => before.tokens[i]!.kind === "gap";
+  const positions = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, n) => from + n);
   const out: Overlay[] = [];
+  /** Pieces that showed nothing: they give way if a piece that did show needs their pause. */
+  const unshown = new Set<Overlay>();
+  /** Pauses that now carry a piece of their own. */
+  const onPause = new Set<number>();
   for (const o of list) {
     if (o.clipId !== clip.id) { out.push(o); continue; }
     const span = spans.find((s) => s.id === o.id);
-    // Did it show up to the split, and from it? Then it must still reach the new edge between the two lines.
-    const upTo = span !== undefined && span.end >= newStart;
-    const from = span !== undefined && span.start <= newStart;
+    const x = idx.get(o.firstTokenId)!, y = idx.get(o.lastTokenId)!;
     const later = span ? Math.max(0, newStart - span.start) : 0;
-    const marked = (piece: Overlay, fromStart: boolean, toEnd: boolean): Overlay => {
-      const { fromStart: _a, toEnd: _b, ...rest } = piece;
-      return { ...rest, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}) };
-    };
-    if (idx.get(o.lastTokenId)! < k) { out.push(marked(o, o.fromStart === true, span ? upTo : o.toEnd === true)); continue; }
-    if (idx.get(o.firstTokenId)! >= k) { out.push(marked({ ...o, clipId: newId, srcStartMs: startWithin(o.srcStartMs + later) }, span ? from : o.fromStart === true, o.toEnd === true)); continue; }
-    out.push(marked({ ...o, lastTokenId: before.tokens[k - 1]!.id }, o.fromStart === true, upTo));
-    out.push(marked({ ...o, id: freeOverlayId(used, o.id), clipId: newId, firstTokenId: before.tokens[k]!.id, srcStartMs: startWithin(o.srcStartMs + later) }, from, o.toEnd === true));
+    let first = true;
+    for (const second of [false, true]) {
+      const [from, to] = second ? [k, b] : [a, k - 1];
+      // The part of the piece's words (and hidden words beyond the clip's edges) that falls to this half.
+      const lo = second ? Math.max(x, k) : x, hi = second ? y : Math.min(y, k - 1);
+      const id = second ? newId : clip.id;
+      // Timeline times in the two projects can differ by a rounded millisecond at another speed.
+      const shows = span !== undefined && (second ? span.end > newStart + 1 : span.start < newStart - 1);
+      const words = positions(from, to).filter(heard);
+      let anchor: [number, number] | null = lo <= hi ? [lo, hi] : null;
+      // A mark at the split only for a piece that showed there.
+      let fromStart = second ? (span ? shows && span.start <= newStart + 1 : lo === x && o.fromStart === true) : o.fromStart === true;
+      let toEnd = second ? o.toEnd === true : (span ? span.end >= newStart - 1 && (shows || span.start < newStart) : hi === y && o.toEnd === true);
+      if (shows && !positions(Math.max(lo, from), Math.min(hi, to)).some(heard)) {
+        // Covered, but on none of its words: hang the piece on a pause of this half. Where the piece has tokens here, it is
+        // the lead-in or the tail according to where they are; where it has none, it reaches in from the other half.
+        const tail = lo <= hi ? words.length > 0 && lo > words[words.length - 1]! : !second;
+        const region = !words.length ? positions(from, to) : tail ? positions(words[words.length - 1]! + 1, to) : positions(from, words[0]! - 1);
+        // A pause at the edge of another piece's range is free to take: that piece goes by its words.
+        const taken = (i: number) => list.some((p) => {
+          if (p === o || p.clipId !== clip.id || !spans.some((s) => s.id === p.id)) return false;
+          const held = positions(Math.max(a, idx.get(p.firstTokenId)!), Math.min(b, idx.get(p.lastTokenId)!)).filter(heard);
+          return held.length ? held[0]! <= i && held[held.length - 1]! >= i : idx.get(p.firstTokenId)! <= i && idx.get(p.lastTokenId)! >= i;
+        });
+        const free = region.filter((i) => pause(i) && !taken(i));
+        const at = free.find((i) => i >= lo && i <= hi) ?? free[0];
+        if (at !== undefined) {
+          anchor = [at, at];
+          onPause.add(at);
+          fromStart = span.start <= (second ? newStart : tm.clipStart(id)) + 1;
+          toEnd = span.end >= (second ? tm.clipEnd(id) : newStart) - 1;
+        }
+      } else if (!shows && anchor && pause(anchor[0]) && pause(anchor[1]) && !positions(anchor[0], anchor[1]).some(heard)) {
+        anchor = null; // it showed nothing here, and a pause that ends up at the edge of a line would start showing it
+      }
+      if (!anchor) continue;
+      const own = positions(Math.max(anchor[0], from), Math.min(anchor[1], to)).filter(heard);
+      const edge = (i: number, side: "start" | "end") => tm.toTimeline(id, before.tokens[i]![side], side);
+      if (!second && toEnd && own.length && !(o.toEnd === true && y < k)) {
+        const end = edge(own[own.length - 1]!, "end");
+        if (end !== null && end >= newStart - 1) toEnd = false;
+      }
+      if (second && fromStart && own.length && !(o.fromStart === true && x >= k)) {
+        const start = edge(own[0]!, "start");
+        if (start !== null && start <= newStart + 1) fromStart = false;
+      }
+      const { fromStart: _a, toEnd: _b, ...rest } = o;
+      const piece: Overlay = {
+        ...rest,
+        id: first ? o.id : freeOverlayId(used, o.id),
+        clipId: id,
+        firstTokenId: before.tokens[anchor[0]]!.id,
+        lastTokenId: before.tokens[anchor[1]]!.id,
+        srcStartMs: second ? startWithin(o.srcStartMs + later) : o.srcStartMs,
+        ...(fromStart ? { fromStart: true as const } : {}),
+        ...(toEnd ? { toEnd: true as const } : {}),
+      };
+      if (!span) unshown.add(piece);
+      out.push(piece);
+      first = false;
+    }
   }
-  return out.length > MAX_OVERLAYS ? null : out;
+  // Another piece whose range ran over such a pause gives it up: it starts or ends on the token past it.
+  for (const at of onPause) {
+    const own = out.find((p) => p.clipId !== undefined && idx.get(p.firstTokenId) === at && idx.get(p.lastTokenId) === at);
+    for (let n = 0; own && n < out.length; n++) {
+      const p = out[n]!;
+      const from = idx.get(p.firstTokenId)!, to = idx.get(p.lastTokenId)!;
+      if (p === own || p.clipId !== own.clipId || from > at || to < at || from === to) continue;
+      const rest = positions(from, at - 1).some(heard) ? { ...p, lastTokenId: before.tokens[at - 1]!.id } : { ...p, firstTokenId: before.tokens[at + 1]!.id };
+      if (unshown.delete(p)) unshown.add(rest);
+      out[n] = rest;
+    }
+  }
+  const meets = (p: Overlay, q: Overlay) => p.clipId === q.clipId && idx.get(p.firstTokenId)! <= idx.get(q.lastTokenId)! && idx.get(p.lastTokenId)! >= idx.get(q.firstTokenId)!;
+  const kept = out.filter((p) => !unshown.has(p) || !out.some((q) => !unshown.has(q) && meets(p, q)));
+  return kept.length > MAX_OVERLAYS ? null : kept;
 }
 
 /** The B-roll after a clip was copied: the copy gets its own (as many as still fit). */

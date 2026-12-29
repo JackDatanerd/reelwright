@@ -6,7 +6,7 @@ import type { CaptionOptions } from "./chunker";
 import { audioSettings } from "./cleanup";
 import { brandedStyle, endCardSpec, parseEndCard, type EndCardSpec } from "./brand";
 import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
-import { TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
+import { FX, TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
 import { createTimeMap, playsStraightOn } from "./timemap";
 import { MAX_SFX, SFX_GAIN_DB, SFX_MAX_MS, isBuiltinSfx, placeSfx, type BuiltinSfx } from "./sfx";
 import { outputMs, speedAt, speedProblem, type SpeedKey } from "./speed";
@@ -305,6 +305,12 @@ function parsePlanFx(raw: unknown, total: number): FxSpan[] | string {
       if (v === undefined) continue;
       if (!Array.isArray(v) || (triggers += v.length) > 2 * TRIGGER_LIMIT || !v.every((t, k) => isMs(t) && t >= (s.start as number) && t < (s.end as number) && (k === 0 || t > (v[k - 1] as number)))) return `fx[${i}].${key} is invalid`;
       span[key] = [...(v as number[])];
+    }
+    for (const [key, lasts] of [["shakeFrom", FX.shakeMs], ["flashFrom", FX.flashMs]] as const) {
+      const v = s[key];
+      if (v === undefined) continue;
+      if (!isMs(v) || v >= (s.start as number) || (s.start as number) - v >= lasts) return `fx[${i}].${key} is invalid`;
+      span[key] = v;
     }
     out.push(span);
     prevEnd = s.end;

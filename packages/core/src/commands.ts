@@ -386,7 +386,7 @@ function cutAfter(p: Project, pieces: readonly Clip[], words: readonly Token[]):
   for (let i = words.length - 1; i >= 0; i--) {
     const id = words[i]!.id;
     const holds = pieces.find((clip) => !clip.removed.includes(id) && tm.segments.some((s) => s.clipId === clip.id && words[i]!.start >= s.srcStart && words[i]!.start < s.srcEnd && words[i]!.assetId === s.assetId));
-    if (holds) return cuts.find((x) => x.clipId === holds.id && x.wordId !== null && x.at === tm.clipEnd(holds.id));
+    if (holds) return cuts.find((x) => x.clipId === holds.id && x.anchor !== null && x.at === tm.clipEnd(holds.id));
   }
   return undefined;
 }
@@ -485,7 +485,7 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
       }
       const cut = cutAfter(p, p.sequence.filter((clip) => piece(clip.id)), target!.words);
       if (!cut) return none("There is no cut after that line: it ends the video or runs straight on into what follows.");
-      const r = addSfx(p, { builtin: c.sound }, [{ on: "cut", clipId: cut.clipId, wordId: cut.wordId! }]);
+      const r = addSfx(p, { builtin: c.sound }, [{ on: "cut", clipId: cut.clipId, wordId: cut.anchor! }]);
       return r.changed ? { project: r.project } : none("That sound is already there, or there is no room for more.");
     }
     case "remove_sounds": {

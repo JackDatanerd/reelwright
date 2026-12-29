@@ -834,7 +834,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const cutChoices = useMemo((): CutChoice[] => {
     if (!shownProject || raw || !derived.timeMap) return [];
     const word = new Map(shownProject.tokens.map((t) => [t.id, t.text ?? ""]));
-    return cutsOf(derived.timeMap, shownProject).flatMap((c) => (c.wordId ? [{ clipId: c.clipId, wordId: c.wordId, atMs: c.at, word: word.get(c.wordId) ?? "" }] : []));
+    return cutsOf(derived.timeMap, shownProject).flatMap((c) => (c.anchor ? [{ clipId: c.clipId, wordId: c.anchor, atMs: c.at, word: word.get(c.anchor) ?? "" }] : []));
   }, [shownProject, raw, derived.timeMap]);
   const total = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
   const nearest = beats ? nearestBeat(beats, player.timelineMs) : null;

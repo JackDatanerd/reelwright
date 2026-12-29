@@ -140,7 +140,7 @@ export function placeSfx(p: Project, tm: TimeMap = createTimeMap(p)): { placed: 
       else lost.push(sfx);
       continue;
     }
-    const c = cuts.find((c) => c.clipId === a.clipId && c.wordId === a.wordId);
+    const c = cuts.find((c) => c.clipId === a.clipId && c.anchor === a.wordId);
     if (c) placed.push({ sfx, atMs: c.at, cut: true });
     else lost.push(sfx);
   }
@@ -238,7 +238,7 @@ export function addSfx(p: Project, sound: NewSound, anchors: readonly SfxAnchor[
   const used = new Set(list.map((s) => s.id));
   let added = 0, taken = 0;
   for (const anchor of anchors) {
-    const there = anchor.on === "start" ? tm.duration > 0 : anchor.on === "beat" ? Number.isInteger(anchor.atMs) && anchor.atMs >= 0 && anchor.atMs < tm.duration : cuts.some((c) => c.clipId === anchor.clipId && c.wordId === anchor.wordId);
+    const there = anchor.on === "start" ? tm.duration > 0 : anchor.on === "beat" ? Number.isInteger(anchor.atMs) && anchor.atMs >= 0 && anchor.atMs < tm.duration : cuts.some((c) => c.clipId === anchor.clipId && c.anchor === anchor.wordId);
     if (!there) return same(p, "bad_mark");
     if (list.some((s) => sfxKey(s) === sfxKey(source) && sameAnchor(s.anchor, anchor))) { taken++; continue; }
     if (list.length >= MAX_SFX) return same(p, "too_many");
@@ -275,20 +275,37 @@ export function updateSfx(p: Project, id: string, change: { gainDb?: number; hit
   }));
 }
 
-/** After `clip` was split so that token `k` starts the clip `newId`: a sound on a cut goes with the word it hangs on. */
-export function splitSfx(before: Project, clip: Clip, k: number, newId: string): Sfx[] {
+/**
+ * The sounds after `clip` was split so that token `k` starts the clip `newId`. A sound on a cut goes with the cut, to
+ * whichever half now holds it: that need not be the half of the word it was named by.
+ */
+export function splitSfx(before: Project, after: Project, clip: Clip, k: number, newId: string): Sfx[] {
+  const list = before.sfx ?? [];
+  if (!list.some((s) => s.anchor.on === "cut" && s.anchor.clipId === clip.id)) return [...list];
   const index = new Map(before.tokens.map((t, i) => [t.id, i]));
-  return (before.sfx ?? []).map((s) =>
-    s.anchor.on === "cut" && s.anchor.clipId === clip.id && index.get(s.anchor.wordId)! >= k ? { ...s, anchor: { ...s.anchor, clipId: newId } } : s);
+  const was = cutsOf(createTimeMap(before), before);
+  const is = cutsOf(createTimeMap(after), after);
+  return list.map((s) => {
+    const a = s.anchor;
+    if (a.on !== "cut" || a.clipId !== clip.id) return s;
+    const old = was.find((c) => c.clipId === clip.id && c.anchor === a.wordId);
+    const now = old && is.find((c) => (c.clipId === clip.id || c.clipId === newId) && c.srcEnd === old.srcEnd);
+    if (now?.anchor) return { ...s, anchor: { ...a, clipId: now.clipId, wordId: now.anchor } };
+    // Not on a cut now: it stays with its word.
+    return index.get(a.wordId)! >= k ? { ...s, anchor: { ...a, clipId: newId } } : s;
+  });
 }
 
 /** "Use this line again": the copy's cuts get the same sounds, as far as the project has room. */
 export function copySfx(p: Project, clipId: string, newId: string): Project {
   const list = p.sfx ?? [];
   const used = new Set(list.map((s) => s.id));
+  const clip = p.sequence.find((c) => c.id === clipId);
+  const index = new Map(p.tokens.map((t, i) => [t.id, i]));
+  const own = (word: string) => clip !== undefined && index.get(word)! >= index.get(clip.firstTokenId)! && index.get(word)! <= index.get(clip.lastTokenId)!;
   const copies: Sfx[] = [];
   for (const s of list) {
-    if (s.anchor.on !== "cut" || s.anchor.clipId !== clipId || list.length + copies.length >= MAX_SFX) continue;
+    if (s.anchor.on !== "cut" || s.anchor.clipId !== clipId || !own(s.anchor.wordId) || list.length + copies.length >= MAX_SFX) continue;
     const id = freeId(used);
     used.add(id);
     copies.push({ ...s, id, anchor: { ...s.anchor, clipId: newId } });

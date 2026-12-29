@@ -213,17 +213,18 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
     }
     first = withoutKeys(first, ["tightened", "spanEnd", "reframe", "reframeAt"]);
     second = withoutKeys(second, ["tightened", "spanStart", "reframe", "reframeAt"]);
-    const keyAt = Math.min(end, start);
+    // Both halves follow the path the whole clip had. A key is added on the line where each half stops or starts: the two
+    // differ when a half reaches into a cut.
+    const halves = (keys: readonly ReframeKey[]) => [splitKeys(keys, end)[0], splitKeys(keys, start)[1]] as const;
     if (baseClip.reframe) {
-      // Both halves follow the path the whole clip had (a key is added on the line at the split).
-      const [k1, k2] = splitKeys(baseClip.reframe.keys, keyAt);
+      const [k1, k2] = halves(baseClip.reframe.keys);
       first.reframe = { keys: k1 };
       second.reframe = { keys: k2 };
     }
     for (const ratio of OTHER_RATIOS) {
       const framing = baseClip.reframeAt?.[ratio];
       if (framing === undefined) continue;
-      const [a, b] = framing === "fit" ? (["fit", "fit"] as const) : splitKeys(framing.keys, keyAt).map((keys) => ({ keys }));
+      const [a, b] = framing === "fit" ? (["fit", "fit"] as const) : halves(framing.keys).map((keys) => ({ keys }));
       first.reframeAt = { ...first.reframeAt, [ratio]: a! };
       second.reframeAt = { ...second.reframeAt, [ratio]: b! };
     }
@@ -247,10 +248,10 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
       assertValidProject(candidate);
       const after = mergedSpans(createTimeMap(candidate), [clipId, newClipId]);
       if (JSON.stringify(after) !== JSON.stringify(before)) continue;
-      const sounds = withSfx(splitCover(candidate, clip, k, newClipId), splitSfx(base, clip, k, newClipId));
+      const sounds = withSfx(splitCover(candidate, clip, k, newClipId), splitSfx(base, candidate, clip, k, newClipId));
       if (!base.overlays) return { project: sounds, changed: true };
       // Session 21: B-roll across the split becomes two pieces that carry on into each other.
-      const overlays = splitOverlays(base, clip, k, newClipId, createTimeMap(candidate).clipStart(newClipId));
+      const overlays = splitOverlays(base, candidate, clip, k, newClipId);
       if (overlays === null) return same(p, "broll_full");
       return { project: withOverlays(sounds, overlays), changed: true };
     } catch (e) {
@@ -591,7 +592,9 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
   for (const ratio of OTHER_RATIOS) {
     const f = x.reframeAt?.[ratio], g = y.reframeAt?.[ratio];
     if (f === undefined && g === undefined) continue;
-    if (f === "fit" && g === "fit") { next.reframeAt = { ...next.reframeAt, [ratio]: "fit" }; continue; }
+    // With no 9:16 crop to follow, a ratio that is not set shows the whole picture, as "fit" does.
+    const whole = (v: typeof f) => v === "fit" || (v === undefined && !x.reframe);
+    if (whole(f) && whole(g)) { next.reframeAt = { ...next.reframeAt, [ratio]: "fit" }; continue; }
     if (f === undefined || g === undefined || f === "fit" || g === "fit") return same(p, "different_framing");
     const keys = joinPaths(f.keys, g.keys, first, second, between);
     if (keys === null) return same(p, "different_framing");
@@ -604,11 +607,15 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
   const index = new Map(p.tokens.map((t, i) => [t.id, i]));
   const list = apartOverlays(p, x, y, index);
   let overlays = list.map((o) => (o.clipId === y.id ? { ...o, clipId: x.id } : o));
-  const left = list.filter((o) => o.clipId === x.id).find((o) => index.get(o.lastTokenId)! === last);
-  const right = list.filter((o) => o.clipId === y.id).find((o) => index.get(o.firstTokenId)! === last + 1);
+  // Two pieces are neighbours when no word is heard between them.
+  const silent = (from: number, to: number, clip: Clip) => p.tokens.slice(from, to).every((t) => t.kind !== "word" || clip.removed.includes(t.id));
+  const left = list.filter((o) => o.clipId === x.id).find((o) => silent(index.get(o.lastTokenId)! + 1, last + 1, x));
+  const right = list.filter((o) => o.clipId === y.id).find((o) => silent(last + 1, index.get(o.firstTokenId)!, y));
   if (left && right && left.assetId === right.assetId && left.fit === right.fit) {
     const l = spans.find((s) => s.id === left.id), r = spans.find((s) => s.id === right.id);
-    if (l && r && l.end === r.start && l.srcStart + (l.end - l.start) === r.srcStart) {
+    // Not across a hidden piece that sits on the cut words between them.
+    const inside = overlays.some((o) => o.id !== left.id && o.id !== right.id && o.clipId === x.id && index.get(o.firstTokenId)! <= index.get(right.lastTokenId)! && index.get(o.lastTokenId)! >= index.get(left.firstTokenId)!);
+    if (l && r && !inside && l.end === r.start && l.srcStart + (l.end - l.start) === r.srcStart) {
       overlays = overlays.filter((o) => o.id !== right.id).map((o) => {
         if (o.id !== left.id) return o;
         const { toEnd: _t, ...rest } = o;

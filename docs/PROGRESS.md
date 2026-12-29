@@ -1,3 +1,20 @@
+# Timeline and cuts (audit of Section 9, round 3)
+
+No migration. Redeploy the media-worker image first, then the API Worker and the web app (core changed).
+
+Fixed: splitting a line could drop B-roll from a pause or show B-roll whose words were cut; silence a sound on a cut;
+hold the framing still at the end of a half that reaches into a cut; and cut off a shake or flash that was still running.
+Restoring a shortened pause beside a split could play 125 ms twice. Join refused "fit" beside a ratio left unset, and
+B-roll pieces with only cut words between them.
+
+Changed: a shake or flash now rings on into any line that follows on in the script. B-roll put on words stays hidden
+once all of them are cut. "Use this line again" does not copy a sound named by a word of the line before.
+
+Known limit: a split can leave a sliver of pause with nothing to hang B-roll on, which then shows your own footage. In
+random testing this was about 1 split in 1,000, mostly 130 ms or less.
+
+Run here: type checks, unit tests and ffmpeg tests. Not run: browser (Playwright) tests, database tests.
+
 # Paid AI calls (audit of Section 5, round 2)
 
 No migration. Redeploy the API Worker, the web app and the media-worker image (core and media changed).

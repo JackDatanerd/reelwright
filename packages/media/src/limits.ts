@@ -6,7 +6,6 @@ export const LIMITS = {
   maxAssetsPerProject: 50,
   maxProjectsPerUser: 100,
   presignTtlSec: 15 * 60, // upload URL lifetime
-  multipartThresholdBytes: 16 * 1024 * 1024, // larger files are sent in parts, so a failed upload can be continued
   uploadPartBytes: 8 * 1024 * 1024, // every part but the last (R2 needs at least 5 MiB, all the same size)
   maxPartsPerRequest: 16, // signed part links handed out at a time
   playbackTtlSec: 60 * 60, // playback URL lifetime

@@ -64,13 +64,14 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
   let closingTries = 0;
   let failing = false; // the copy in this browser is being kept up to date
   let refusal = "";
+  let refused: Project | null = null; // the document the server turned down: sending it again gets the same answer
   let state: SaveState = "saved";
   const set = (s: SaveState) => { state = s; onState(s); };
   const arm = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => void flush(), ms); };
 
   async function flush(): Promise<void> {
     clearTimeout(timer);
-    if (busy || stopped || !latest) return;
+    if (busy || stopped || !latest || latest === refused) return;
     const project = unconfirmed ?? latest;
     busy = true;
     set("saving");
@@ -85,6 +86,7 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
       const status = (e as { status?: number }).status ?? 0;
       if (REFUSED.has(status)) {
         unconfirmed = null;
+        refused = project;
         refusal = (e as { code?: string }).code ?? "invalid_document";
         set("rejected");
         if (latest !== project) arm(delayMs);
@@ -102,7 +104,7 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
 
   return {
     schedule(p: Project) {
-      if (closing || p.version === saved) return;
+      if (closing || p.version === saved || p === refused) return;
       latest = p;
       if (failing) keep(p, saved);
       if (stopped) return; // a conflict: nothing is sent, but the copy above has the newest edits

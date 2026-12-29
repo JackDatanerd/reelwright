@@ -22,11 +22,16 @@ const start = async (size = SIZE, resumable = true) => {
 const arrive = (assetId: string, n: number, size: number) => w.multiparts.get(w.assets.find((a) => a.id === assetId)!.upload_id!)!.parts.set(n, size);
 
 describe("uploads in parts", () => {
-  it("gives a large file parts, and a small one or an older page a single link", async () => {
+  it("gives a page that can continue parts whatever the size, and an older page a single link", async () => {
     const big = await start();
     expect(big.status).toBe(201);
     expect(big.body.multipart).toEqual({ partSize: PART, parts: 3 });
-    expect((await start(1000)).body.uploadUrl).toBeTruthy();
+    const small = await start(1000);
+    expect(small.body.multipart).toEqual({ partSize: PART, parts: 1 });
+    // Choosing the file again continues this record.
+    expect(await (await call("GET", `/api/assets/${small.body.assetId}/upload`, U1)).json()).toMatchObject({ done: [], size: 1000, parts: 1 });
+    arrive(small.body.assetId, 1, 1000);
+    expect((await call("POST", `/api/assets/${small.body.assetId}/complete`, U1)).status).toBe(202);
     expect((await start(SIZE, false)).body.uploadUrl).toBeTruthy();
   });
 

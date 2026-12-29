@@ -1,3 +1,25 @@
+# Web saving and data (audit of Section 15, round 3)
+
+No migration of its own. Redeploy the API Worker and the web app. Either order works.
+
+Fixed:
+- Signing out with no connection, or while the server was failing, deleted the copies of unsaved edits and the upload
+  records, yet left the person signed in, with no message. It now signs out on this device, and deletes nothing unless
+  that worked. The button says "Signing out…" (offline with an expired sign-in this takes about half a minute).
+- An interrupted upload of 16 MB or less said to choose the same file again, which made a second record and left the
+  first holding space for a day. Every upload from a current page now goes in parts (a small file is one part), so it
+  is continued.
+- The results card told people to run a migration when the server was only busy, or a reply could not be read.
+- "Too many requests" had no words in the command bar or Auto-reframe; an out-of-date server had none on clip delete
+  and export.
+- A refused save was sent again, unchanged, whenever the tab was hidden or the connection returned.
+
+Changed: offline sign-out leaves other devices signed in (the server could not be told).
+
+Not verified: real R2 (a one-part upload in particular), real Supabase sign-out, or a phone. Browser tests passed.
+
+Your checks: on staging, upload a small clip; turn the network off during it, then on, and choose the same file again.
+
 # Timeline and cuts (audit of Section 9, round 3)
 
 No migration. Redeploy the media-worker image first, then the API Worker and the web app (core changed).

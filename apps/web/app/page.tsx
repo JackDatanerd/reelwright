@@ -103,6 +103,8 @@ function Projects({ email }: { email: string }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [name, setName] = useState("");
   const [err, setErr] = useState("");
+  // Offline, signing out can take half a minute while the sign-in is retried.
+  const [leaving, setLeaving] = useState(false);
   const load = useCallback(async () => {
     const { data, error } = await supabase().from("projects").select("id,name,created_at").order("created_at", { ascending: false });
     if (error) setErr("Could not load projects."); else { setErr(""); setProjects(data as Project[]); }
@@ -134,12 +136,20 @@ function Projects({ email }: { email: string }) {
   }
   async function signOut() {
     if (await hasRecoveries() && !window.confirm("This browser holds a copy of edits that may not have been saved. Signing out deletes it. Sign out anyway?")) return;
+    setLeaving(true);
+    const auth = supabase().auth;
+    // Everywhere when the server answers. When it cannot be reached that keeps this device signed in, so then sign out
+    // here only, which needs no connection.
+    const { error } = await auth.signOut().catch((e: unknown) => ({ error: e }));
+    if (error) await auth.signOut({ scope: "local" }).catch(() => null);
+    const left = await auth.getSession().then((r) => !!r.data.session || !!r.error, () => true);
+    // Nothing is deleted while the person is still signed in.
+    if (left) { setLeaving(false); setErr("Could not sign out. Check your connection and try again."); return; }
     await clearRecoveries();
-    await supabase().auth.signOut();
   }
   return (
     <>
-      <p className="muted">Signed in as {email} · <button className="secondary" onClick={() => void signOut()}>Sign out</button></p>
+      <p className="muted">Signed in as {email} · <button className="secondary" disabled={leaving} onClick={() => void signOut()}>{leaving ? "Signing out…" : "Sign out"}</button></p>
       <h2>Projects</h2>
       <form onSubmit={create} className="row">
         <input required maxLength={120} placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" />

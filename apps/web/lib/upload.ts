@@ -1,5 +1,6 @@
-// Sending a file to storage. A small one goes in one request; a large one goes in parts, so that a dropped connection,
-// or a closed tab, costs the part in flight and not the whole file: choosing the same file again sends what is missing.
+// Sending a file to storage, in parts (a small file is one part), so that a dropped connection, or a closed tab, costs
+// the part in flight and not the whole file: choosing the same file again sends what is missing. A single link is still
+// understood, for a server that has not been updated.
 import { ApiError, api, putFile } from "./api";
 
 const PARALLEL = 3;

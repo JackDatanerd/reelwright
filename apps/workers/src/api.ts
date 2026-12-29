@@ -82,9 +82,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (made.code !== "ok") return c.json({ error: made.code }, 403);
     const asset = made.asset;
     const key = keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext);
-    // A large file goes in parts, so a dropped connection costs one part and not the whole file. Only for a page
-    // that says it can (an older one expects a single link).
-    if (body.resumable === true && body.size > LIMITS.multipartThresholdBytes) {
+    // In parts, so a dropped connection costs one part and not the whole file, and choosing the file again continues
+    // this record instead of making a second one. A small file is one part. Only for a page that says it can (an older
+    // one expects a single link).
+    if (body.resumable === true) {
       try {
         await d.db.updateAsset(asset.id, { upload_id: await d.storage.createMultipart(key, check.contentType) });
       } catch (e) {

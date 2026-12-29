@@ -15,6 +15,7 @@ const PROBLEM: Record<string, string> = {
   not_postable: "Choose a finished 9:16 export.",
   network: "Network error. Check your connection and try again.",
 };
+const HALF_UPDATED = new Set(["old", "internal", "not_found", "error"]);
 const explain = (e: unknown) => { const c = e instanceof ApiError ? e.code : "network"; return PROBLEM[c] ?? explainCode(c); };
 const two = (n: number) => String(n).padStart(2, "0");
 const day = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -45,11 +46,12 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
       setExports(x.exports.filter((e) => e.status === "done" && (e.ratio ?? "9:16") === "9:16"));
       setProblem("");
     } catch (e) {
-      // Only a server that answers, but not as this page expects, is an update half done.
+      // Only what a half-done update causes gets the update advice: a table that is not there, a route that is not there,
+      // or a reply of the old shape. Anything else (busy, offline, signed out) says what it is.
       const c = e instanceof ApiError ? e.code : e instanceof Error && e.message === "old" ? "old" : "network";
       setLoadFailed(true);
-      setProblem(c === "network" || c === "unauthorized" || c === "auth_unavailable" ? explainCode(c)
-        : "Results could not be loaded. If you have just updated Reelwright, run the new migration and deploy the API Worker.");
+      setProblem(HALF_UPDATED.has(c) ? "Results could not be loaded. If you have just updated Reelwright, run the new migration and deploy the API Worker."
+        : explainCode(c));
     }
   }, [projectId]);
   useEffect(() => { void load(); }, [load, newExport]);

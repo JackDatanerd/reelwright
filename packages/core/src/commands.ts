@@ -369,7 +369,12 @@ function styleAfter(style: Record<string, unknown>, c: Extract<Command, { op: "s
 }
 
 /** A clip id nothing in the project has ever pointed to. */
-function freshId(p: Project, base: string): string {
+/**
+ * An unused id for a piece made from another line. The marks left by earlier copies, splits and hooks come off first, so
+ * that splitting the newest piece again and again does not outgrow the longest id a saved document takes.
+ */
+function freshId(p: Project, from: string, mark: "copy" | "split"): string {
+  const base = `${from.replace(/(-(copy|split)\d+|-hook-\d+)+$/, "").slice(0, 80)}-${mark}`;
   const used = takenClipIds(p);
   let n = 1;
   while (used.has(`${base}${n}`)) n++;
@@ -418,14 +423,14 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
     case "duplicate_line": {
       if (p.sequence.length >= DOCUMENT_LIMITS.maxClips) return none(TIMELINE_MESSAGE.too_many_clips);
       const to = c.to === undefined ? undefined : Math.min(c.to - 1, p.sequence.length);
-      const next = duplicateClip(p, target!.clip.id, freshId(p, `${target!.clip.id}-copy`), to);
+      const next = duplicateClip(p, target!.clip.id, freshId(p, target!.clip.id, "copy"), to);
       return !fitsDocument(next) && fitsDocument(p) ? none(TIMELINE_MESSAGE.project_full) : { project: next };
     }
     case "split_line": {
       const first = matched(c.text, 1)[0]!;
       const holder = p.sequence.find((clip) => piece(clip.id) && sentencesOf(p).some((s) => s.clip.id === clip.id && s.words.some((w) => w.id === first.id)));
       if (!holder) return none("Those words were cut by an earlier change.");
-      const id = freshId(p, `${holder.id}-split`);
+      const id = freshId(p, holder.id, "split");
       const r = splitClip(p, holder.id, first.id, id);
       if (!r.changed) return none(TIMELINE_MESSAGE[r.note!]);
       split.set(target!.clip.id, (split.get(target!.clip.id) ?? new Set()).add(id));

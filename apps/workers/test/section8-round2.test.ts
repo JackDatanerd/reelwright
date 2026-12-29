@@ -59,3 +59,13 @@ describe("the files of a project", () => {
     expect((await call("GET", "/assets", U2)).status).toBe(404);
   });
 });
+
+describe("files deleted since", () => {
+  it("are counted for both ways out, before either is chosen", async () => {
+    const gone = () => JSON.parse(JSON.stringify(serializeDocument(project())).replaceAll(asset, "0b0f7a52-1111-4222-8333-944455556666")) as ReturnType<typeof serializeDocument>;
+    const d = gone();
+    store({ ...d, project: { ...d.project, brand: { colors: { text: "red" } } } });
+    w.backups.set(P1, { previous_document: gone(), previous_saved_at: "2026-12-01T00:00:00Z" });
+    expect(await info()).toMatchObject({ copyGone: 1, repairGone: 1 });
+  });
+});

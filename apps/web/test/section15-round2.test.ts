@@ -74,7 +74,7 @@ describe("kept copies", () => {
   });
 
   it("keeps one it cannot open", async () => {
-    localStorage.setItem(recoveryKey("p", "a"), JSON.stringify({ base: 1, at: 1, document: { schemaVersion: 1, project: { ...emptyProject(), version: -1 } } }));
+    localStorage.setItem(recoveryKey("p", "a"), JSON.stringify({ base: 1, at: 1, document: { schemaVersion: 1, project: "gone" } }));
     expect(await readRecoveries("p", at(1))).toMatchObject([{ project: null, document: { schemaVersion: 1 } }]);
     expect(localStorage.length).toBe(1);
   });

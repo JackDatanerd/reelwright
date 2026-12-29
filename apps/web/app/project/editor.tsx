@@ -17,7 +17,7 @@ import {
 } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
-import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
+import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, goneText, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
 import { dropRecovery, keepRecovery, readRecoveries, type Recovery } from "../../lib/recovery";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { PostScreen } from "./post-screen";
@@ -181,7 +181,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
    * When the saved project cannot be read: the file itself, the time of an earlier copy that can (if there is one), and
    * what repairing the file would leave out (null = it cannot be repaired).
    */
-  const [unreadable, setUnreadable] = useState<{ document: unknown; savedAt: string | null; lost: string[] | null } | null>(null);
+  const [unreadable, setUnreadable] = useState<{ document: unknown; savedAt: string | null; lost: string[] | null; copyGone?: number; repairGone?: number } | null>(null);
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null); // the word a new one is being typed after
@@ -231,7 +231,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           if (e.kind === "unreadable") {
           // The download is offered at once; the other ways out when the server has said which there are.
           setUnreadable({ document: e.document, savedAt: null, lost: null });
-          void api<{ savedAt: string | null; lost?: string[] | null }>(`${path}/backup`).then((r) => { if (live) setUnreadable({ document: e.document, savedAt: r.savedAt ?? null, lost: r.lost ?? null }); }).catch(() => {});
+          void api<{ savedAt: string | null; lost?: string[] | null; copyGone?: number; repairGone?: number }>(`${path}/backup`).then((r) => { if (live) setUnreadable({ document: e.document, savedAt: r.savedAt ?? null, lost: r.lost ?? null, copyGone: r.copyGone ?? 0, repairGone: r.repairGone ?? 0 }); }).catch(() => {});
         }
           return;
         }
@@ -473,9 +473,19 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setHistory(next);
   }, []);
   /** Replace a saved file that cannot be read: with the earlier copy, or with what a repair keeps of it. */
+  const replacing = useRef(false);
   const replaceSaved = (how: "restore" | "repair") => {
+    if (replacing.current) return;
+    replacing.current = true;
+    setMsg("");
     void api(`${path}/${how}`, { method: "POST" }).then(() => window.location.reload())
-      .catch((e) => { setUnreadable((u) => u && { ...u, savedAt: null, lost: null }); setMsg((e instanceof ApiError && RESTORE_TEXT[e.code]) || code(e)); });
+      .catch((e) => {
+        replacing.current = false;
+        const why = e instanceof ApiError ? e.code : "";
+        // Only an answer about the file takes a choice away. After a lost connection both can be tried again.
+        setUnreadable((u) => u && { ...u, ...(why === "no_backup" || why === "readable" ? { savedAt: null } : {}), ...(why === "cannot_repair" || why === "readable" ? { lost: null } : {}) });
+        setMsg(RESTORE_TEXT[why] || code(e));
+      });
   };
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -544,10 +554,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const h = histRef.current;
     if (!h) return;
     const { project, removed } = withoutMissingAssets(offer.project!, new Set(existing));
+    // The repair leaves something out, and the copy it came from is about to go: the person gets the whole of it.
+    if (offer.lost.length) downloadRecovery(offer);
     if (removed) setNote(`Restored. ${removed === 1 ? "A file it used has" : `${removed} files it used have`} been deleted since, so what used ${removed === 1 ? "it" : "them"} was left out.`);
     setRecoveries((list) => list.filter((x) => x.key !== offer.key)); setPick(null); setClipPick(null); setMsg("");
     // The old copy goes only once these edits are held under this editor's own name, or the tab could close between.
-    void keepRecovery(projectId, slot.current, project, offer.base).then((kept) => { if (kept) void dropRecovery(offer.key); });
+    // One too large to save stays: an Undo here would otherwise write over the only copy, and Redo could not return it.
+    void keepRecovery(projectId, slot.current, project, offer.base).then((kept) => { if (kept && !offer.tooLarge) void dropRecovery(offer.key); });
     commitNext(h, project);
     setTranscriptTry((n) => n + 1); // a transcript newer than the copy joins it again
   };
@@ -1400,9 +1413,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             {!history && !loadError && <p className="muted">Loading script…</p>}
             {!history && loadError && <p className="error" role="alert">{loadError}{!loadFinal && <> <button className="secondary" onClick={() => loadAgain.current()}>Load it again</button></>}</p>}
             {!history && unreadable && <div className="status-line">
-              {unreadable.savedAt && <p><button onClick={() => replaceSaved("restore")}>Restore the copy saved {new Date(unreadable.savedAt).toLocaleString()}</button></p>}
+              {unreadable.savedAt && <p><button onClick={() => replaceSaved("restore")}>Restore the copy saved {new Date(unreadable.savedAt).toLocaleString()}</button>{goneText(unreadable.copyGone ?? 0)}</p>}
               {unreadable.lost && <p>
-                {unreadable.lost.length ? `The newest file can be repaired. This would be left out: ${unreadable.lost.join(", ")}.` : "The newest file can be repaired with nothing left out."}{" "}
+                {unreadable.lost.length ? `The newest file can be repaired. This would be left out: ${unreadable.lost.join(", ")}.` : "The newest file can be repaired with nothing left out."}{goneText(unreadable.repairGone ?? 0)}{" "}
                 <button onClick={() => replaceSaved("repair")}>Repair it</button>
               </p>}
               <p><button className="secondary" onClick={() => download(unreadable.document, "reelwright-unreadable-project.json")}>Download the file as it is</button></p>
@@ -1524,10 +1537,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           )}
           {recovery && history && <p className="warn status-line" role="alert">
             This browser holds edits from {new Date(recovery.at).toLocaleString()} that were never saved.
-            {!recovery.project ? <> They cannot be opened here (too large, or made by a newer version). <button onClick={() => downloadRecovery(recovery)}>Download them</button></>
+            {!recovery.project ? <> They cannot be opened here. <button onClick={() => downloadRecovery(recovery)}>Download them</button></>
               : <>
+                {recovery.tooLarge && " They are more than a project can hold: after restoring, remove a video's script so they can be saved."}
+                {recovery.lost.length > 0 && ` They can only be restored in part. Left out: ${recovery.lost.join(", ")}. The whole copy is downloaded when you restore.`}
                 {recovery.base !== (saver.current?.version() ?? null) && " The project has been changed since; restoring replaces those changes (Undo brings them back)."}
                 {" "}<button onClick={() => void restoreRecovery()}>Restore them</button>
+                {recovery.lost.length > 0 && <>{" "}<button className="secondary" onClick={() => downloadRecovery(recovery)}>Download them</button></>}
               </>}
             {" "}<button className="secondary" onClick={() => settle(recovery)}>Discard</button>
           </p>}

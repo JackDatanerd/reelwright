@@ -390,7 +390,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
   });
 
   // For a project that can no longer be read: whether there is an earlier copy that can, and what a repair of the file
-  // itself would have to leave out (null = it cannot be repaired).
+  // itself would have to leave out (null = it cannot be repaired). Either way also takes out what uses a file that has
+  // been deleted since: how many such files, so that the person knows before choosing.
   app.get("/api/projects/:projectId/document/backup", async (c) => {
     const d = getDeps();
     const projectId = c.req.param("projectId");
@@ -398,10 +399,16 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     const backup = await d.db.userDocumentBackup(c.get("token"), projectId);
-    const usable = backup?.previous_document != null && !unknownFields(backup.previous_document).length && parseDocument(backup.previous_document).ok;
+    const copy = backup?.previous_document != null && !unknownFields(backup.previous_document).length ? parseDocument(backup.previous_document) : null;
     const row = await d.db.userDocument(c.get("token"), projectId);
     const unreadable = row && row.owner_id === c.get("userId") && !parseDocument(row.document).ok;
-    return c.json({ savedAt: usable ? backup.previous_saved_at : null, lost: unreadable ? salvageDocument(row.document)?.lost ?? null : null });
+    const repaired = unreadable ? salvageDocument(row.document) : null;
+    const own = new Set(copy?.ok || repaired ? await d.db.assetIdsInProject(projectId) : []);
+    const gone = (p: Project) => withoutMissingAssets(p, own).removed;
+    return c.json({
+      savedAt: copy?.ok ? backup!.previous_saved_at : null, lost: repaired?.lost ?? null,
+      copyGone: copy?.ok ? gone(copy.project) : 0, repairGone: repaired ? gone(repaired.project) : 0,
+    });
   });
 
   /**

@@ -665,6 +665,15 @@ describe("earlier copy of a saved project", () => {
     expect(await rows(A, "authenticated", `select set_aside_document #>> '{project,version}' as v from public.project_documents where project_id = '${p}'`)).toEqual([{ v: "9" }]);
     await expect(as(A, "authenticated", `update public.project_documents set set_aside_document = null where project_id = '${p}'`)).rejects.toThrow(/permission denied/);
   });
+  it("keeps the last good copy when an unreadable file is replaced", async () => {
+    await db.exec(`alter table public.project_documents disable trigger project_documents_guard; update public.project_documents set previous_taken_at = now() - interval '11 minutes' where project_id = '${p}'; alter table public.project_documents enable trigger project_documents_guard`);
+    const before = (await copy())!.v;
+    await as(null, "service_role", `update public.project_documents set version = 6, document = '${doc(6)}', set_aside_document = '${doc(5)}', set_aside_at = now() + interval '1 second' where project_id = '${p}'`);
+    expect((await copy())!.v).toBe(before);
+    await save(7); // later saves take their copies as usual
+    expect(await rows(A, "authenticated", `select set_aside_previous_document #>> '{project,version}' as v from public.project_documents where project_id = '${p}'`)).toEqual([{ v: before }]);
+    await expect(as(A, "authenticated", `update public.project_documents set set_aside_previous_document = null where project_id = '${p}'`)).rejects.toThrow(/permission denied/);
+  });
   it("is readable by the owner only", async () => {
     expect(await rows(B, "authenticated", `select previous_document from public.project_documents where project_id = '${p}'`)).toHaveLength(0);
   });

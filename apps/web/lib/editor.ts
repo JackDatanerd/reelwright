@@ -17,6 +17,10 @@ export const RESTORE_TEXT: Record<string, string> = {
   cannot_repair: "This file cannot be repaired.",
 };
 
+/** What restoring or repairing will also take out, said before it is chosen. "" = nothing. */
+export const goneText = (files: number): string =>
+  !files ? "" : ` ${files === 1 ? "A file it uses has" : `${files} files it uses have`} been deleted since, so what used ${files === 1 ? "it" : "them"} will be left out too.`;
+
 export function readDocument(r: { version: number | null; document: unknown }): { project: Project; saved: number | null } {
   if (r.version === null) return { project: emptyProject(), saved: null };
   // This page is older than the project: saving from it would drop what it does not know.

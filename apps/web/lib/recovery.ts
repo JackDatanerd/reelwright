@@ -4,7 +4,7 @@
 // Every open editor writes to a slot of its own, so it can never overwrite or delete a copy that is on offer, or one
 // another tab made. A copy goes to localStorage (written at once, even while the page is closing); one too large for
 // that goes to IndexedDB.
-import { parseDocument, serializeDocument, unknownFields, type Project } from "@reelwright/core";
+import { parseDocument, salvageDocument, serializeDocument, unknownFields, type Project } from "@reelwright/core";
 
 const PREFIX = "rw-recovery:";
 
@@ -13,8 +13,12 @@ export interface Recovery {
   key: string;
   base: number | null;
   at: number;
-  /** null = this page cannot open it (too large, or not valid). It is kept, and can be downloaded. */
+  /** null = this page cannot open it, even repaired. It is kept, and can be downloaded. */
   project: Project | null;
+  /** What a repair had to leave out of `project`, in words. Empty = it is all there. */
+  lost: string[];
+  /** It holds more than a project may: it can be opened, and saves once something is removed. */
+  tooLarge: boolean;
   document: unknown;
 }
 
@@ -123,6 +127,17 @@ async function stored(wanted: (key: string) => boolean): Promise<Map<string, str
   return found;
 }
 
+function open(document: unknown): Pick<Recovery, "project" | "lost" | "tooLarge"> {
+  const parsed = parseDocument(document);
+  if (parsed.ok) return { project: parsed.project, lost: [], tooLarge: false };
+  if (parsed.reason === "document_too_big") {
+    const whole = parseDocument(document, Number.MAX_SAFE_INTEGER);
+    if (whole.ok) return { project: whole.project, lost: [], tooLarge: true };
+  }
+  const repaired = salvageDocument(document);
+  return { project: repaired?.project ?? null, lost: repaired?.lost ?? [], tooLarge: false };
+}
+
 /** The copies worth offering over what the server has, newest first. One that says nothing new is removed. */
 export async function readRecoveries(projectId: string, server: Project): Promise<Recovery[]> {
   const all: Recovery[] = [];
@@ -136,14 +151,14 @@ export async function readRecoveries(projectId: string, server: Project): Promis
     }
     if (!best) { await dropRecovery(key); continue; }
     if (unknownFields(best.document).length) continue; // kept for the newer page that can read it
-    const parsed = parseDocument(best.document);
-    all.push({ key, base: best.base, at: best.at, document: best.document, project: parsed.ok ? parsed.project : null });
+    all.push({ key, base: best.base, at: best.at, document: best.document, ...open(best.document) });
   }
   all.sort((a, b) => b.at - a.at);
   const seen = new Set([content(server)]);
   const offers: Recovery[] = [];
   for (const r of all) {
-    if (r.project) {
+    // One that lost something in the repair still holds more than it shows, so it is never dropped as a duplicate.
+    if (r.project && !r.lost.length) {
       const c = content(r.project);
       if (seen.has(c)) { await dropRecovery(r.key); continue; }
       seen.add(c);

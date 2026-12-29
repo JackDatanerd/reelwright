@@ -24,6 +24,50 @@ const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one
 const CLIP_EXTRAS = ["label", "tightened", "cutAt", "speed", "fx", "spanStart", "spanEnd", "reframe", "reframeAt"] as const;
 
 /**
+ * The most words and pauses of one video that can stay, in the order they stand, with none starting before the one kept
+ * ahead of it has ended. One wrong time then costs that one word, not everything said after it.
+ */
+function longestRun(tokens: readonly Token[]): Token[] {
+  const tail: number[] = []; // tail[n]: the token that ends the run of length n+1 which ends soonest
+  const before: number[] = [];
+  tokens.forEach((t, i) => {
+    let lo = 0, hi = tail.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (tokens[tail[m]!]!.end <= t.start) lo = m + 1; else hi = m; }
+    before[i] = lo ? tail[lo - 1]! : -1;
+    // It may also follow a shorter run and end sooner than what ends that length now.
+    if (lo === tail.length || t.end < tokens[tail[lo]!]!.end) tail[lo] = i;
+  });
+  const out: Token[] = [];
+  for (let i = tail.length ? tail[tail.length - 1]! : -1; i >= 0; i = before[i]!) out.push(tokens[i]!);
+  return out.reverse();
+}
+
+/**
+ * A line whose id is too long to be saved is given a shorter one, here and wherever it is named. Nothing is lost by it.
+ */
+function shortenLineIds(p: Record<string, unknown>): Record<string, unknown> {
+  const max = DOCUMENT_LIMITS.maxIdChars;
+  const used = new Set(list(p.sequence).map((c) => (isRecord(c) ? c.id : undefined)));
+  const renamed = new Map<unknown, string>();
+  let n = 0;
+  for (const c of list(p.sequence)) {
+    if (!isRecord(c) || typeof c.id !== "string" || c.id.length <= max || renamed.has(c.id)) continue;
+    let id = "";
+    do id = `${c.id.slice(0, 80)}-r${++n}`; while (used.has(id));
+    used.add(id);
+    renamed.set(c.id, id);
+  }
+  if (!renamed.size) return p;
+  const line = (id: unknown) => renamed.get(id) ?? id;
+  const named = (v: unknown) => (isRecord(v) && v.clipId !== undefined ? { ...v, clipId: line(v.clipId) } : v);
+  const out: Record<string, unknown> = { ...p, sequence: list(p.sequence).map((c) => (isRecord(c) ? { ...c, id: line(c.id) } : c)) };
+  if (Array.isArray(p.overlays)) out.overlays = p.overlays.map(named);
+  if (Array.isArray(p.sfx)) out.sfx = p.sfx.map((s) => (isRecord(s) ? { ...s, anchor: named(s.anchor) } : s));
+  if (isRecord(p.publish) && p.publish.cover !== undefined) out.publish = { ...p.publish, cover: named(p.publish.cover) };
+  return out;
+}
+
+/**
  * null = nothing can be made of it, or it is from a newer version of the app (which must not be cut down to what this
  * one knows). Never throws.
  */
@@ -35,7 +79,7 @@ function salvage(raw: unknown): Salvage | null {
   if (unknownFields(raw).length) return null;
   const input = upgradeDocument(scrub(raw, 0));
   if (!isRecord(input) || input.schemaVersion !== DOCUMENT_SCHEMA_VERSION || !isRecord(input.project)) return null;
-  const p = input.project;
+  const p = shortenLineIds(input.project);
   if (!Array.isArray(p.tokens) || !Array.isArray(p.sequence)) return null;
   const lost: string[] = [];
 
@@ -52,12 +96,16 @@ function salvage(raw: unknown): Salvage | null {
       if (typeof t !== "string") plainWords++;
     }
     const mine = typeof t === "string" ? undefined : byAsset.get(t.assetId) ?? [];
-    const last = mine?.[mine.length - 1];
-    if (typeof t === "string" || !mine || kept >= DOCUMENT_LIMITS.maxTokens || rawAt.get(t.id) !== i || t.end < t.start || (last && t.start < last.end)) { badWords++; return; }
+    if (typeof t === "string" || !mine || rawAt.get(t.id) !== i || t.end < t.start) { badWords++; return; }
     mine.push(t);
     byAsset.set(t.assetId, mine);
-    kept++;
   });
+  for (const [assetId, all] of byAsset) {
+    const run = longestRun(all).slice(0, DOCUMENT_LIMITS.maxTokens - kept);
+    badWords += all.length - run.length;
+    kept += run.length;
+    byAsset.set(assetId, run);
+  }
   const tokens = [...byAsset.values()].flat();
   if (tokens.length === 0 && p.tokens.length > 0) return null;
   if (badWords) lost.push(many(badWords, "word or pause", "words or pauses"));

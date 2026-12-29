@@ -80,6 +80,13 @@ export function isBrandLogo(v: unknown): v is string {
   return s !== null && s.width >= 1 && s.height >= 1 && s.width <= BRAND_LIMITS.logoPx && s.height <= BRAND_LIMITS.logoPx && pngIntact(v);
 }
 
+/** A logo that was accepted before images were checked all the way through: the right kind and size, but cut short or spoiled. */
+export function isDamagedLogo(v: unknown): boolean {
+  if (typeof v !== "string" || v.length > BRAND_LIMITS.logoChars || isBrandLogo(v)) return false;
+  const s = pngSize(v);
+  return s !== null && s.width >= 1 && s.height >= 1 && s.width <= BRAND_LIMITS.logoPx && s.height <= BRAND_LIMITS.logoPx;
+}
+
 /** Check and rebuild a brand from untrusted JSON. A string is the reason it was refused. */
 export function parseBrand(raw: unknown): Brand | string {
   if (!isRecord(raw)) return "brand is invalid";

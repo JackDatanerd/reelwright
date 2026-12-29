@@ -5,7 +5,7 @@ import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS } from "./ratio";
 import { BUILTIN_SFX, LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
-import { parseBrand } from "./brand";
+import { parseBrand, isDamagedLogo } from "./brand";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
@@ -20,7 +20,8 @@ import type { AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, Mus
 //
 // The wire/stored shape is { schemaVersion, project }. `project.version` is the autosave version.
 // Bump DOCUMENT_SCHEMA_VERSION when a saved document's shape changes and add the step to DOCUMENT_UPGRADES. A rule that
-// gets stricter needs a step too (one that puts old documents right), or projects saved before it can no longer be read.
+// gets stricter needs a step too (one that puts old documents right, here or in `settle`), or projects saved before it can
+// no longer be read.
 
 export const DOCUMENT_SCHEMA_VERSION = 1;
 
@@ -241,6 +242,17 @@ export const documentBytes = (project: Project): number => new TextEncoder().enc
 export type DocumentUpgrades = Readonly<Record<number, (doc: Record<string, unknown>) => Record<string, unknown>>>;
 export const DOCUMENT_UPGRADES: DocumentUpgrades = {};
 
+/**
+ * Put right what an earlier version of a rule let through, in a document of the current shape.
+ * A logo whose image is damaged was once saved: it cannot be drawn, and it must not keep the whole project shut.
+ */
+function settle(doc: unknown): unknown {
+  if (!isRecord(doc) || !isRecord(doc.project) || !isRecord(doc.project.brand)) return doc;
+  const { logo, ...brand } = doc.project.brand;
+  if (!isDamagedLogo(logo)) return doc;
+  return { ...doc, project: { ...doc.project, brand } };
+}
+
 /** An older document brought up to date. Anything else, or a version with no step, comes back as it was. */
 export function upgradeDocument(input: unknown, upgrades: DocumentUpgrades = DOCUMENT_UPGRADES, target: number = DOCUMENT_SCHEMA_VERSION): unknown {
   let doc = input;
@@ -250,7 +262,7 @@ export function upgradeDocument(input: unknown, upgrades: DocumentUpgrades = DOC
     if (!step) break;
     try { doc = { ...step(doc), schemaVersion: version + 1 }; } catch { return input; }
   }
-  return doc;
+  return settle(doc);
 }
 
 const TOO_DEEP = Symbol("too deep");
@@ -365,8 +377,11 @@ export function saveProblem(project: Project): string | null {
   return r.ok ? null : r.reason;
 }
 
-/** Check and rebuild a saved document from untrusted JSON. Never throws. */
-export function parseDocument(raw: unknown): ParseResult {
+/**
+ * Check and rebuild a saved document from untrusted JSON. Never throws. `maxBytes` is for opening a copy of unsaved
+ * edits that outgrew a project, so that it can be cut down; what is saved is always held to the limit.
+ */
+export function parseDocument(raw: unknown, maxBytes: number = DOCUMENT_LIMITS.maxBytes): ParseResult {
   const bad = (reason: string): ParseResult => ({ ok: false, reason });
   let input: unknown;
   try { input = scrub(raw, 0); } catch { return bad("document is nested too deeply"); }
@@ -435,7 +450,7 @@ export function parseDocument(raw: unknown): ParseResult {
   }
   const issues = validateProject(project);
   if (issues.length > 0) return bad(`inconsistent project: ${issues[0]}`);
-  if (documentBytes(project) > DOCUMENT_LIMITS.maxBytes) return bad("document_too_big");
+  if (documentBytes(project) > maxBytes) return bad("document_too_big");
   return { ok: true, project };
 }
 

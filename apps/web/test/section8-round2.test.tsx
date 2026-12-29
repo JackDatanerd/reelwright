@@ -48,3 +48,16 @@ describe("a saved project that cannot be read", () => {
     expect(screen.queryByRole("button", { name: "Repair it" })).toBeNull();
   });
 });
+
+describe("choosing a way out", () => {
+  it("keeps the choice when the request fails for a reason that says nothing about the file", async () => {
+    lost = ["part of the brand"];
+    await editor();
+    fireEvent.click(await screen.findByRole("button", { name: "Repair it" }));
+    await vi.waitFor(() => expect(calls).toContain("POST /api/projects/p/document/repair"));
+    // The mock answers "conflict": asking again is the way through.
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Repair it" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Repair it" }));
+    await vi.waitFor(() => expect(calls.filter((c) => c.includes("/repair"))).toHaveLength(2));
+  });
+});

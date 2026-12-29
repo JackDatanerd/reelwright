@@ -1,3 +1,23 @@
+# Saved documents (audit of Section 8, round 3)
+
+One migration: `20270112000100_document_set_aside_backup.sql` (nothing depends on it; run it any time, sooner is better).
+Redeploy the API Worker, the web app and the media-worker image (core changed). Any order works.
+
+Fixed: splitting or duplicating the newest line many times with the command bar made a project that would not save;
+restoring or repairing an unreadable project could replace the last good copy with the unreadable file; one word with a
+wrong time made Repair leave out every word after it; a failed connection on Restore or Repair took both buttons away.
+
+Added: unsaved edits kept in the browser that cannot be opened are repaired where possible (a line id that is too long
+loses nothing), and ones too large to save can be opened and cut down; Restore and Repair say when files deleted since
+will take something with them.
+
+Changed, TELL ME IF NOT WANTED: a saved logo whose image is damaged is now removed when the project opens, without a
+message, instead of making the whole project unreadable (it could not be drawn anyway).
+
+The copy kept from before a restore or repair (`set_aside_previous_document`) has no screen: it is read in the database.
+
+Not verified: a real browser run of the repair and restore screens; the migration on your Supabase project.
+
 # Export rendering (audit of Section 7, round 1)
 
 No migration. Redeploy the media-worker image, the API Worker and the web app (core and media changed). Any order works.

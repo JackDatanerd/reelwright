@@ -207,7 +207,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
               <span className="tl-len muted">{seconds(len)}</span>
               {beats.filter((b) => b >= start && b < start + len).map((b) => <span key={`b${b}`} className="tl-beat" data-testid="tl-beat" data-ms={b} style={{ left: `${((b - start) / Math.max(len, 1)) * 100}%` }} />)}
               {mine.map((x) => <span key={`${x.firstTokenId}`} className="tl-cap" style={{ left: `${((x.start - start) / Math.max(len, 1)) * 100}%` }} title={`Caption: ${x.text}`} />)}
-              {framingKeys(c, ratio)?.map((k) => {
+              {framingKeys(c, ratio)?.filter((_, n, all) => n % Math.ceil(all.length / 100) === 0).map((k) => {
                 const at = timeMap.toTimeline(c.id, k.t, "start");
                 return at === null ? null : <span key={`k${k.t}`} className="tl-key" data-testid="tl-key" style={{ left: `${((at - start) / Math.max(len, 1)) * 100}%` }} title={`Crop position ${Math.round(k.x / 100)}% across`} />;
               })}

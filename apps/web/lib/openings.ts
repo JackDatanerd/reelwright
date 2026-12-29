@@ -3,19 +3,19 @@
 import { HOOK_CHECK_LIMITS, cutsOf, hookChecks, nearestBeat, type BrollSpan, type Caption, type Check, type HookInput, type OpeningChoice, type OpeningKind, type Project, type TimeMap } from "@reelwright/core";
 import { explainExport, isLive, type ExportView } from "./exports";
 
-export type Measured = Pick<HookInput, "faceFirstMs" | "soundHitMs" | "motion" | "loop" | "why">;
+export type Measured = Pick<HookInput, "faceFirstMs" | "faceCut" | "soundHitMs" | "motion" | "loop" | "why">;
 
 export const BROLL_HIDES = "B-roll covers this part of the video, so the picture of the clip underneath was not measured.";
 
 /** The picture checks read the clips' own video. Where B-roll covers that stretch they say "not measured" instead. */
-export function visibleMeasured(measured: Measured, broll: readonly BrollSpan[], totalMs: number): Measured {
+export function visibleMeasured(measured: Measured, broll: readonly BrollSpan[], totalMs: number, endsOnCard = false): Measured {
   if (!broll.length) return measured;
   const over = (from: number, to: number) => broll.some((s) => s.start < to && s.end > from);
   const out: Measured = { ...measured, why: { ...measured.why } };
   const opening = over(0, HOOK_CHECK_LIMITS.motionGapMs + 1);
-  if (over(0, HOOK_CHECK_LIMITS.faceByMs)) { delete out.faceFirstMs; out.why!.face = BROLL_HIDES; }
+  if (over(0, HOOK_CHECK_LIMITS.faceByMs)) { delete out.faceFirstMs; delete out.faceCut; out.why!.face = BROLL_HIDES; }
   if (opening) { delete out.motion; out.why!.motion = BROLL_HIDES; }
-  if (opening || over(totalMs - 80, totalMs)) { delete out.loop; out.why!.loop = BROLL_HIDES; }
+  if (opening || (!endsOnCard && over(totalMs - 80, totalMs))) { delete out.loop; out.why!.loop = BROLL_HIDES; }
   return out;
 }
 

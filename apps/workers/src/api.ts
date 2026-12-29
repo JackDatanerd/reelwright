@@ -734,7 +734,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    const list = (await d.db.userExports(c.get("token"), projectId, 30)).filter((e) => e.owner_id === c.get("userId") && e.project_id === projectId);
+    // `postable`: every finished 9:16 video, for typing in how one did weeks later, however many renders came after it.
+    const postable = c.req.query("postable") === "1";
+    const list = (await d.db.userExports(c.get("token"), projectId, postable ? 200 : 30, postable)).filter((e) => e.owner_id === c.get("userId") && e.project_id === projectId);
     const views = await Promise.all(list.map(async (e) => ({ ...exportView(e), progress: e.status === "running" ? await progressOf(d, e) : null })));
     return c.json({ exports: views });
   });
@@ -843,7 +845,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const [consent, rows] = await Promise.all([d.db.userResultConsent(c.get("token")), d.db.userPostResults(c.get("token"))]);
     const results = rows.filter((r) => r.owner_id === c.get("userId")).flatMap((r) => {
       const features = parseFeatures(r.features);
-      return features ? [{ id: r.id, projectId: r.project_id, exportId: r.export_id, platform: r.platform, postedOn: r.posted_on, views: r.views, avgWatchMs: r.avg_watch_ms, features }] : [];
+      return features ? [{ id: r.id, projectId: r.project_id, exportId: r.export_id, platform: r.platform, postedOn: r.posted_on, views: r.views, avgWatchMs: r.avg_watch_ms, features, ...(r.counted_at ? { countedAt: r.counted_at } : {}) }] : [];
     });
     return c.json({ consent, results });
   });
@@ -875,16 +877,34 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (e.status !== "done" || e.ratio !== "9:16") return c.json({ error: "not_postable" }, 409);
     const snapshot = await d.db.getExport(exportId);
     // Kept when the video was made; an export from before that is measured from its saved document.
+    const doc = snapshot ? parseDocument(snapshot.document) : null;
     let meta = parseResultsMeta(snapshot?.results_meta);
-    if (!meta && snapshot) {
-      const parsed = parseDocument(snapshot.document);
-      if (parsed.ok) meta = resultsMeta(parsed.project);
-    }
+    if (!meta && doc?.ok) meta = resultsMeta(doc.project);
     if (!meta) return c.json({ error: "invalid_project" }, 422);
-    const { features, key, legacyKey } = meta;
+    const { features } = meta;
     if (shareWatched(entry.avgWatchMs, features) > RESULT_RULES.maxShare) return c.json({ error: "watch_time_too_long" }, 422);
-    // A result saved under the older fingerprint of this same video is renamed, so that it is updated, not doubled.
-    if (legacyKey !== key) await d.db.rekeyPostResult(e.owner_id, e.project_id, entry.platform, legacyKey, key);
+    // By today's rule where the saved project is still there; otherwise the fingerprint kept with the video.
+    const key = (doc?.ok && renderKey(doc.project)) || meta.key;
+    // The rule has changed between releases. A result saved for this same video under an older fingerprint is renamed,
+    // so that it is updated, not doubled. Each saved result's own export says which video it was.
+    const names = new Set([key, meta.key, meta.legacyKey]);
+    const earlier = (await d.db.userPostResults(c.get("token"))).filter((r) => r.owner_id === e.owner_id && r.project_id === e.project_id && r.platform === entry.platform);
+    let held = earlier.some((r) => r.render_key === key);
+    for (const r of earlier) {
+      if (r.render_key === key) continue;
+      let same = names.has(r.render_key);
+      if (!same) {
+        const of = r.export_id === e.id ? snapshot : await d.db.getExport(r.export_id);
+        const was = of ? parseDocument(of.document) : null;
+        const kept = parseResultsMeta(of?.results_meta);
+        same = [was?.ok ? renderKey(was.project) : "", kept?.key, kept?.legacyKey].some((k) => !!k && names.has(k));
+      }
+      if (!same) continue;
+      // A second old row for one video would only be counted twice.
+      if (held) await d.db.deletePostResult(e.owner_id, r.id);
+      else await d.db.rekeyPostResult(e.owner_id, e.project_id, entry.platform, r.render_key, key);
+      held = true;
+    }
     const saved = await d.db.savePostResult({
       owner_id: e.owner_id, project_id: e.project_id, export_id: e.id, platform: entry.platform, render_key: key,
       posted_on: entry.postedOn, views: entry.views, avg_watch_ms: entry.avgWatchMs, features,

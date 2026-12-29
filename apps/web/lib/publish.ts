@@ -1,5 +1,5 @@
 // Session 26 and 26b: what the "Export for posting" screen works out. No React, so it can be tested alone.
-import {brandedStyle, endCardMs, 
+import {brandedStyle, blankEndCardMs, endCardMs, 
   PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, suggestCleanup,
   type Check, type ExportLoudness, type Ratio, type PostPlatform, type Project, type Publish,
 } from "@reelwright/core";
@@ -44,6 +44,7 @@ export function postProjectChecks(project: Project, platform: PostPlatform): Che
     fillersLeft: left.filter((x) => x.kind === "filler").length,
     pausesLeft: left.filter((x) => x.kind === "pause").length,
     durationMs: createTimeMap(project).duration + endCardMs(project),
+    blankEndCardMs: blankEndCardMs(project.brand),
     platforms: [{ id: zone.id, label: zone.label, maxSeconds: zone.maxSeconds ?? null, captionsTouch: worst ? touchesZone(zone, ownBox(template), worst, template) : null }],
     captionsCut: worst?.broken === true,
     missingLetters: projectMissingLetters(project, captions, template),

@@ -204,6 +204,12 @@ export function endCardSpec(brand: Brand | undefined): EndCardSpec | null {
   };
 }
 
+/** How long an end card with nothing on it (no words, no logo) would add; 0 = no card, or a card with something on it. */
+export const blankEndCardMs = (brand: Brand | undefined): number => {
+  const card = endCardSpec(brand);
+  return card && !card.lines.length && !card.logo ? card.ms : 0;
+};
+
 /** How long the end card adds to the finished video. */
 export const endCardMs = (project: Project): number => project.brand?.endCard?.ms ?? 0;
 

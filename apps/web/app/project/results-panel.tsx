@@ -38,7 +38,7 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
 
   const load = useCallback(async () => {
     try {
-      const [r, x] = await Promise.all([api<{ consent: boolean; results: Saved[] }>("/api/results"), api<{ exports: ExportView[] }>(`/api/projects/${projectId}/exports`)]);
+      const [r, x] = await Promise.all([api<{ consent: boolean; results: Saved[] }>("/api/results"), api<{ exports: ExportView[] }>(`/api/projects/${projectId}/exports?postable=1`)]);
       if (!Array.isArray(r.results)) throw new Error("old");
       setData(r);
       setLoadFailed(false);
@@ -100,7 +100,7 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
           <p className="muted">Enter the {app} numbers a week or more after posting, so that posts can be compared.</p>
           <div className="field"><label htmlFor="result-export">Video posted (export made)</label>
             <select id="result-export" value={exportId} onChange={(e) => setChosen(e.currentTarget.value)}>
-              {exports.map((e) => <option key={e.id} value={e.id}>{when(e.createdAt)}{e.opening ? ` (${e.opening} opening)` : ""}</option>)}
+              {exports.map((e) => <option key={e.id} value={e.id}>{when(e.createdAt)}{e.opening ? ` (${e.opening} opening)` : ""}{e.expired ? " (files removed)" : ""}</option>)}
             </select></div>
           <div className="field"><label htmlFor="result-date">Date posted</label>
             <input id="result-date" type="date" max={day(new Date())} value={postedOn} onChange={(e) => setPostedOn(e.currentTarget.value)} /></div>

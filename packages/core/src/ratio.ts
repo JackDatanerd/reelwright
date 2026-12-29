@@ -38,3 +38,9 @@ export function framingKeys(clip: Clip, ratio: Ratio): ReframeKey[] | undefined 
   if (f === undefined) return clip.reframe?.keys;
   return f === "fit" ? undefined : f.keys;
 }
+
+/**
+ * Whether "reframe every clip" may frame this clip: it has no crop positions in this shape, and nobody set "Whole
+ * picture" for it. At 9:16 the whole picture is simply the absence of positions, so there the two cannot be told apart.
+ */
+export const needsFraming = (clip: Clip, ratio: Ratio): boolean => framingKeys(clip, ratio) === undefined && (ratio === "9:16" || framingSource(clip, ratio) !== "fit");

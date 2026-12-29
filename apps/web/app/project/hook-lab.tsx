@@ -2,7 +2,7 @@
 // Session 24 (SPEC 13.10, design page 3): three other ways to open the video, each shown with its own checklist.
 // Everything on a card is read or measured from the derived project; there is no score and no prediction.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { firstVoiceMs,brandedStyle, 
+import { endCardSpec, firstVoiceMs,brandedStyle, 
   OPENING_KINDS, OPENING_NAME, RATIO_SIZE, brollAt, brollSpans, buildOpening, createTimeMap, deriveCaptions, framingKeys, openingEvents, openingLines,
   pathAt, placeSfx, segmentSource, suggestOpenings, summarize,
   type Caption, type Check, type OpeningChoice, type OpeningKind, type OpeningResult, type OpeningSuggestion, type Project, type Ratio,
@@ -89,7 +89,7 @@ function useMeasured(variants: ReadonlyArray<Variant | null>, ratio: Ratio): Rea
       for (const v of variants) {
         if (!v || cache.current.has(v.key)) continue;
         const at = piecesOf(v.project, ratio)!;
-        const m = await measureHook(at.opening, at.last, liveMeasureDeps, RATIO_SIZE[ratio]).catch((): Measured => ({ why: {} }));
+        const m = await measureHook(at.opening, at.last, liveMeasureDeps, RATIO_SIZE[ratio], endCardSpec(v.project.brand)).catch((): Measured => ({ why: {} }));
         if (stop) return;
         cache.current.set(v.key, m);
         setDone(new Map(cache.current));

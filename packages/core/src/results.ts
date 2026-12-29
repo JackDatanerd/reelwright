@@ -136,7 +136,11 @@ export const shareWatched = (avgWatchMs: number, f: VideoFeatures): number => av
 
 // ---- the test ----------------------------------------------------------------------------------------------------
 
-export interface ResultPost extends ResultEntry { id: string; features: VideoFeatures }
+export interface ResultPost extends ResultEntry {
+  id: string; features: VideoFeatures;
+  /** When the post first counted (entered with enough views). Absent: its posting date stands in. */
+  countedAt?: string;
+}
 
 interface Row { f: VideoFeatures; y: number }
 type Model = (f: VideoFeatures) => number;
@@ -213,6 +217,27 @@ export type Evaluation =
   | ({ state: "no_better"; fewViews: number } & Tested)
   | ({ state: "passes"; fewViews: number; /** 8 in 10 test posts were at most this far off. */ spread: number; posts: ResultPost[] } & Tested);
 
+/**
+ * The posts the test stands on: the first 50, 70, 90 ... to COUNT, by date. Posts are taken in the order they were
+ * typed in, so one added later with an old date cannot change what was already tested; and a later checkpoint is used
+ * only if most of its newest posts were not in the last one's test, or it would be the same test tried again.
+ */
+function checkpoint(byDate: readonly ResultPost[]): ResultPost[] {
+  const { minPosts, recheckEvery, testPosts } = RESULT_RULES;
+  const rank = new Map(byDate.map((p, i) => [p, i] as const));
+  const entered = [...byDate].sort((a, b) => (a.countedAt ?? a.postedOn).localeCompare(b.countedAt ?? b.postedOn) || rank.get(a)! - rank.get(b)!);
+  let used: ResultPost[] = [];
+  let tested = new Set<string>();
+  for (let n = minPosts; n <= entered.length; n += recheckEvery) {
+    const posts = entered.slice(0, n).sort((a, b) => rank.get(a)! - rank.get(b)!);
+    const newest = posts.slice(-testPosts);
+    if (newest.filter((p) => tested.has(p.id)).length > testPosts / 2) continue;
+    used = posts;
+    tested = new Set(newest.map((p) => p.id));
+  }
+  return used;
+}
+
 export function evaluateResults(all: readonly ResultPost[], platform: PostPlatform): Evaluation {
   const mine = all.filter((p) => p.platform === platform);
   const counted = mine.filter((p) => p.views >= RESULT_RULES.minViews)
@@ -220,14 +245,13 @@ export function evaluateResults(all: readonly ResultPost[], platform: PostPlatfo
   const fewViews = mine.length - counted.length;
   const { minPosts, recheckEvery } = RESULT_RULES;
   if (counted.length < minPosts) return { state: "collecting", have: counted.length, need: minPosts, fewViews };
-  // Up to the last checkpoint (50, 70, 90 ...). Newer posts wait for the next one.
-  const posts = counted.slice(0, minPosts + Math.floor((counted.length - minPosts) / recheckEvery) * recheckEvery);
+  const posts = checkpoint(counted);
   const rows = posts.map((p) => ({ f: p.features, y: shareWatched(p.avgWatchMs, p.features) }));
   const train = rows.slice(0, -RESULT_RULES.testPosts), test = rows.slice(-RESULT_RULES.testPosts);
   const model = ridgeModel(train), plain = baseline(train);
   const modelErrors = test.map((r) => Math.abs(model(r.f) - r.y));
   const plainErrors = test.map((r) => Math.abs(plain(r.f) - r.y));
-  const tested: Tested = { have: posts.length, nextAt: posts.length + recheckEvery, trained: train.length, tested: test.length, modelError: mean(modelErrors), baselineError: mean(plainErrors) };
+  const tested: Tested = { have: posts.length, nextAt: minPosts + (Math.floor((counted.length - minPosts) / recheckEvery) + 1) * recheckEvery, trained: train.length, tested: test.length, modelError: mean(modelErrors), baselineError: mean(plainErrors) };
   const better = tested.baselineError > 1e-9
     && tested.modelError <= tested.baselineError * RESULT_RULES.maxErrorRatio
     && lowerBound(plainErrors.map((e, i) => e - modelErrors[i]!)) > 0;

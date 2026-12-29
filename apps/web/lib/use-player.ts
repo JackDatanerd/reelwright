@@ -224,6 +224,13 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
     let raf = 0;
     let lastBucket = -1;
     let lastPlaying = false;
+    // The frame loop sends a value only when it changes. Setting the same one again is not free: while React has a
+    // deferred update waiting (the editor's caption checks) it becomes a real render, and one a frame never lets that
+    // update finish.
+    let lastWaits = false;
+    let lastSize = "";
+    let lastActive: unknown;
+    let lastLoop: unknown;
     let stalledSince: number | null = null;
     // Cuts, the loop, ducking and effects all run once a frame, and a hidden tab gets no frames: the video would play
     // straight through removed words. So hiding the page pauses.
@@ -234,6 +241,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
       lastPlaying = false;
       stalledSince = null;
       setPlaying(false);
+      lastWaits = false;
       setBuffering(false);
     };
     document.addEventListener("visibilitychange", onHidden);
@@ -246,7 +254,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
       const stalled = isOn && (c.loading || (current.readyState >= 1 && current.readyState < 3 && !current.ended));
       stalledSince = stalled ? stalledSince ?? performance.now() : null;
       const waits = stalledSince !== null && performance.now() - stalledSince >= BUFFER_AFTER_MS;
-      setBuffering(waits);
+      if (waits !== lastWaits) { lastWaits = waits; setBuffering(waits); }
       if (f) {
         // The shape is read from the canvas itself, so framing and drawing always match what is on the page.
         const shape = canvas.current ? { width: canvas.current.width, height: canvas.current.height } : RATIO_SIZE["9:16"];
@@ -274,7 +282,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         if (now.blur > 0) blur.current?.setAttribute("stdDeviation", `${(now.blur * current.clientWidth) / now.zoom} 0`);
         if (flash.current) flash.current.style.opacity = String(now.flash);
         const vw = current.videoWidth; const vh = current.videoHeight;
-        if (vw > 0 && vh > 0) setSource((s) => (s && s.w === vw && s.h === vh ? s : { w: vw, h: vh }));
+        if (vw > 0 && vh > 0 && `${vw}x${vh}` !== lastSize) { lastSize = `${vw}x${vh}`; setSource({ w: vw, h: vh }); }
         const { captions: caps, activeOf: of, template: tpl, renderEpoch: epoch } = live.current;
         const cap = captionAt(caps, f.timelineMs);
         // Redraw only when what is on screen changes: other words, another template, a new spoken word, a frame of
@@ -294,8 +302,9 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           canvas.current!.dataset.caption = cap?.text ?? ""; // the words on screen, readable by browser tests
           canvas.current!.dataset.template = tpl.id;
         }
-        setActive(of(f));
-        setLoopState(c.loop);
+        const on = of(f);
+        if (on !== lastActive) { lastActive = on; setActive(on); }
+        if (c.loop !== lastLoop) { lastLoop = c.loop; setLoopState(c.loop); }
         const bucket = Math.floor(f.timelineMs / 100);
         if (bucket !== lastBucket) { lastBucket = bucket; setTimelineMs(f.timelineMs); }
       }

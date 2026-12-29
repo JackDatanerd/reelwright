@@ -361,7 +361,7 @@ describe("downloads also say what the video was made from (Session 26)", () => {
     expect(key).toBe(renderKey(load()));
     setDoc(4);
     expect(renderKey(setPublish(load(), { caption: "New words for the post" }))).toBe(key);
-    setDoc(5, { templateId: "subtitle" });
+    setDoc(5, { templateId: "first-pop" });
     expect(renderKey(load())).not.toBe(key);
     expect((await downloads(id)).renderKey).toBe(key); // still what was rendered
   });

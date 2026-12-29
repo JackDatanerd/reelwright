@@ -27,20 +27,21 @@ describe("following a face", () => {
   });
 });
 
-describe("the 400 position limit", () => {
-  const zig = Array.from({ length: 400 }, (_, i) => ({ t: i * 500, x: 3000 + (i % 2) * 3000 }));
-  it("a path that would give 401 is fitted, ends kept", () => {
+describe("the per-clip position limit", () => {
+  const max = c.REFRAME_LIMITS.maxKeys;
+  const zig = Array.from({ length: max }, (_, i) => ({ t: i * 50, x: 3000 + (i % 2) * 3000 }));
+  it("a path that would give one too many is fitted, ends kept", () => {
     const r = c.applyReframePath(mk(400), "c0", zig);
     const keys = r.project.sequence[0]!.reframe!.keys;
-    expect([r.changed, keys.length, keys[0]!.t, keys.at(-1)!.t]).toEqual([true, 400, 0, 200000]);
+    expect([r.changed, keys.length, keys[0]!.t, keys.at(-1)!.t]).toEqual([true, max, 0, 200000]);
   });
   it("a full clip can still be split", () => {
-    const q = c.setReframeKeys(mk(400), "c0", zig.map((k) => ({ ...k, t: k.t / 5 }))).project;
+    const q = c.setReframeKeys(mk(400), "c0", zig.map((k) => ({ ...k, t: k.t }))).project;
     expect(c.splitClip(q, "c0", "t300", "c1").changed).toBe(true);
   });
   it("says why one more cannot be added", () => {
     const q = c.setReframeKeys(mk(400), "c0", zig).project;
-    expect(c.setReframeKey(q, "c0", 250, 5000).note).toBe("too_many");
+    expect(c.setReframeKey(q, "c0", 25, 5000).note).toBe("too_many");
   });
 });
 
@@ -67,8 +68,6 @@ describe("voice, fingerprint, cover, title", () => {
     const q = c.setReframeKey(p, "c0", 0, 4000, "1:1").project;
     expect(c.renderKey(q)).toBe(c.renderKey(p));
     expect(c.renderKey(q, "1:1")).not.toBe(c.renderKey(p, "1:1"));
-    expect(c.legacyRenderKey(q)).not.toBe(c.renderKey(q));
-    expect(c.legacyRenderKey(p)).toBe(c.renderKey(p));
   });
   it("the end card can be the cover and survives a save", () => {
     const p = mk(4);

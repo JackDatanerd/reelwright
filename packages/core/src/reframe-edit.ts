@@ -1,3 +1,4 @@
+import { fitsDocument } from "./document";
 import { framingKeys, type OtherRatio, type Ratio } from "./ratio";
 import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, fitKeys, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
 import type { Clip, Project } from "./types";
@@ -5,7 +6,7 @@ import type { Clip, Project } from "./types";
 // Session 14: edits to a clip's reframe keys. Pure, like every edit: a new Project with version + 1, or the SAME project
 // object and a reason when nothing happens. One call is one undo step.
 
-export type ReframeNote = "unknown_clip" | "bad_keys" | "no_change" | "no_keys" | "unknown_key" | "too_many";
+export type ReframeNote = "unknown_clip" | "bad_keys" | "no_change" | "no_keys" | "unknown_key" | "too_many" | "project_full";
 export interface ReframeResult { project: Project; changed: boolean; note?: ReframeNote }
 
 export const REFRAME_MESSAGE: Record<ReframeNote, string> = {
@@ -15,6 +16,7 @@ export const REFRAME_MESSAGE: Record<ReframeNote, string> = {
   no_keys: "There are no crop positions to change.",
   unknown_key: "There is no crop position at that time.",
   too_many: `A clip can hold ${REFRAME_LIMITS.maxKeys} crop positions. Remove one, or split the clip.`,
+  project_full: "This project is too large to hold more crop positions. Remove another video's script to make room.",
 };
 
 const same = (project: Project, note: ReframeNote): ReframeResult => ({ project, changed: false, note });
@@ -54,7 +56,10 @@ function commit(p: Project, clipId: string, value: Stored, ratio: Ratio): Refram
   if (state(clip) === state(next)) return same(p, "no_change");
   const sequence = p.sequence.slice();
   sequence[at] = next;
-  return { project: { ...p, sequence, version: p.version + 1 }, changed: true };
+  const project = { ...p, sequence, version: p.version + 1 };
+  // A long list is real weight in the saved project; an edit never leaves it unsaveable.
+  if (value !== null && value !== "fit" && value.length > 400 && !fitsDocument(project)) return same(p, "project_full");
+  return { project, changed: true };
 }
 
 const rounded = (k: ReframeKey): ReframeKey => ({ t: Math.round(k.t), x: clampX(k.x), ...(k.y === undefined ? {} : { y: clampX(k.y) }) });

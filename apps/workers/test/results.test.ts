@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { buildTokens, createClip, emptyProject, legacyRenderKey, parseDocument, renderKey, serializeDocument } from "@reelwright/core";
+import { buildTokens, createClip, emptyProject, parseDocument, renderKey, serializeDocument } from "@reelwright/core";
 import { createApi } from "../src/api";
 import { P1, U1, U2, auth, makeWorld } from "./fakes";
 
@@ -76,9 +76,25 @@ describe("post results (Session 29)", () => {
     (framed.document as { project: { sequence: Array<Record<string, unknown>> } }).project.sequence[0]!.reframeAt = { "1:1": "fit" };
     await call("POST", "/api/results", U1, entry());
     const parsed = parseDocument(framed.document);
-    w.postResults[0]!.render_key = parsed.ok ? legacyRenderKey(parsed.project) : "";
+    w.postResults[0]!.render_key = "an-older-fingerprint";
     await call("POST", "/api/results", U1, entry({ views: 2000 }));
     expect(w.postResults).toHaveLength(1);
     expect(w.postResults[0]).toMatchObject({ views: 2000, render_key: parsed.ok ? renderKey(parsed.project) : "" });
+  });
+  it("drops a second old row for the same video", async () => {
+    await consent(true);
+    await call("POST", "/api/results", U1, entry());
+    w.postResults[0]!.render_key = "old-one";
+    w.postResults.push({ ...w.postResults[0]!, id: "99999999-9999-4999-8999-999999999999", render_key: "old-two" });
+    await call("POST", "/api/results", U1, entry({ views: 3000 }));
+    expect(w.postResults).toHaveLength(1);
+    expect(w.postResults[0]).toMatchObject({ views: 3000 });
+  });
+  it("lists a posted video's export however many renders came after it", async () => {
+    const posted = w.exportRows[0]!;
+    for (let i = 0; i < 40; i++) w.exportRows.push({ ...posted, id: `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`, ratio: "1:1" });
+    const ids = async (query: string) => ((await (await call("GET", `/api/projects/${posted.project_id}/exports${query}`, U1)).json()) as { exports: Array<{ id: string }> }).exports.map((e) => e.id);
+    expect(await ids("")).not.toContain(posted.id);
+    expect(await ids("?postable=1")).toContain(posted.id);
   });
 });

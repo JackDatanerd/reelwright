@@ -4,10 +4,9 @@
 // as ONE undo step (core `applyDraft`). Every step first looks for a result that already exists, so running it again after a closed
 // tab or a failure never pays for a second transcription and never repeats finished work. The outside world is passed in, so the
 // waiting logic is testable without a server; `liveDraftDeps` is the real one.
-import { planReframe, type DraftFaces } from "@reelwright/core";
+import { nothingToCrop, planReframe, type DraftFaces } from "@reelwright/core";
 import { api, ApiError, explain, signInState } from "./api";
 import { findFaces, liveDeps, type FacesDeps } from "./faces";
-import { shareOf } from "./reframe";
 import { supabase } from "./supabase";
 
 export interface DraftAsset { id: string; hasAudio: boolean | null; width: number | null; height: number | null }
@@ -76,7 +75,7 @@ export async function prepareDraft(asset: DraftAsset, params: DraftParams, d: Dr
   if (stop.cancelled) return { ok: false, text: "" };
   if (failed !== null) return { ok: false, text: failed };
 
-  if (asset.width && asset.height && shareOf(asset.width, asset.height) >= 0.98) return { ok: true, faces: { kind: "tall" }, note: "" };
+  if (asset.width && asset.height && nothingToCrop(asset.width, asset.height, 1080, 1920)) return { ok: true, faces: { kind: "tall" }, note: "" };
   onStage("faces");
   const r = await findFaces(asset.id, d.faces, stop);
   if (stop.cancelled) return { ok: false, text: "" };

@@ -385,6 +385,18 @@ describe("Session 29 migration: post results", () => {
     await expect(as(null, "anon", "select * from public.post_results")).rejects.toThrow(/permission denied/);
   });
 
+  it("notes when a result first had enough views, and keeps that through later entries", async () => {
+    const at = async () => ((await db.query("select counted_at from public.post_results where render_key = 'k2'")).rows[0] as { counted_at: Date | null }).counted_at;
+    await as(null, "service_role", insert(A).replace("'k1'", "'k2'").replace("500, 9000", "50, 9000"));
+    expect(await at()).toBeNull();
+    await as(null, "service_role", "update public.post_results set views = 150 where render_key = 'k2'");
+    const first = await at();
+    expect(first).not.toBeNull();
+    await as(null, "service_role", "update public.post_results set views = 900, counted_at = now() + interval '1 day' where render_key = 'k2'");
+    expect(await at()).toEqual(first);
+    await as(null, "service_role", "delete from public.post_results where render_key = 'k2'");
+  });
+
   it("withdrawing consent deletes the results, and so does deleting the project", async () => {
     await as(null, "service_role", `delete from public.result_consent where owner_id = '${A}'`);
     expect(await count()).toBe(0);

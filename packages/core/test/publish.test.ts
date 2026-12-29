@@ -83,7 +83,8 @@ describe("renderKey", () => {
     expect(renderKey({ ...p, version: p.version + 7 })).toBe(key);
     expect(renderKey(load(p))).toBe(key);
     expect(renderKey(removeTokens(p, p.sequence[0]!.id, ["A-w1"]))).not.toBe(key);
-    expect(renderKey({ ...p, captionStyle: { templateId: "subtitle" } })).not.toBe(key);
+    expect(renderKey({ ...p, captionStyle: { templateId: "subtitle" } })).toBe(key); // the default, said out loud
+    expect(renderKey({ ...p, captionStyle: { templateId: "first-pop" } })).not.toBe(key);
   });
 });
 

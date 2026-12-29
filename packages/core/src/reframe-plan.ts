@@ -1,4 +1,4 @@
-import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, fitKeys, pathAt, type ReframeKey } from "./reframe";
+import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, fitKeys, pathAt, simplifyKeys, type ReframeKey } from "./reframe";
 
 // Session 14: from faces found in a video to a list of crop keys.
 //
@@ -77,6 +77,8 @@ export const REFRAME_TUNING = {
   settle: 40,
   /** Path simplification: how far the straight-line keys may stray from the simulated path (1/10 000). */
   tolerance: 10,
+  /** The camera aims at where the face will be this much later: the whole track is known, so it need not trail behind. */
+  leadMs: 300,
   /** Median filter over this many samples removes one-off detector misses. */
   medianWindow: 5,
 } as const;
@@ -130,26 +132,6 @@ function median(xs: number[]): number {
   return s[s.length >> 1]!;
 }
 
-/** Ramer-Douglas-Peucker on (t, x): the fewest keys whose straight lines stay within `tol` of every sample. */
-function simplify(pts: ReframeKey[], tol: number): ReframeKey[] {
-  if (pts.length <= 2) return pts.slice();
-  const keep = new Uint8Array(pts.length);
-  keep[0] = 1; keep[pts.length - 1] = 1;
-  const stack: Array<[number, number]> = [[0, pts.length - 1]];
-  while (stack.length) {
-    const [a, b] = stack.pop()!;
-    let worst = -1; let at = -1;
-    const A = pts[a]!; const B = pts[b]!;
-    for (let i = a + 1; i < b; i++) {
-      const y = A.x + ((B.x - A.x) * (pts[i]!.t - A.t)) / (B.t - A.t);
-      const d = Math.abs(pts[i]!.x - y);
-      if (d > worst) { worst = d; at = i; }
-    }
-    if (worst > tol && at > 0) { keep[at] = 1; stack.push([a, at], [at, b]); }
-  }
-  return pts.filter((_, i) => keep[i]);
-}
-
 /** Unity-style critically damped smoothing with a speed limit; deterministic. */
 function smoothDamp(cur: number, target: number, vel: number, smoothTime: number, maxSpeed: number, dt: number): [number, number] {
   const omega = 2 / smoothTime;
@@ -167,26 +149,45 @@ function smoothDamp(cur: number, target: number, vel: number, smoothTime: number
 }
 
 /**
+ * Which analysed frames open on a different picture: the followed face changes to one somewhere else and nobody is left
+ * where it was (a cut in the footage, or one person gone and another found). The camera jumps there instead of gliding.
+ * While the old face is still in view, a change of who is followed stays a glide.
+ */
+function jumps(track: FaceTrack, picks: ReadonlyArray<FaceBox | null>, share: number): boolean[] {
+  let last: FaceBox | null = null;
+  return picks.map((pick, i) => {
+    if (!pick) return false;
+    const before = last;
+    last = pick;
+    if (!before || samePlace(pick, before)) return false;
+    if (track.frames[i]!.faces.some((b) => b.s >= REFRAME_TUNING.minScore && samePlace(b, before))) return false;
+    return Math.abs(midX(pick) - midX(before)) / 1000 > share / 2;
+  });
+}
+
+/**
  * The crop keys for a whole video, in source time, or null when no face was found at all. `srcW`/`srcH` are the picture's
  * size (the share of width the crop shows decides how far the camera may go and how large the dead zone is).
  */
 export function planReframe(track: FaceTrack, outW = 1080, outH = 1920): ReframeKey[] | null {
   const faces = pickMainFaces(track);
   if (!faces.some((f) => f !== null)) return null;
-  const centres = (of: (b: FaceBox) => number) => track.frames.map((f, i) => ({ t: f.t, c: faces[i] ? of(faces[i]!) * (X_SCALE / 1000) : null }));
-  const across = follow(centres((b) => b.x + b.w / 2), cropWidthShare(track.width, track.height, outW, outH), track.durationMs);
+  const acrossShare = cropWidthShare(track.width, track.height, outW, outH);
+  const cuts = jumps(track, faces, acrossShare);
+  const centres = (of: (b: FaceBox) => number) => track.frames.map((f, i) => ({ t: f.t, c: faces[i] ? of(faces[i]!) * (X_SCALE / 1000) : null, cut: cuts[i]! }));
+  const across = follow(centres((b) => b.x + b.w / 2), acrossShare, track.durationMs, track.sampleMs);
   const downShare = cropHeightShare(track.width, track.height, outW, outH);
   // Something is cut top and bottom only when the video is taller than the output (at 9:16: taller than 9:16).
   if (downShare >= 0.999) return across;
-  const down = follow(centres((b) => b.y + b.h / 2), downShare, track.durationMs);
+  const down = follow(centres((b) => b.y + b.h / 2), downShare, track.durationMs, track.sampleMs);
   const times = [...new Set([...across, ...down].map((k) => k.t))].sort((a, b) => a - b);
   const merged = times.map((t) => ({ t, x: clampX(pathAt(across, t)), y: clampX(pathAt(down, t)) }));
-  // The two paths have their own corners; together they can pass the limit.
-  return fitKeys(merged);
+  // The path of a whole video; each clip takes its own part and is held to the per-clip limit there.
+  return fitKeys(merged, REFRAME_LIMITS.maxPlanKeys);
 }
 
 /** The virtual camera in one direction. `share` is how much of the picture the crop shows that way. */
-function follow(raw: Array<{ t: number; c: number | null }>, share: number, durationMs: number): ReframeKey[] {
+function follow(raw: Array<{ t: number; c: number | null; cut: boolean }>, share: number, durationMs: number, sampleMs: number): ReframeKey[] {
   const T = REFRAME_TUNING;
   const half = (share / 2) * X_SCALE;
   const lo = half;
@@ -195,44 +196,56 @@ function follow(raw: Array<{ t: number; c: number | null }>, share: number, dura
 
   // Missing frames carry the last known value.
   const seen = raw.filter((r) => r.c !== null);
-  const firstC = seen[0]!.c!;
-  const filled: Array<{ t: number; c: number }> = [];
-  let last = firstC;
-  for (const r of raw) { if (r.c !== null) last = r.c; filled.push({ t: r.t, c: last }); }
+  let last = seen[0]!.c!;
+  const filled = raw.map((r) => { if (r.c !== null) last = r.c; return { t: r.t, c: last, cut: r.cut }; });
+
+  // One run per picture: nothing is smoothed, or looked ahead to, across a jump.
+  const runs: Array<typeof filled> = [];
+  for (const p of filled) { if (p.cut || !runs.length) runs.push([]); runs[runs.length - 1]!.push(p); }
+
   const W = T.medianWindow;
-  const smooth = filled.map((p, i) => ({ t: p.t, c: clampC(median(filled.slice(Math.max(0, i - (W >> 1)), i + (W >> 1) + 1).map((q) => q.c))) }));
-
-  // Simulate the camera at 30 Hz over the analysed span.
   const dt = 1 / 30;
-  const t0 = smooth[0]!.t;
-  const t1 = Math.max(smooth[smooth.length - 1]!.t, durationMs);
-  const targetAt = (t: number): number => {
-    const a = smooth;
-    if (t <= a[0]!.t) return a[0]!.c;
-    if (t >= a[a.length - 1]!.t) return a[a.length - 1]!.c;
-    let l = 0; let h = a.length - 1;
-    while (l < h - 1) { const m = (l + h) >> 1; if (a[m]!.t <= t) l = m; else h = m; }
-    return a[l]!.c + ((a[h]!.c - a[l]!.c) * (t - a[l]!.t)) / (a[h]!.t - a[l]!.t);
-  };
   const dead = T.deadZoneOfCrop * share * X_SCALE;
-  let p = smooth[0]!.c;
-  let v = 0;
-  let moving = false;
-  const samples: ReframeKey[] = [{ t: Math.round(t0), x: p }];
-  for (let t = t0 + dt * 1000; t <= t1 + 1e-6; t += dt * 1000) {
-    const c = targetAt(t);
-    if (!moving && Math.abs(c - p) > dead) moving = true;
-    if (moving) {
-      [p, v] = smoothDamp(p, c, v, T.smoothTimeS, T.maxSpeedPerS * X_SCALE, dt);
-      if (Math.abs(c - p) < T.settle && Math.abs(v) < T.settle * 2) { moving = false; v = 0; }
+  // The cut itself happened somewhere between the two frames looked at.
+  const startOf = (run: typeof filled, r: number): number => (r === 0 ? run[0]!.t : run[0]!.t - Math.floor(sampleMs / 2));
+  const samples: ReframeKey[] = [];
+  runs.forEach((run, r) => {
+    const smooth = run.map((p, i) => ({ t: p.t, c: clampC(median(run.slice(Math.max(0, i - (W >> 1)), i + (W >> 1) + 1).map((q) => q.c))) }));
+    const targetAt = (t: number): number => {
+      const a = smooth;
+      if (t <= a[0]!.t) return a[0]!.c;
+      if (t >= a[a.length - 1]!.t) return a[a.length - 1]!.c;
+      let l = 0; let h = a.length - 1;
+      while (l < h - 1) { const m = (l + h) >> 1; if (a[m]!.t <= t) l = m; else h = m; }
+      return a[l]!.c + ((a[h]!.c - a[l]!.c) * (t - a[l]!.t)) / (a[h]!.t - a[l]!.t);
+    };
+    // Simulate the camera at 30 Hz over this run.
+    const t0 = startOf(run, r);
+    const next = runs[r + 1];
+    const t1 = next ? startOf(next, r + 1) - 1 : Math.max(run[run.length - 1]!.t, durationMs);
+    let p = smooth[0]!.c;
+    let v = 0;
+    let moving = false;
+    let at = t0;
+    samples.push({ t: Math.round(t0), x: p });
+    for (let t = t0 + dt * 1000; t <= t1 + 1e-6; t += dt * 1000) {
+      const c = targetAt(t + T.leadMs);
+      if (!moving && Math.abs(c - p) > dead) moving = true;
+      if (moving) {
+        [p, v] = smoothDamp(p, c, v, T.smoothTimeS, T.maxSpeedPerS * X_SCALE, dt);
+        if (Math.abs(c - p) < T.settle && Math.abs(v) < T.settle * 2) { moving = false; v = 0; }
+      }
+      at = Math.round(t);
+      samples.push({ t: at, x: p });
     }
-    samples.push({ t: Math.round(t), x: p });
-  }
+    // Hold to the last moment before the jump, so that nothing glides into it.
+    if (next && Math.round(t1) > at) samples.push({ t: Math.round(t1), x: p });
+  });
 
-  // Few keys: simplify, widening the tolerance until the list fits the limit.
+  // Few keys: simplify, widening the tolerance only if the list would not fit a plan.
   let tol: number = T.tolerance;
-  let keys = simplify(samples, tol);
-  while (keys.length > REFRAME_LIMITS.maxKeys) { tol *= 2; keys = simplify(samples, tol); }
+  let keys = simplifyKeys(samples, tol);
+  while (keys.length > REFRAME_LIMITS.maxPlanKeys) { tol *= 2; keys = simplifyKeys(samples, tol); }
   // Whole-number x, strictly increasing t.
   const out: ReframeKey[] = [];
   for (const k of keys) {

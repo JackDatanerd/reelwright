@@ -123,8 +123,10 @@ export type StaleExport = Pick<ExportRow, "id" | "status" | "attempts" | "attemp
 export interface PostResultRow {
   id: string; owner_id: string; project_id: string; export_id: string; platform: "tiktok" | "reels" | "shorts"; render_key: string;
   posted_on: string; views: number; avg_watch_ms: number; features: unknown;
+  /** Set by the database when the result first had enough views to count; the Worker never writes it. */
+  counted_at?: string | null;
 }
-export type NewPostResult = Omit<PostResultRow, "id">;
+export type NewPostResult = Omit<PostResultRow, "id" | "counted_at">;
 export interface DocumentRow { project_id: string; owner_id: string; version: number; document: unknown }
 /** An earlier copy of a saved project, kept by the database (20270102000100_document_backup.sql). */
 export interface DocumentBackupRow { previous_document: unknown; previous_saved_at: string | null }
@@ -240,7 +242,7 @@ export interface Db {
   updateExport(id: string, patch: Record<string, unknown>): Promise<void>;
   /** Reads with the USER's token (row-level security decides what exists). */
   userExport(token: string, id: string): Promise<ExportStatusRow | null>;
-  userExports(token: string, projectId: string, limit: number): Promise<ExportStatusRow[]>;
+  userExports(token: string, projectId: string, limit: number, postable?: boolean): Promise<ExportStatusRow[]>;
   /** Failed -> queued with a fresh budget (`attempts` is the row's, and stays). null if it moved or the project has another live export. */
   requeueFailedExport(id: string, attempts: number, spendId?: string): Promise<ExportRow | null>;
   saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown;

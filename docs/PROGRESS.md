@@ -1485,3 +1485,27 @@ Verified: typecheck; Worker, database and real Postgres + PostgREST contract tes
 
 Your checks, on staging: run the migration; export a long video and watch it finish; cancel one mid-render and check
 the container stops; start more exports than Cloudflare will run containers and see what error and refund result.
+
+## Framing and publishing (audit of Section 13, round 2)
+
+Run `20270110000100_result_counted_at.sql` FIRST. Then deploy the API Worker, then the web app, and redeploy the
+media-worker image. The Worker goes before the web app: the old one refuses more than 400 crop positions.
+
+Fixed: auto-reframe lost detail on long videos (400 positions for the whole video; now 4,000 per clip and no early
+cut); the loop check ignored the end card; "Reframe every clip" overwrote a "Whole picture" set in 4:5 or 1:1; edits that
+do not change the 9:16 video marked it out of date and made a second saved result; the cover could be the frame after
+the one paused on; auto-reframe claimed to follow a face on a video with nothing to crop; a split that changes nothing
+hid a long static shot; a back-dated result re-ran the estimate test; older exports could not be picked for results;
+drafts skipped up-and-down framing on videos taller than 9:16; two end cards with words in different places shared one
+fingerprint; the player re-sent unchanged values every frame, which could stall the caption checks on a slow machine.
+
+Added: "Face in frame" takes the crop into account; the camera jumps at a cut in the footage and sets off 300 ms early;
+a pre-flight item for an end card with nothing on it.
+
+Changed, TELL ME IF NOT WANTED: after its first run the estimate is tested again only when at least half of the newest
+20 posts are new; entering a video that has two old result rows removes the extra one.
+
+Known limits: two browser tests (B-roll playing, clip speed playing) fail now and then on a single-core machine, with or
+without this change. FFmpeg took 20,000 crop positions on 4.2 and 6.1; the image's 5.1 was not tried.
+
+Not verified: real Supabase, the built media-worker image, a real phone.

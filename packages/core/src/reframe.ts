@@ -12,7 +12,11 @@
 
 /** x is stored in 1/10 000 of the picture width. */
 export const X_SCALE = 10_000;
-export const REFRAME_LIMITS = { maxKeys: 400, maxPlanKeys: 20_000 } as const;
+/**
+ * `maxKeys` is per clip and shape. A new project has one clip per video, so it has to hold a restless ten-minute video
+ * (several thousand corners); 400, the first limit, bent such a path far enough to lose the face.
+ */
+export const REFRAME_LIMITS = { maxKeys: 4000, maxPlanKeys: 20_000 } as const;
 
 export interface ReframeKey {
   /** Source time, integer ms. */
@@ -83,10 +87,17 @@ const sameKey = (a: ReframeKey, b: ReframeKey): boolean => a.t === b.t && a.x ==
 
 /**
  * At most `max` keys. While there are too many, the one whose removal bends the path least goes (never the first or the
- * last). Only a list at the limit loses anything, and only its least visible corner.
+ * last). Only a list at the limit loses anything, and only its least visible corner. A list far over the limit is first
+ * brought near it by `simplifyKeys`, which is much quicker than removing thousands one at a time.
  */
 export function fitKeys(keys: readonly ReframeKey[], max: number = REFRAME_LIMITS.maxKeys): ReframeKey[] {
-  const out = [...keys];
+  let out = [...keys];
+  if (out.length > max + 50) {
+    let lo = 0, hi = 4;
+    while (simplifyKeys(keys, hi).length > max && hi < X_SCALE) { lo = hi; hi *= 2; }
+    for (let i = 0; i < 6; i++) { const mid = (lo + hi) / 2; if (simplifyKeys(keys, mid).length > max) lo = mid; else hi = mid; }
+    out = simplifyKeys(keys, hi);
+  }
   while (out.length > max && out.length > 2) {
     let at = 1;
     let least = Infinity;
@@ -101,6 +112,32 @@ export function fitKeys(keys: readonly ReframeKey[], max: number = REFRAME_LIMIT
   }
   return out;
 }
+
+/** Ramer-Douglas-Peucker: the fewest of these keys whose straight lines stay within `tol` of every one of them. */
+export function simplifyKeys(keys: readonly ReframeKey[], tol: number): ReframeKey[] {
+  if (keys.length <= 2) return keys.slice();
+  const keep = new Uint8Array(keys.length);
+  keep[0] = 1; keep[keys.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, keys.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    let worst = -1, at = -1;
+    const A = keys[a]!, B = keys[b]!;
+    for (let i = a + 1; i < b; i++) {
+      const k = keys[i]!;
+      const u = B.t === A.t ? 0 : (k.t - A.t) / (B.t - A.t);
+      const off = (p: number, q: number, r: number) => Math.abs(q - (p + (r - p) * u));
+      const d = Math.max(off(A.x, k.x, B.x), off(A.y ?? X_SCALE / 2, k.y ?? X_SCALE / 2, B.y ?? X_SCALE / 2));
+      if (d > worst) { worst = d; at = i; }
+    }
+    if (worst > tol && at > 0) { keep[at] = 1; stack.push([a, at], [at, b]); }
+  }
+  return keys.filter((_, i) => keep[i]);
+}
+
+/** Whether an output of this shape cuts nothing off a video of this size, so there is nothing to follow a face with. */
+export const nothingToCrop = (srcW: number, srcH: number, outW: number, outH: number): boolean =>
+  cropWidthShare(srcW, srcH, outW, outH) >= 0.99 && cropHeightShare(srcW, srcH, outW, outH) >= 0.99;
 
 /** The keys that give the same path over [a, b]: a key at each end (on the path) and the keys between. */
 export function keysInRange(keys: readonly ReframeKey[], a: number, b: number): ReframeKey[] {

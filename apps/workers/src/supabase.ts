@@ -203,8 +203,8 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async userExport(token, id) {
       return one<ExportStatusRow>(await fetchImpl(rest(`exports?id=eq.${enc(id)}&select=${EXPORT_STATUS_COLUMNS}`), { headers: user(token) }));
     },
-    async userExports(token, projectId, limit) {
-      const r = await fetchImpl(rest(`exports?project_id=eq.${enc(projectId)}&select=${EXPORT_STATUS_COLUMNS}&order=created_at.desc&limit=${Math.max(1, Math.min(50, Math.floor(limit)))}`), { headers: user(token) });
+    async userExports(token, projectId, limit, postable) {
+      const r = await fetchImpl(rest(`exports?project_id=eq.${enc(projectId)}&select=${EXPORT_STATUS_COLUMNS}${postable ? "&status=eq.done&ratio=eq.9%3A16" : ""}&order=created_at.desc&limit=${Math.max(1, Math.min(postable ? 200 : 50, Math.floor(limit)))}`), { headers: user(token) });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return (await r.json()) as ExportStatusRow[];
     },
@@ -237,7 +237,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       return (await one<{ owner_id: string }>(await fetchImpl(rest("result_consent?select=owner_id&limit=1"), { headers: user(token) }))) !== null;
     },
     async userPostResults(token) {
-      const r = await fetchImpl(rest("post_results?select=id,owner_id,project_id,export_id,platform,render_key,posted_on,views,avg_watch_ms,features&order=posted_on.desc,id&limit=1000"), { headers: user(token) });
+      const r = await fetchImpl(rest("post_results?select=id,owner_id,project_id,export_id,platform,render_key,posted_on,views,avg_watch_ms,features,counted_at&order=posted_on.desc,id&limit=1000"), { headers: user(token) });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return (await r.json()) as PostResultRow[];
     },

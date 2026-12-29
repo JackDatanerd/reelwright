@@ -60,14 +60,14 @@ export function firstSoundHit(peaks: readonly number[], perSec: number, fromMs: 
 
 /**
  * First time a face is seen, in ms from `srcStart` of the first piece, looking only `windowMs` ahead. The track's
- * times are source times. null = none in that window. A face counts from `minScore` (detector confidence 0..1).
- * (It does not ask whether the crop keeps the face in the picture: it says a face is there.)
+ * times are source times. null = none in that window. A face counts from `minScore` (detector confidence 0..1), and
+ * only if `shown` says the framing keeps it in the picture.
  */
-export function firstFaceMs(frames: ReadonlyArray<{ t: number; faces: ReadonlyArray<{ s: number }> }>, srcStart: number, windowMs: number, minScore = 0.5): number | null {
+export function firstFaceMs<F extends { s: number }>(frames: ReadonlyArray<{ t: number; faces: ReadonlyArray<F> }>, srcStart: number, windowMs: number, shown: (face: F, t: number) => boolean = () => true, minScore = 0.5): number | null {
   let best: number | null = null;
   for (const f of frames) {
     if (f.t < srcStart || f.t > srcStart + windowMs) continue;
-    if (!f.faces.some((x) => x.s >= minScore)) continue;
+    if (!f.faces.some((x) => x.s >= minScore && shown(x, f.t))) continue;
     const at = f.t - srcStart;
     if (best === null || at < best) best = at;
   }
@@ -91,6 +91,8 @@ export interface HookInput {
   captionStartMs: number | null;
   voiceStartMs: number | null;
   faceFirstMs?: number | null;
+  /** No face is in the picture, though one is in the video there: the framing leaves it out. */
+  faceCut?: boolean;
   soundHitMs?: number | null;
   motion?: number;
   loop?: number;
@@ -116,7 +118,7 @@ export function hookChecks(i: HookInput): Check[] {
           : { status: "fail" as const, detail: `The first ${L.motionGapMs} ms are almost still (difference ${i.motion.toFixed(1)}; the rule: at least ${L.motionMin}).` }),
     },
     timed("caption", "Caption on screen by 0.4 s", i.captionStartMs, L.captionByMs, "There is no caption in the video.", "No captions yet."),
-    timed("face", "Face in frame by 0.8 s", i.faceFirstMs, L.faceByMs, `No face was found in the first ${sec(L.windowMs)}.`, i.why?.face ?? "Faces have not been found for this clip yet."),
+    timed("face", "Face in frame by 0.8 s", i.faceFirstMs, L.faceByMs, i.faceCut ? "A face is there, but your framing leaves it out of the picture." : `No face was found in the first ${sec(L.windowMs)}.`, i.why?.face ?? "Faces have not been found for this clip yet."),
     timed("voice", "Voice starts by 0.3 s", i.voiceStartMs, L.voiceByMs, "Nobody speaks in the video.", "No words yet."),
     timed("sound", "A sound hit within the first second", i.soundHitMs, L.soundByMs, `No sound starts in the first ${sec(L.soundByMs)}.`, i.why?.sound ?? "The sound of the first clip could not be read."),
     {
@@ -147,7 +149,13 @@ export interface PacingSegment { clipId: string; tlStart: number; tlEnd: number;
   /** The same, up and down. Absent = the middle. */
   centreY?: number;
   /** The crop is gliding here from the piece before: the same shot, though the framing moves. */
-  gliding?: boolean }
+  gliding?: boolean;
+  /** Which stretch of which video this is, so that a split that changes nothing on screen is not taken for a cut. */
+  assetId?: string; srcStart?: number; srcEnd?: number;
+  /** Punched in. */
+  punch?: boolean;
+  /** A visible transition leads into this piece (a whip), so it opens a new shot. */
+  transition?: boolean }
 export interface LongShot { startMs: number; endMs: number; lengthMs: number }
 export interface PacingReport { shots: number; meanShotMs: number; longShots: LongShot[]; totalMs: number }
 
@@ -156,22 +164,31 @@ const STEP_MS = 100;
 const JUMP = 800;
 
 /** One timeline segment in steps of its framing, so that a pan inside it is seen. No crop keys = one piece. */
-export function framingSteps(s: Segment, keys: readonly ReframeKey[]): PacingSegment[] {
-  if (!keys.length) return [{ clipId: s.clipId, tlStart: s.tlStart, tlEnd: s.tlEnd, centre: X_SCALE / 2 }];
+export function framingSteps(s: Segment, keys: readonly ReframeKey[], look: { punch?: boolean | undefined; whip?: boolean | undefined } = {}): PacingSegment[] {
+  const same = { clipId: s.clipId, assetId: s.assetId, ...(look.punch ? { punch: true } : {}) };
+  const from = (a: number, b: number) => ({ srcStart: Math.round(segmentSource(s, a)), srcEnd: Math.round(segmentSource(s, b)) });
+  const into = (t: number) => (look.whip && t === s.tlStart ? { transition: true } : {});
+  if (!keys.length) return [{ ...same, ...from(s.tlStart, s.tlEnd), ...into(s.tlStart), tlStart: s.tlStart, tlEnd: s.tlEnd, centre: X_SCALE / 2 }];
   const out: PacingSegment[] = [];
   for (let t = s.tlStart; t < s.tlEnd; t += STEP_MS) {
+    const end = Math.min(s.tlEnd, t + STEP_MS);
     const src = segmentSource(s, t);
     const centre = pathAt(keys, src), centreY = pathYAt(keys, src);
     const prev = out[out.length - 1];
     const gliding = !!prev && Math.abs(centre - prev.centre) <= JUMP && Math.abs(centreY - prev.centreY!) <= JUMP;
-    out.push({ clipId: s.clipId, tlStart: t, tlEnd: Math.min(s.tlEnd, t + STEP_MS), centre, centreY, ...(gliding ? { gliding } : {}) });
+    out.push({ ...same, ...from(t, end), ...into(t), tlStart: t, tlEnd: end, centre, centreY, ...(gliding ? { gliding } : {}) });
   }
   return out;
 }
 
+/** The next clip shows the same video from where this one stopped (within a frame), framed the same way. */
+const carriesOn = (a: PacingSegment, b: PacingSegment): boolean =>
+  a.assetId !== undefined && a.assetId === b.assetId && !b.transition && !a.punch === !b.punch && Math.abs((b.srcStart ?? Infinity) - (a.srcEnd ?? -Infinity)) <= 34;
+
 /**
- * A SHOT is a stretch of one clip with no jump in framing: a new one starts at another clip, or where the crop jumps
- * more than `centreTolerance` (3 % of the picture). A cut inside it (a jump cut) or a glide does not start one.
+ * A SHOT is a stretch with no visible change: a new one starts where another part of the video follows, where the
+ * punch-in changes, at a whip, or where the crop jumps more than `centreTolerance` (3 % of the picture). A cut inside
+ * a clip (a jump cut), a split that carries straight on, or a glide does not start one.
  * "SAME FRAMING" is stricter: it also ends once a glide has carried the crop that far from where it was. These are
  * rules, labelled as rules: they cannot tell whether a still shot is boring.
  */
@@ -182,16 +199,17 @@ export function pacingReport(segments: readonly PacingSegment[]): PacingReport {
   const far = (a: PacingSegment, b: PacingSegment) => Math.abs(a.centre - b.centre) > PACING_LIMITS.centreTolerance || Math.abs(y(a) - y(b)) > PACING_LIMITS.centreTolerance;
   const span = (from: number, to: number): LongShot => ({ startMs: from, endMs: to, lengthMs: to - from });
   // `anchor` is what a jump is measured from, `held` what "same framing" is measured from.
-  let cur: { anchor: PacingSegment; held: PacingSegment; start: number; still: number; end: number } | null = null;
+  let cur: { anchor: PacingSegment; held: PacingSegment; last: PacingSegment; start: number; still: number; end: number } | null = null;
   for (const s of segments) {
-    const joins = cur !== null && cur.anchor.clipId === s.clipId && Math.abs(s.tlStart - cur.end) <= 1;
+    const joins = cur !== null && Math.abs(s.tlStart - cur.end) <= 1 && (cur.last.clipId === s.clipId || carriesOn(cur.last, s));
     if (cur && joins && (s.gliding || !far(s, cur.anchor))) {
       if (s.gliding) cur.anchor = s;
       if (far(s, cur.held)) { stills.push(span(cur.still, s.tlStart)); cur.held = s; cur.still = s.tlStart; }
       cur.end = s.tlEnd;
+      cur.last = s;
     } else {
       if (cur) { shots.push(span(cur.start, cur.end)); stills.push(span(cur.still, cur.end)); }
-      cur = { anchor: s, held: s, start: s.tlStart, still: s.tlStart, end: s.tlEnd };
+      cur = { anchor: s, held: s, last: s, start: s.tlStart, still: s.tlStart, end: s.tlEnd };
     }
   }
   if (cur) { shots.push(span(cur.start, cur.end)); stills.push(span(cur.still, cur.end)); }
@@ -215,6 +233,8 @@ export interface PreflightInput {
   missingLetters?: readonly string[];
   /** From `lateCuts`; left out where the check is not shown. */
   lateCuts?: readonly { at: number; deadMs: number; end: boolean }[];
+  /** An end card with nothing on it adds this long (core's blankEndCardMs); 0 or left out = no such card. */
+  blankEndCardMs?: number;
 }
 
 export function preflight(i: PreflightInput): Check[] {
@@ -243,6 +263,7 @@ export function preflight(i: PreflightInput): Check[] {
     const over = i.durationMs / 1000 - p.maxSeconds;
     out.push({ id: `length-${p.id}`, label: `Length for ${p.label}`, status: over > 0 ? "fail" : "pass", detail: over > 0 ? `${sec(i.durationMs)} is ${over.toFixed(1)} s over the ${p.maxSeconds} s limit.` : `${sec(i.durationMs)}, within the ${p.maxSeconds} s limit.` });
   }
+  if (i.blankEndCardMs) out.push({ id: "end-card", label: "End card", status: "fail", detail: `The end card is empty: it adds ${sec(i.blankEndCardMs)} of blank panel. Add a line or a logo, or switch it off.` });
   if (i.title !== undefined) {
     out.push(i.title.trim()
       ? { id: "title", label: "Title", status: "pass", detail: "A title is ready for posting." }

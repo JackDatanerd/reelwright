@@ -193,7 +193,7 @@ export function makeWorld() {
     async getExport(eid) { const e = exportRows.find((x) => x.id === eid); return e ? { ...e } : null; },
     async updateExport(eid, patch) { Object.assign(exportRows.find((x) => x.id === eid)!, patch); },
     async userExport(token, eid) { const u = uidOf(token); const e = exportRows.find((x) => x.id === eid && x.owner_id === u); return e ? statusOf(e) : null; },
-    async userExports(token, pid, limit) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u).slice(-limit).reverse().map(statusOf); },
+    async userExports(token, pid, limit, postable) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u && (!postable || (x.status === "done" && x.ratio === "9:16"))).slice(-limit).reverse().map(statusOf); },
     async requeueFailedExport(eid, attempts, spendId) {
       const e = exportRows.find((x) => x.id === eid);
       if (!e || e.status !== "failed" || e.attempts !== attempts || e.files_removed_at) return null;

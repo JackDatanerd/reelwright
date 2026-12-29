@@ -260,7 +260,7 @@ describe("Auto-reframe again, every clip, and a fresh search", () => {
     await waitFor(() => expect(status()).toMatch(/Framed 1 of 1 clip /));
     expect(screen.queryAllByTestId("tl-key").length).toBeGreaterThan(0);
     fireEvent.click(btn("Reframe every clip"));
-    await waitFor(() => expect(status()).toContain("already has its own"));
+    await waitFor(() => expect(status()).toContain("already has crop positions"));
   });
 
   it("Find faces again starts a new search although one was stored", async () => {

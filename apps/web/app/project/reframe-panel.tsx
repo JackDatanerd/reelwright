@@ -6,6 +6,8 @@ import { REFRAME_TEXT, heightShareOf, keyText, percentOf, shareOf } from "../../
 // Session 14: the Framing section of the inspector. "Whole picture" (Fit, the letterbox) or Fill (a 9:16 window that moves along keys),
 // Auto-reframe, a position control that sets a key at the playhead, and the list of keys.
 
+const LISTED = 40;
+
 export interface AutoState { kind: "idle" | "working" | "problem" | "done"; text: string }
 export interface ReframePanelProps {
   clip: Clip | null;
@@ -53,6 +55,10 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
   const commitY = () => { if (dragY !== null) { onSetHeight?.(dragY); setDragY(null); } };
   const commit = () => { if (drag !== null) { onSetPercent(drag); setDrag(null); } };
   const busy = auto.kind === "working";
+  // A long video has thousands of positions: the list shows those around the playhead.
+  const nearest = srcMs === null ? 0 : Math.max(0, keys.findIndex((k) => k.t >= srcMs));
+  const from0 = Math.max(0, Math.min(nearest - LISTED / 2, keys.length - LISTED));
+  const listed = keys.slice(from0, from0 + LISTED);
   return (
     <div className="reframe" data-testid="reframe-panel">
       <p className="muted reframe-clip">For: {label}{other ? ` · ${ratio}` : ""}</p>
@@ -100,8 +106,9 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
             </div>
           )}
           {nothingToPan && !canMoveDown ? <p className="muted">{other ? REFRAME_TEXT.alreadyShaped : REFRAME_TEXT.already}</p> : !nothingToPan && <p className="muted">{REFRAME_TEXT.softer}</p>}
+          {keys.length > LISTED && <p className="muted">Showing {listed.length} of {keys.length} positions, around the playhead.</p>}
           <ul className="reframe-keys" aria-label="Crop positions">
-            {keys.map((k) => (
+            {listed.map((k) => (
               <li key={k.t}>
                 <span>{keyText(k)}</span>
                 <button className="secondary" onClick={() => onGoKey(k.t)} aria-label={`Go to the crop position at ${keyText(k)}`}>Go</button>

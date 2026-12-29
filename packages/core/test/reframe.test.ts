@@ -39,7 +39,7 @@ describe("the path", () => {
     expect(keysProblem(K([0, -1]))).not.toBeNull();
     expect(keysProblem([{ t: 0.5, x: 1 }])).not.toBeNull();
     expect(keysProblem([])).not.toBeNull();
-    expect(keysProblem(Array.from({ length: 401 }, (_, i) => ({ t: i, x: 0 })))).not.toBeNull();
+    expect(keysProblem(Array.from({ length: 4001 }, (_, i) => ({ t: i, x: 0 })))).not.toBeNull();
   });
   it("a split gives both halves the path the whole had (within the rounding of one unit)", () => {
     fc.assert(fc.property(

@@ -1,9 +1,9 @@
 // Session 16: take the measurements the hook checks need, from the opening pieces and the last piece of the timeline.
 // The outside world is passed in (so the logic is tested with fakes), like findFaces. A measurement that cannot be taken
 // is left out (the check then says "unknown" and why); it is never guessed. Only footage that is in the video counts.
-import { FX, HOOK_CHECK_LIMITS as L, X_SCALE, firstFaceMs, firstSoundHit, outputMs, pathAt, pathYAt, unwarp, warp, type ReframeKey, type SpeedKey, meanAbsDiff, parseFaceTrack, type HookInput } from "@reelwright/core";
+import { FX, HOOK_CHECK_LIMITS as L, X_SCALE, firstFaceMs, firstSoundHit, outputMs, pathAt, pathYAt, unwarp, warp, type ReframeKey, type SpeedKey, meanAbsDiff, parseFaceTrack, type EndCardSpec, type FaceBox, type HookInput } from "@reelwright/core";
 import type { Grab } from "./frame-source";
-import type { View } from "./view";
+import { viewRect, type View } from "./view";
 
 export interface Piece {
   assetId: string; srcStart: number; srcEnd: number;
@@ -19,6 +19,8 @@ export interface MeasureDeps {
   /** The faces already found for a video, or null (never starts a job: finding faces is an explicit click). */
   faces(assetId: string): Promise<unknown | null>;
   grab: Grab;
+  /** The end card drawn at the size the pictures are read at (RGBA). */
+  card?(spec: EndCardSpec, size: { w: number; h: number }): Promise<ArrayLike<number>>;
 }
 
 export const MEASURE_TEXT = {
@@ -37,6 +39,16 @@ const PORTRAIT = { width: 1080, height: 1920 };
 export function viewOf(p: Pick<Piece, "keys" | "punch">, srcMs: number, out: View["out"] = PORTRAIT): View {
   const keys = p.keys && p.keys.length ? p.keys : null;
   return { centre: keys ? { x: pathAt(keys, srcMs), y: pathYAt(keys, srcMs) } : null, zoom: p.punch ? FX.punchZoom : 1, out };
+}
+
+/** Whether the framing keeps at least half of this face in the picture. */
+function inPicture(face: FaceBox, track: { width: number; height: number }, view: View): boolean {
+  const { width, height } = view.out;
+  const p = viewRect(track.width, track.height, view, width, height);
+  const x = p.x + (face.x / 1000) * p.w, y = p.y + (face.y / 1000) * p.h;
+  const w = (face.w / 1000) * p.w, h = (face.h / 1000) * p.h;
+  const seen = Math.max(0, Math.min(width, x + w) - Math.max(0, x)) * Math.max(0, Math.min(height, y + h) - Math.max(0, y));
+  return seen >= (w * h) / 2;
 }
 
 const lengthOf = (p: Piece): number => outputMs(p.speed, p.srcStart, p.srcEnd);
@@ -67,8 +79,8 @@ function locate(head: readonly Placed[], outMs: number): { piece: Piece; srcMs: 
  * `opening` is the timeline from its first piece (one piece, or as many as cover the first 3 seconds); `last` is its
  * final piece. `shape` is the output shape being looked at.
  */
-export async function measureHook(opening: Piece | readonly Piece[], last: Piece, deps: MeasureDeps, shape: View["out"] = PORTRAIT): Promise<Pick<HookInput, "faceFirstMs" | "soundHitMs" | "motion" | "loop" | "why">> {
-  const out: Pick<HookInput, "faceFirstMs" | "soundHitMs" | "motion" | "loop" | "why"> = { why: {} };
+export async function measureHook(opening: Piece | readonly Piece[], last: Piece, deps: MeasureDeps, shape: View["out"] = PORTRAIT, endCard: EndCardSpec | null = null): Promise<Pick<HookInput, "faceFirstMs" | "faceCut" | "soundHitMs" | "motion" | "loop" | "why">> {
+  const out: Pick<HookInput, "faceFirstMs" | "faceCut" | "soundHitMs" | "motion" | "loop" | "why"> = { why: {} };
   const why = out.why!;
   const head = openingPieces(Array.isArray(opening) ? opening : [opening as Piece]);
   const first = head[0]!.piece;
@@ -82,6 +94,7 @@ export async function measureHook(opening: Piece | readonly Piece[], last: Piece
   const tracks = new Map<string, unknown>();
   let faceAt: number | null = null;
   let faceUnknown: string | null = null;
+  let faceHidden = false;
   for (const { piece, at } of head) {
     try {
       if (!tracks.has(piece.assetId)) tracks.set(piece.assetId, await deps.faces(piece.assetId));
@@ -90,11 +103,15 @@ export async function measureHook(opening: Piece | readonly Piece[], last: Piece
       if (!t || !t.ok) { faceUnknown = MEASURE_TEXT.noFaces; break; }
       const end = sourceAt(piece, L.windowMs - at);
       // the moment a piece ends is already the next piece
-      const found = firstFaceMs(t.track.frames, piece.srcStart, end - piece.srcStart - (end >= piece.srcEnd ? 1 : 0));
+      const span = end - piece.srcStart - (end >= piece.srcEnd ? 1 : 0);
+      const found = firstFaceMs(t.track.frames, piece.srcStart, span, (face, ms) => inPicture(face, t.track, viewOf(piece, ms, shape)));
+      // Only an early face matters to the rule, so only an early one that is cut off is said to be.
+      if (found === null && firstFaceMs(t.track.frames, piece.srcStart, span) !== null) faceHidden = true;
       if (found !== null) { faceAt = at + outputMs(piece.speed, piece.srcStart, piece.srcStart + found); break; }
     } catch { faceUnknown = MEASURE_TEXT.facesFailed; break; }
   }
-  if (faceUnknown) why.face = faceUnknown; else out.faceFirstMs = faceAt;
+  if (faceUnknown) why.face = faceUnknown;
+  else { out.faceFirstMs = faceAt; if (faceAt === null && faceHidden) out.faceCut = true; }
 
   // sound: what is heard, piece after piece, then one search over it
   if (!play) why.sound = MEASURE_TEXT.noWave;
@@ -159,6 +176,12 @@ export async function measureHook(opening: Piece | readonly Piece[], last: Piece
   if (!start.ok) { why.motion = reason(start.reason); why.loop = reason(start.reason); return out; }
   out.motion = meanAbsDiff(start.frames[0]!.data, start.frames[1]!.data);
   try {
+    // With an end card the exported video ends on the card, not on the last clip.
+    if (endCard) {
+      if (!deps.card) { why.loop = MEASURE_TEXT.noPicture; return out; }
+      out.loop = meanAbsDiff(start.frames[0]!.data, await deps.card(endCard, size));
+      return out;
+    }
     const srcMs = Math.max(last.srcStart, Math.round(unwarp(last.speed, warp(last.speed, last.srcEnd) - 80)));
     const end = await read([{ piece: last, srcMs }]);
     if (!end.ok) { why.loop = reason(end.reason); return out; }

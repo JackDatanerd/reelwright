@@ -6,6 +6,8 @@ import { parseDocument, serializeDocument } from "./document";
 import type { TimeMap } from "./timemap";
 import { segmentSource } from "./timemap";
 import { framingKeys, type Ratio } from "./ratio";
+import { audioSettings } from "./cleanup";
+import { EXPORT_FPS } from "./export";
 import type { Clip, Project, Publish, PublishCover } from "./types";
 
 export const PUBLISH_LIMITS = {
@@ -102,10 +104,15 @@ export function setPublish(project: Project, change: PublishChange): Project {
  * null = `atMs` is outside the video.
  */
 export function coverAt(tm: TimeMap, atMs: number, endMs = 0): PublishCover | null {
-  const s = tm.segments.find((x) => atMs >= x.tlStart && atMs < x.tlEnd) ?? (atMs >= tm.duration ? tm.segments[tm.segments.length - 1] : undefined);
+  // A paused player can be anywhere inside a frame: the moment kept is the start of the frame on screen.
+  const frame = Math.floor((atMs * EXPORT_FPS) / 1000 + 1e-6);
+  const videoFrames = Math.round((tm.duration * EXPORT_FPS) / 1000);
+  const inCard = endMs > 0 && frame >= videoFrames;
+  const at = inCard ? tm.duration : Math.min((frame * 1000) / EXPORT_FPS, Math.max(0, tm.duration - 1));
+  const s = atMs < 0 ? undefined : (tm.segments.find((x) => at >= x.tlStart && at < x.tlEnd) ?? (at >= tm.duration ? tm.segments[tm.segments.length - 1] : undefined));
   if (!s) return null;
-  const srcMs = Math.round(segmentSource(s, Math.min(atMs, s.tlEnd)));
-  return { clipId: s.clipId, assetId: s.assetId, srcMs: Math.max(s.srcStart, Math.min(srcMs, s.srcEnd - 1)), ...(endMs > 0 && atMs >= tm.duration ? { card: true as const } : {}) };
+  const srcMs = Math.round(segmentSource(s, Math.min(at, s.tlEnd)));
+  return { clipId: s.clipId, assetId: s.assetId, srcMs: Math.max(s.srcStart, Math.min(srcMs, s.srcEnd - 1)), ...(inCard ? { card: true as const } : {}) };
 }
 
 /** Where the chosen cover is in the video now; null = that moment has been cut. */
@@ -133,29 +140,63 @@ function stable(v: unknown): string {
  * parser first, so the Worker's saved snapshot and the browser's project agree. "" = not a valid project.
  */
 export function renderKey(project: Project, ratio: Ratio = "9:16"): string {
-  return fingerprint(project, (c) => {
+  return fingerprint(project, ratio, true);
+}
+
+/** The 9:16 fingerprint by the previous release's rule: results saved, and exports made, before this one carry it. */
+export const legacyRenderKey = (project: Project): string => fingerprint(project, "9:16", false);
+
+const record = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/**
+ * The caption style as it draws ONE shape: that shape's box only, and settings that say the default left out.
+ * (templates' `styleForRatio` and `normalizeCaptionStyle` say the same; core does not depend on templates.)
+ */
+function styleShown(raw: unknown, ratio: Ratio): Record<string, unknown> {
+  const { boxes, brand: _stale, ...style } = record(raw);
+  const own = ratio === "9:16" ? undefined : record(boxes)[ratio];
+  if (own !== undefined) style.box = own;
+  if (style.templateId === "subtitle") delete style.templateId; // templates' DEFAULT_TEMPLATE_ID
+  if (style.highlight === true) delete style.highlight;
+  if (style.popStress === false) delete style.popStress;
+  return style;
+}
+
+/** The previous rule's caption style: this shape's box, everything else as saved. */
+function previousStyle(raw: unknown, ratio: Ratio): Record<string, unknown> {
+  const { boxes, ...style } = record(raw);
+  const box = record(boxes)[ratio] ?? style.box;
+  return box === undefined ? style : { ...style, box };
+}
+
+/** The logo is on the end card only, so without a card it changes nothing. */
+function brandShown(brand: Project["brand"]): Project["brand"] {
+  if (!brand) return undefined;
+  const { logo, endCard, ...rest } = brand;
+  // Lines count by position (an empty headline keeps its place), so only empty ones at the END say nothing.
+  const lines = endCard?.lines.map((l) => l.trim()) ?? [];
+  while (lines.at(-1) === "") lines.pop();
+  const shown = { ...rest, ...(endCard ? { endCard: { ms: endCard.ms, lines }, ...(logo ? { logo } : {}) } : {}) };
+  return Object.keys(shown).length ? shown : undefined;
+}
+
+/** `current` false = the previous rule, kept only to recognise what it saved. */
+function fingerprint(project: Project, ratio: Ratio, current: boolean): string {
+  const shaped = (c: Clip): Clip => {
     const keys = framingKeys(c, ratio);
     const { reframe: _r, reframeAt: _a, ...clip } = c;
     return keys ? { ...clip, reframe: { keys } } : clip;
-  }, (style) => {
-    // Only this shape's caption box: moving another shape's does not change this video.
-    const { boxes, ...own } = style as { boxes?: Record<string, unknown>; box?: unknown };
-    const box = boxes?.[ratio] ?? own.box;
-    return box === undefined ? own : { ...own, box };
-  });
-}
-
-/** The 9:16 fingerprint as it was before the other shapes' framing was left out; saved post results may carry it. */
-export const legacyRenderKey = (project: Project): string => fingerprint(project, (c) => c, (s) => s);
-
-function fingerprint(project: Project, shaped: (c: Clip) => Clip, styled: (s: Record<string, unknown>) => Record<string, unknown>): string {
+  };
   const parsed = parseDocument(serializeDocument(project));
   if (!parsed.ok) return "";
   // Section names, "keep this pause" marks and the list of removed videos are notes for editing: none reaches the video.
-  const { version: _v, publish: _p, excluded: _x, tokens, sequence, ...rest } = parsed.project;
+  const { version: _v, publish: _p, excluded: _x, tokens, sequence, captionStyle, brand, ...rest } = parsed.project;
   const text = stable({
     ...rest,
-    captionStyle: styled(rest.captionStyle),
+    captionStyle: current ? styleShown(captionStyle, ratio) : previousStyle(captionStyle, ratio),
+    // `stable` leaves out what is undefined.
+    brand: current ? brandShown(brand) : brand,
+    ...(current ? { audio: audioSettings(parsed.project) } : {}), // never set and set back to the default sound the same
     // The tempo correction reaches the video only through the saved triggers, which are compared.
     ...(rest.music ? { music: (({ tempo: _t, ...music }) => music)(rest.music) } : {}),
     tokens: tokens.map(({ hold: _h, ...t }) => t),

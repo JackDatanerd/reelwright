@@ -170,7 +170,7 @@ export function brollSpans(p: Project, tm: TimeMap = createTimeMap(p)): BrollSpa
   return out;
 }
 
-/** Inside what a saved document takes. Past the end of the B-roll video the picture holds its last frame anyway. */
+/** Inside what a saved document takes. Past the end of the B-roll video the voice's own picture comes back. */
 const startWithin = (ms: number): number => (Number.isFinite(ms) ? Math.min(DOCUMENT_LIMITS.maxTimeMs, Math.max(0, Math.round(ms))) : 0);
 
 export interface NewOverlay { id: string; clipId: string; firstTokenId: string; lastTokenId: string; assetId: string; srcStartMs?: number }
@@ -359,6 +359,15 @@ export function overlayProblems(p: Project, index: ReadonlyMap<string, number>):
     taken.push({ clipId: o.clipId, x, y });
   }
   return issues;
+}
+
+/** The spans as they are really seen: one ends where its video runs out. `durationOf` = null when not known. */
+export function seenBroll<T extends BrollSpan>(spans: readonly T[], durationOf: (assetId: string) => number | null): T[] {
+  return spans.flatMap((s) => {
+    const length = durationOf(s.assetId);
+    const end = length === null ? s.end : Math.min(s.end, s.start + Math.max(0, length - s.srcStart));
+    return end > s.start ? [{ ...s, end }] : [];
+  });
 }
 
 /**

@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, resultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets } from "@reelwright/core";
+import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
@@ -887,7 +888,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     // Kept when the video was made; an export from before that is measured from its saved document.
     const doc = snapshot ? parseDocument(snapshot.document) : null;
     let meta = parseResultsMeta(snapshot?.results_meta);
-    if (!meta && doc?.ok) meta = resultsMeta(doc.project);
+    if (!meta && doc?.ok) meta = await measuredMeta(doc.project, e.project_id, d);
     if (!meta) return c.json({ error: "invalid_project" }, 422);
     const { features } = meta;
     if (shareWatched(entry.avgWatchMs, features) > RESULT_RULES.maxShare) return c.json({ error: "watch_time_too_long" }, 422);

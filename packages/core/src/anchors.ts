@@ -2,7 +2,7 @@
 // change which word that is while the cut itself stays, or take the cut away altogether. This keeps both true:
 // a sound moves to the new word of its cut, and a nudge whose cut is gone is dropped, so it cannot sit unseen and
 // later move a split or a trim. Every edit passes through here (history.commit and the commands). Pure.
-import { clipSpans } from "./timemap";
+import { clipSpans, cutMark } from "./timemap";
 import type { Clip, Project, Sfx } from "./types";
 
 /** The end of one piece of a clip: token positions of its last word and of the next word heard in the clip. */
@@ -17,13 +17,17 @@ function pieceEnds(p: Project, clip: Clip, index: ReadonlyMap<string, number>): 
   const { cutAt: _nudges, ...plain } = clip;
   const out = new Map<string, PieceEnd>();
   let j = -1;
-  for (const [start, end] of clipSpans(p, plain)) {
+  const spans = clipSpans(p, plain);
+  spans.forEach(([start, end], n) => {
     while (j + 1 < words.length && words[j + 1]!.start < end) j++;
     const word = words[j];
-    if (!word || word.end <= start) continue;
-    const next = words[j + 1];
-    out.set(word.id, { word: word.id, lo: index.get(word.id)!, hi: next ? index.get(next.id)! : Infinity });
-  }
+    // A piece with no word of its own is named by its pause.
+    const mark = word && word.end > start ? word : cutMark(p, clip.id, start, end);
+    if (!mark) return;
+    const lo = index.get(mark.id)!;
+    const next = words.find((w) => index.get(w.id)! > lo);
+    out.set(mark.id, { word: mark.id, lo, hi: next ? index.get(next.id)! : n === spans.length - 1 ? Infinity : p.tokens.length });
+  });
   return out;
 }
 

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createMusicGain, type MusicSettings, type Span } from "@reelwright/core";
 import { routeThroughGain, setLevel, unlockOnGesture } from "./audio";
-import { elementVolume, needsResync } from "./music";
+import { elementVolume, needsResync, trackPosition } from "./music";
 
 // Signed URLs last about an hour; fetch a fresh one before using an old one.
 const URL_MAX_AGE_MS = 45 * 60_000;
@@ -90,12 +90,14 @@ export function useMusicPreview(opts: {
       setLevel(el, elementVolume(gain(t)));
       if (el.playbackRate !== l.rate) el.playbackRate = l.rate;
       const trackMs = Number.isFinite(el.duration) ? el.duration * 1000 : Infinity;
-      if (t >= l.durationMs || t >= trackMs) {
-        if (!el.paused) el.pause(); // the track is over here (it does not repeat); play() would start it from 0 again
+      const pos = trackPosition(t, l.music.startMs ?? 0, trackMs, l.music.loop === true);
+      el.loop = l.music.loop === true;
+      if (t >= l.durationMs || pos === null) {
+        if (!el.paused) el.pause(); // the track is over here; play() would start it from 0 again
       } else if (el.paused) {
         if (!starting && !refused) {
           starting = true;
-          el.currentTime = t / 1000;
+          el.currentTime = pos / 1000;
           el.play().then(() => { starting = false; retried.current = false; if (!stopped) setProblem(false); }, (e: unknown) => {
             starting = false;
             if (stopped || (e as { name?: string } | null)?.name === "AbortError") return;
@@ -103,7 +105,7 @@ export function useMusicPreview(opts: {
             setProblem(true);
           });
         }
-      } else if (needsResync(el.currentTime * 1000, t)) el.currentTime = t / 1000;
+      } else if (needsResync(el.currentTime * 1000, pos)) el.currentTime = pos / 1000;
       raf = requestAnimationFrame(tick);
     };
     tick();

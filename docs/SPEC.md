@@ -145,7 +145,9 @@ estimated (as in section 5). Pasting never moves a measured time.
 13.6 Beats [M]. Tempo and beat times from the music track; snap to beats; beat sync %.
 Nudge to beat moves a cut only inside the silence beside it, never into a word, else
 says why not. Auto-cut to beat gives suggestions to review, as in Session 10. Loop beat repeats
-playback over the beats or bar around the playhead. A wrong tempo can be counted at half or double speed.
+playback over the beats or bar around the playhead (the person can say which beat starts a bar). A wrong tempo can be
+counted at half or double speed. The music can start part-way into the track and can repeat until the video ends; beat
+times follow it.
 13.7 Effects [M]. Punch-in, shake, glow flash, whip-pan transition, triggered by beats
 or by hits detected in the music. One function of time gives each effect; preview and
 export both use it.

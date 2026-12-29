@@ -101,6 +101,12 @@ export interface MusicSettings {
   triggers?: { beats: number[]; hits: number[] };
   /** The person's correction of the detected tempo (beats.ts scaleBeats). Absent = as heard. Dropped with the track. */
   tempo?: "half" | "half_off" | "double";
+  /** Where in the track the video starts (ms). Absent = at its beginning. */
+  startMs?: number;
+  /** Play the track again from its beginning when it runs out, until the video ends. */
+  loop?: true;
+  /** Which of the first four beats on the timeline starts a bar (Loop 4 beats). Absent = the first. */
+  bar?: 1 | 2 | 3;
 }
 
 /** Session 20: effects on one clip. */

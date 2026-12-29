@@ -129,7 +129,7 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
   // Session 19: nudged cuts.
   if (clip.cutAt) {
     out.forEach((piece, i) => {
-      const word = lastWordIn(p, clip.id, piece[0], piece[1]);
+      const word = cutMark(p, clip.id, piece[0], piece[1]);
       const end = word ? clip.cutAt![word.id] : undefined;
       if (word === null || end === undefined) return;
       const { lo, hi } = cutBounds(p, word);
@@ -174,13 +174,37 @@ export function lastWordIn(p: Project, clipId: string, from: number, to: number)
   return null;
 }
 
+/** The least of a pause a piece must play for the pause to name its cut. */
+export const MIN_PAUSE_MARK_MS = 50;
+
+/**
+ * The token that names the cut at the end of the source span [from, to): the last word heard in it, else the last pause in
+ * it (a piece can be all silence, and its cut still takes a nudge or a sound). Null when it holds neither.
+ */
+export function cutMark(p: Project, clipId: string, from: number, to: number): Token | null {
+  const word = lastWordIn(p, clipId, from, to);
+  if (word) return word;
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip) return null;
+  const first = p.tokens.findIndex((t) => t.id === clip.firstTokenId);
+  const cut = new Set(clip.removed);
+  for (let i = p.tokens.findIndex((t) => t.id === clip.lastTokenId); i >= first; i--) {
+    const t = p.tokens[i]!;
+    // Enough of it to be a pause: the few ms of padding left between two cuts are no place for a sound.
+    if (t.kind !== "word" && !cut.has(t.id) && Math.min(t.end, to) - Math.max(t.start, from) >= MIN_PAUSE_MARK_MS) return t;
+  }
+  return null;
+}
+
 /**
  * How far the end of the piece that ends with `word` may be moved (source ms): no earlier than the word's end (or the
  * end of a held pause after it), and no later than one crossfade before the next word starts, whether that word is
  * cut or not. So it only ever moves through silence. `lo > hi` means there is no room at all.
  */
 export function cutBounds(p: Project, word: Token): { lo: number; hi: number; nextWord: Token | null } {
-  let lo = word.end;
+  // A pause that names a cut (a piece with no word in it) may itself be shortened, unless it is held.
+  const floor = word.kind === "word" || word.hold === true ? word.end : word.start;
+  let lo = floor;
   let last = word.end;
   for (let i = p.tokens.indexOf(word) + 1; i < p.tokens.length && p.tokens[i]!.assetId === word.assetId; i++) {
     const t = p.tokens[i]!;

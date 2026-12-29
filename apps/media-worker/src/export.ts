@@ -362,7 +362,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const curve = sampleMusicGain(plan.music.blocks, plan.music, totalMs);
       await writeFile(curveFile, Buffer.from(curve.buffer, curve.byteOffset, curve.byteLength));
       final = join(dir, "mix-music.wav");
-      const withMusic = await ffmpeg(musicMixArgs(mix, musicPath, curveFile, final, { totalMs, curveHz: MUSIC_CURVE_HZ }), deadline, log);
+      const withMusic = await ffmpeg(musicMixArgs(mix, musicPath, curveFile, final, { totalMs, curveHz: MUSIC_CURVE_HZ, startMs: plan.music.startMs, loop: plan.music.loop }), deadline, log);
       if (withMusic.code !== 0) return failed(withMusic.code);
     }
     // Session 23: sound effects go on top of voice and music (never ducked), also BEFORE loudness.

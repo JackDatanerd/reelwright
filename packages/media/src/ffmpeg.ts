@@ -636,9 +636,13 @@ export function muxArgs(list: string, audio: string, output: string, o: { totalM
  * The curve is only 1 kHz and is brought up to the sample rate by the resampler (a smooth curve; corners are rounded
  * by well under a millisecond). `pan` with explicit gains is used for mono to stereo: the default up-mix would lose 3 dB.
  */
-export function musicMixArgs(voice: string, music: string, curve: string, output: string, o: { totalMs: number; curveHz: number }): string[] {
+export function musicMixArgs(voice: string, music: string, curve: string, output: string, o: { totalMs: number; curveHz: number; startMs?: number | undefined; loop?: boolean | undefined }): string[] {
+  const startMs = o.startMs ?? 0;
+  // The start is cut off after resampling, sample-exact. A repeating file is read only as far as the video needs.
+  const skip = startMs > 0 ? `atrim=start_sample=${samples(startMs)},asetpts=PTS-STARTPTS,` : "";
+  const again = o.loop ? ["-stream_loop", "-1", "-t", ((startMs + o.totalMs) / 1000 + 1).toFixed(3)] : [];
   const parts = [
-    `[1:a]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
+    `[1:a]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,${skip}apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
     `[2:a]aresample=${AUDIO_RATE},pan=stereo|c0=c0|c1=c0,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[g]`,
     "[m][g]amultiply[mg]",
     `[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[v]`,
@@ -647,6 +651,7 @@ export function musicMixArgs(voice: string, music: string, curve: string, output
   return [
     ...COMMON,
     ...INPUT(voice),
+    ...again,
     ...SOURCE(music),
     "-protocol_whitelist", "file", "-f", "f32le", "-ar", String(o.curveHz), "-ac", "1", "-i", curve,
     "-filter_complex", parts.join(";"),

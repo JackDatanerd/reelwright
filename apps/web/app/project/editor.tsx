@@ -7,7 +7,7 @@ import {
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
-  cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
+  cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, seenBroll, setMusicBar, setMusicTiming, timelineBeats, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
   brandedStyle, endCardMs, setBrand, type BrandChange,
   beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice, STEP_TOO_BIG, type HistoryMerge } from "@reelwright/core";
@@ -378,8 +378,17 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const { beats: heardBeats, retry: retryBeats } = useBeats(musicNow?.assetId ?? null, async (assetId) => (await api<{ audioUrl: string }>(`/api/assets/${assetId}/playback`)).audioUrl);
   // The track as the person says its tempo should be counted.
   const tempo = musicNow?.tempo;
-  const beatState = useMemo(() => (heardBeats.kind !== "ready" || !tempo ? heardBeats
-    : { ...heardBeats, grid: { beats: scaleBeats(heardBeats.grid.beats, tempo), bpm: heardBeats.grid.bpm * (tempo === "double" ? 2 : 0.5) } }), [heardBeats, tempo]);
+  const startMs = musicNow?.startMs ?? 0;
+  const loopMs = musicNow?.loop ? musicFiles.find((f) => f.id === musicNow.assetId)?.durationMs ?? null : null;
+  // Counted as the person says, then moved to where the track sits under the video: these are timeline times.
+  const beatState = useMemo(() => {
+    if (heardBeats.kind !== "ready" && heardBeats.kind !== "none") return heardBeats;
+    const hits = timelineBeats(heardBeats.hits, startMs, loopMs);
+    if (heardBeats.kind === "none") return { ...heardBeats, hits };
+    const counted = tempo ? scaleBeats(heardBeats.grid.beats, tempo) : heardBeats.grid.beats;
+    const bpm = heardBeats.grid.bpm * (tempo === "double" ? 2 : tempo ? 0.5 : 1);
+    return { ...heardBeats, hits, grid: { beats: timelineBeats(counted, startMs, loopMs), bpm } };
+  }, [heardBeats, tempo, startMs, loopMs]);
   const beats = beatState.kind === "ready" ? beatState.grid.beats : null;
   const [snapBeats, setSnapBeats] = useState(true);
   const [loopUnit, setLoopUnit] = useState<LoopUnit | null>(null);
@@ -387,13 +396,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const loopFor = useRef<{ segments: unknown; beats: unknown } | null>(null);
   const chooseLoop = useCallback((unit: LoopUnit | null) => {
     const total = derived.timeMap?.duration ?? 0;
-    const range = unit && beats ? loopRange(beats, player.at(), unit, total) : null;
+    const range = unit && beats ? loopRange(beats, player.at(), unit, total, musicNow?.bar) : null;
     loopFor.current = range ? { segments: derived.segments, beats } : null;
     setLoopUnit(range ? unit : null);
     player.setLoop(range);
     if (unit && !range) setNote("There is no beat to loop here.");
     if (range) void player.seek(range.start).then(() => player.play());
-  }, [beats, derived.segments, derived.timeMap, player]);
+  }, [beats, derived.segments, derived.timeMap, player, musicNow?.bar]);
   // An edit or another track changes where the beats fall in the picture: stop looping rather than repeat the wrong stretch.
   const setPlayerLoop = player.setLoop;
   useEffect(() => {
@@ -618,7 +627,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const pacing = useMemo(() => pacingReport(pacingPieces(segments.flatMap((s) => {
     const fx = shownProject?.sequence.find((c) => c.id === s.clipId)?.fx;
     return framingSteps(s, reframeOf(s.clipId) ?? [], { punch: fx?.punch, whip: fx?.whip });
-  }), broll)), [segments, reframeOf, broll, shownProject]);
+  }), seenBroll(broll, (id) => videos.find((v) => v.id === id)?.durationMs ?? null))), [segments, reframeOf, broll, shownProject, videos]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
     fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
@@ -756,9 +765,31 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     let p = setMusicTempo(history.present, next);
     if (p === history.present) return;
     // Shake and flash already on the old count move to the new one, in the same undo step.
-    if (p.music?.triggers) p = setMusicTriggers(p, { beats: scaleBeats(heardBeats.grid.beats, next ?? undefined), hits: heardBeats.hits });
+    if (p.music?.triggers) p = setMusicTriggers(p, { beats: timelineBeats(scaleBeats(heardBeats.grid.beats, next ?? undefined), startMs, loopMs), hits: timelineBeats(heardBeats.hits, startMs, loopMs) });
     setMsg(""); setNote("");
     setHistory(commit(history, { ...p, version: history.present.version + 1 }));
+  };
+  // Where the track starts and whether it repeats. Shake and flash move with it, in the same undo step.
+  const chooseTiming = (change: { startMs?: number; loop?: boolean }) => {
+    if (!history || raw || previewing) return;
+    let p = setMusicTiming(history.present, change);
+    if (p === history.present || !p.music) return;
+    if (history.present.music?.triggers && (heardBeats.kind === "ready" || heardBeats.kind === "none")) {
+      const at = p.music.startMs ?? 0;
+      const length = p.music.loop ? musicFiles.find((f) => f.id === p.music!.assetId)?.durationMs ?? null : null;
+      const grid = heardBeats.kind === "ready" ? scaleBeats(heardBeats.grid.beats, p.music.tempo) : [];
+      p = setMusicTriggers(p, { beats: timelineBeats(grid, at, length), hits: timelineBeats(heardBeats.hits, at, length) });
+    }
+    setMsg(""); setNote("");
+    setHistory(commit(history, { ...p, version: history.present.version + 1 }));
+  };
+  const chooseBar = () => {
+    if (!history || raw || previewing || !beats) return;
+    const at = nearestBeat(beats, player.at());
+    if (at === null) return;
+    const next = setMusicBar(history.present, beats.indexOf(at));
+    setMsg(""); setNote(next === history.present ? "That beat already starts a bar." : "Bars are now counted from that beat.");
+    if (next !== history.present) setHistory(commit(history, next));
   };
   // Speed (Session 22): one undo step.
   const changeSpeed = useCallback((clipId: string, from: number, to: number) => {
@@ -839,7 +870,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const total = segments.length ? segments[segments.length - 1]!.tlEnd : 0;
   const nearest = beats ? nearestBeat(beats, player.timelineMs) : null;
   const sfxBeat = nearest !== null && nearest < total ? nearest : null;
-  const offBeat = useMemo(() => new Set(beatState.kind === "working" ? [] : sfx.placed.filter((x) => x.sfx.anchor.on === "beat" && !(beats && onBeat(beats, x.atMs))).map((x) => x.sfx.id)), [sfx, beats, beatState.kind]);
+  // Only when the beats are known can a sound be said to be off them (not while loading, after a failure or with no music).
+  const offBeat = useMemo(() => new Set(beatState.kind !== "ready" && beatState.kind !== "none" ? [] : sfx.placed.filter((x) => x.sfx.anchor.on === "beat" && !(beats && onBeat(beats, x.atMs))).map((x) => x.sfx.id)), [sfx, beats, beatState.kind]);
   const placeSounds = (sound: NewSound, where: CutChoice[] | { beatMs: number } | { start: true }, gainDb: number, hitUnread = false) => {
     // The newest history: finding an uploaded file's hit point takes a moment.
     const h = histRef.current;
@@ -1349,7 +1381,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       )}
 
       {postOpen && history && (
-        <PostScreen projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
+        <PostScreen videos={videos} projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
           whyNot={derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
           savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={fontEpoch} onMeasured={setLastExport} onChange={changePublish} onClose={closePost} />
       )}
@@ -1584,7 +1616,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <section aria-label="Effects" data-tab="effects">
                 <h2>Effects</h2>
                 <EffectsPanel project={history.present} clip={targetClip} label={targetLabel} span={spans[history.present.sequence.findIndex((c) => c.id === targetClip?.id)] ?? null}
-                  beats={beatState} missing={missingTriggers(history.present)} disabled={!!raw || !!previewing} change={changeFx} useTrackTimes={useTrackTimes} />
+                  beats={beatState} missing={missingTriggers(history.present)} disabled={!!raw || !!previewing} atStart={!!targetClip && derived.timeMap?.clipStart(targetClip.id) === 0} change={changeFx} useTrackTimes={useTrackTimes} />
               </section>
               <section aria-label="Sound" data-tab="sound">
                 <h2>Sound</h2>
@@ -1592,7 +1624,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               </section>
               <section aria-label="Music" data-tab="sound">
                 <h2>Music</h2>
-                <MusicPanel project={history.present} files={musicFiles} setTrack={chooseTrack} setLevels={chooseLevels} problem={musicPreview.problem ? MUSIC_TEXT.playFailed : ""} />
+                <MusicPanel project={history.present} files={musicFiles} setTrack={chooseTrack} setLevels={chooseLevels} setTiming={chooseTiming} timingBusy={beatState.kind === "working" || !!raw || !!previewing} problem={musicPreview.problem ? MUSIC_TEXT.playFailed : ""} />
               </section>
               <section aria-label="Sound effects" data-tab="sound">
                 <h2>Sound effects</h2>
@@ -1603,7 +1635,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               {musicNow && (
                 <section aria-label="Beats" data-tab="sound">
                   <h2>Beats</h2>
-                  <BeatPanel project={history.present} state={beatState} disabled={!!raw || !!previewing} retry={retryBeats} setTempo={chooseTempo} nudge={nudge} apply={applyBeatPlan}
+                  <BeatPanel project={history.present} state={beatState} disabled={!!raw || !!previewing} retry={retryBeats} setTempo={chooseTempo} setBar={chooseBar} nudge={nudge} apply={applyBeatPlan}
                     goTo={(ms) => void player.seek(ms)} loop={player.loop ? loopUnit : null} setLoop={chooseLoop} />
                 </section>
               )}
@@ -1628,7 +1660,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         {history && !raw && derived.timeMap && shownProject && (
           <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
             sfx={sfx.placed.map((x) => ({ id: x.sfx.id, at: x.atMs, hitMs: x.sfx.hitMs, name: x.sfx.builtin ? SFX_NAME[x.sfx.builtin] : musicFiles.find((f) => f.id === x.sfx.assetId)?.filename ?? "Sound" }))}
-            music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null, blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
+            music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: shownProject.music.loop ? null : (() => { const d = musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null; return d === null ? null : Math.max(0, d - (shownProject.music!.startMs ?? 0)); })(), blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
             select={(id) => { setTrimLine(null); setClipPick(id); }} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} touch={phone} waves={waves} />
         )}
       </section>

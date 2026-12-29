@@ -81,7 +81,7 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
         ? <>
             <div className="field"><label htmlFor="sfx-cut">Cut</label>
               <select id="sfx-cut" value={keyOf(cut)} onChange={(e) => setCutKey(e.currentTarget.value)}>
-                {cuts.map((c, i) => <option key={keyOf(c)} value={keyOf(c)}>Cut {i + 1} at {secs(c.atMs)} s, after “{c.word}”</option>)}
+                {cuts.map((c, i) => <option key={keyOf(c)} value={keyOf(c)}>Cut {i + 1} at {secs(c.atMs)} s, {c.word ? `after “${c.word}”` : "after a pause"}</option>)}
               </select></div>
             <div className="row">
               <button className="secondary" disabled={blocked} onClick={() => void place([cut])}>Put on this cut</button>
@@ -125,7 +125,7 @@ export function SfxPanel({ project, files, cuts, beatMs, placed, lost, offBeat, 
           );
         })}
       </ul>
-      {rows.length > 0 && <p className="muted">An effect's hit point lands on the mark. Effects are not lowered under speech; loudness is set after they are added.</p>}
+      {rows.length > 0 && <p className="muted">An effect's hit point lands on the mark; changing an uploaded file's hit point changes it wherever that file is used. Effects are not lowered under speech; loudness is set after they are added.</p>}
     </>
   );
 }

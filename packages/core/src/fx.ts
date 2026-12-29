@@ -84,7 +84,10 @@ export function fxAt(spans: readonly FxSpan[], t: number): Fx {
   };
   if (s.whip && t - s.start < FX.whipMs) whip(t - s.start, 1);
   else {
-    const next = spans[i + 1];
+    // A line with nothing left to play has no picture to whip to or from.
+    let n = i + 1;
+    while (n < spans.length && spans[n]!.end <= spans[n]!.start) n++;
+    const next = spans[n];
     if (next?.whip && next.start - s.end <= 1 && s.end - t <= FX.whipMs) whip(Math.max(0, s.end - t), -1);
   }
   return out;
@@ -115,8 +118,9 @@ export function fxSpans(p: Project, tm: TimeMap = createTimeMap(p)): FxSpan[] {
     const start = tm.clipStart(c.id), end = tm.clipEnd(c.id);
     const fx: ClipFx = c.fx ?? {};
     const span: FxSpan = { start, end };
+    if (end <= start) return span; // every word cut: nothing to put an effect on
     if (fx.punch) span.punch = true;
-    if (fx.whip && index > 0) span.whip = true; // nothing to whip from at the very start
+    if (fx.whip && start > 0) span.whip = true; // nothing to whip from at the very start
     const times = (on: "beat" | "hit") => (on === "beat" ? triggers?.beats : triggers?.hits) ?? [];
     const before = p.sequence[index - 1]?.fx;
     const carries = runsOn(c, index);

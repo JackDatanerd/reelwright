@@ -4,7 +4,8 @@ import type { MusicSettings, Project } from "./types";
 import type { TempoChoice } from "./beats";
 
 // Session 13 (SPEC 13.9 for sound, section 7 for music with ducking). Music plays under the voice from the start
-// of the video. It does not loop: a short track ends, a long one is cut at the end of the video, and the last
+// of the video, from its start point (music.startMs). Without `loop` a short track ends; with it the track repeats. A long
+// one is cut at the end of the video, and the last
 // second fades out. While someone speaks the music is lowered; WHEN is decided only from the word times, through
 // the same time map as the captions, so a cut word never lowers the music and a surviving word always does.
 //
@@ -13,7 +14,10 @@ import type { TempoChoice } from "./beats";
 export interface Span { start: number; end: number }
 
 export const MUSIC_DEFAULTS: MusicSettings = { assetId: "", gainDb: -18, duck: { on: true, amountDb: 12 } };
-export const MUSIC_BOUNDS = { gainDb: [-40, 0], duckAmountDb: [0, 30] } as const satisfies Record<string, readonly [number, number]>;
+export const MUSIC_BOUNDS = {
+  /** Where the track may start: uploads are at most 10 minutes. */
+  startMs: [0, 10 * 60_000],
+  gainDb: [-40, 0], duckAmountDb: [0, 30] } as const satisfies Record<string, readonly [number, number]>;
 
 /**
  * The ducking shape. These are tunable constants (nobody has measured them on real speech yet):
@@ -122,8 +126,8 @@ export const clampDuckAmountDb = (v: number, fallback: number = MUSIC_DEFAULTS.d
 /** Put a track under the video with the default level. Replacing keeps the user's own levels. */
 export function setMusicTrack(p: Project, assetId: string): Project {
   if (p.music && p.music.assetId === assetId) return p;
-  // Another track has other beats: the saved times go.
-  const { triggers: _old, tempo: _oldTempo, ...levels } = p.music ?? { ...MUSIC_DEFAULTS };
+  // Another track has other beats: the saved times go, and so does a start point chosen in the old one.
+  const { triggers: _old, tempo: _oldTempo, startMs: _start, bar: _bar, ...levels } = p.music ?? { ...MUSIC_DEFAULTS };
   const next: MusicSettings = p.music ? { ...levels, duck: { ...p.music.duck }, assetId } : { ...MUSIC_DEFAULTS, assetId, duck: { ...MUSIC_DEFAULTS.duck } };
   return { ...p, music: next, version: p.version + 1 };
 }
@@ -131,7 +135,7 @@ export function setMusicTrack(p: Project, assetId: string): Project {
 /** Count the track's beats at half or double speed, or as heard (null). Saved hit times are not touched. */
 export function setMusicTempo(p: Project, tempo: TempoChoice | null): Project {
   if (!p.music || (p.music.tempo ?? null) === tempo) return p;
-  const { tempo: _old, ...rest } = p.music;
+  const { tempo: _old, bar: _bar, ...rest } = p.music; // another count, so another first beat of the bar
   return { ...p, music: tempo ? { ...rest, tempo } : rest, version: p.version + 1 };
 }
 
@@ -145,9 +149,7 @@ export function setMusicLevels(p: Project, change: { gainDb?: number; duckOn?: b
   const m = p.music;
   if (m === null) return p;
   const next: MusicSettings = {
-    ...(m.triggers ? { triggers: m.triggers } : {}),
-    ...(m.tempo ? { tempo: m.tempo } : {}),
-    assetId: m.assetId,
+    ...m,
     gainDb: change.gainDb === undefined ? m.gainDb : clampMusicGainDb(change.gainDb, m.gainDb),
     duck: {
       on: change.duckOn === undefined ? m.duck.on : change.duckOn,
@@ -156,4 +158,28 @@ export function setMusicLevels(p: Project, change: { gainDb?: number; duckOn?: b
   };
   if (next.gainDb === m.gainDb && next.duck.on === m.duck.on && next.duck.amountDb === m.duck.amountDb) return p;
   return { ...p, music: next, version: p.version + 1 };
+}
+
+/**
+ * Where in the track to start, and whether to repeat it. Either one moves every beat against the picture, so the saved
+ * beat times and the chosen bar go; the caller saves the times again from the track it has.
+ */
+export function setMusicTiming(p: Project, change: { startMs?: number; loop?: boolean }): Project {
+  const m = p.music;
+  if (m === null) return p;
+  const [lo, hi] = MUSIC_BOUNDS.startMs;
+  const startMs = change.startMs === undefined || !Number.isFinite(change.startMs) ? m.startMs ?? 0 : Math.min(hi, Math.max(lo, Math.round(change.startMs)));
+  const loop = change.loop ?? m.loop === true;
+  if (startMs === (m.startMs ?? 0) && loop === (m.loop === true)) return p;
+  const { startMs: _s, loop: _l, bar: _b, triggers: _t, ...rest } = m;
+  return { ...p, music: { ...rest, ...(startMs > 0 ? { startMs } : {}), ...(loop ? { loop: true as const } : {}) }, version: p.version + 1 };
+}
+
+/** Say which beat (by its place in the list of beats on the timeline) starts a bar. */
+export function setMusicBar(p: Project, beatIndex: number): Project {
+  if (!p.music || !Number.isInteger(beatIndex) || beatIndex < 0) return p;
+  const bar = beatIndex % 4;
+  if (bar === (p.music.bar ?? 0)) return p;
+  const { bar: _old, ...rest } = p.music;
+  return { ...p, music: bar ? { ...rest, bar: bar as 1 | 2 | 3 } : rest, version: p.version + 1 };
 }

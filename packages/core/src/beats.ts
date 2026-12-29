@@ -222,3 +222,23 @@ export function matchBeats(detected: readonly number[], labels: readonly number[
   for (const p of pairs) if (!usedD.has(p.d) && !usedL.has(p.l)) { usedD.add(p.d); usedL.add(p.l); offsets.push(p.off); }
   return { matched: offsets.length, missed: labels.length - offsets.length, extra: detected.length - offsets.length, offsets };
 }
+
+/** A repeating track's beats are written out this far: the longest video that can be exported. */
+export const LOOPED_BEATS_MS = 15 * 60_000;
+
+/**
+ * Times in the music file (beats or hits) as times on the timeline, for a track that starts `startMs` in. `loopMs` is
+ * the track's length when it repeats, else null.
+ */
+export function timelineBeats(times: readonly number[], startMs: number, loopMs: number | null): number[] {
+  if (loopMs === null || loopMs < 1000) return times.filter((t) => t >= startMs).map((t) => t - startMs);
+  const out: number[] = [];
+  for (let base = -startMs; base < LOOPED_BEATS_MS; base += loopMs) {
+    for (const t of times) {
+      const at = Math.round(base + t);
+      // Where one pass meets the next, two beats can fall almost together: keep the first.
+      if (t < loopMs && at >= 0 && at < LOOPED_BEATS_MS && (!out.length || at - out[out.length - 1]! >= 100)) out.push(at);
+    }
+  }
+  return out;
+}

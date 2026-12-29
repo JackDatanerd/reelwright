@@ -1,3 +1,29 @@
+# Sound and effects (audit of Section 12, round 2)
+
+No migration of its own. Redeploy the API Worker FIRST (or with the web app): the old one refuses the new music settings.
+Redeploy the web app and the media-worker image too; an old image ignores the music's start point and repeat.
+
+Fixed:
+- Nudge to beat could say "moved onto a beat" while the cut had gone (beside a split half, or where the speed changes).
+- A cut with only a pause before it could not take a sound or a nudge.
+- Whip-pan was half done around a line with every word cut.
+- Loop beat found nothing at the end of the track; beat sounds were flagged off the beat while beats could not be loaded;
+  B-roll that had run out still counted as on screen (pacing check, results).
+- Two core timeline property cases failed now and then: a split half that reaches into a pause gives way while its
+  neighbour plays that pause, so a trim, delete or reorder may change what that half shows. The test now allows it.
+
+Added: start the music part-way into the track; repeat it until the video ends; "A bar starts here" for Loop 4 beats;
+an uploaded sound's hit point now changes everywhere that file is used.
+
+Changed, TELL ME IF NOT WANTED: a speed change alone is not a cut, so a nudge will not move one piece right up to the
+next there.
+
+Splitting a line was fixed by Section 9 round 3, which landed during this pass; its version is the one kept. Still open
+there: in 25 of 2,677 random splits B-roll differed afterwards, each time for 0.2 s or less.
+
+All unit and FFmpeg tests passed (the slow exporter files run in groups). Not run: the browser tests.
+Not verified: the preview by ear and eye, a deployed site, beat detection on real hand-labelled music (scripts/beats.ts).
+
 # Web saving and data (audit of Section 15, round 3)
 
 No migration of its own. Redeploy the API Worker and the web app. Either order works.

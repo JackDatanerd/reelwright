@@ -36,6 +36,19 @@ class Stop extends Error {
 }
 
 /**
+ * The results measures of a video. B-roll that runs out gives the picture back, so its videos' lengths are part of what
+ * was on screen.
+ */
+export async function measuredMeta(project: Project, projectId: string, d: Deps): Promise<ResultsMeta | null> {
+  const lengths = new Map<string, number | null>();
+  for (const assetId of new Set((project.overlays ?? []).map((o) => o.assetId))) {
+    const a = await d.db.getAsset(assetId);
+    lengths.set(assetId, a && a.project_id === projectId ? a.duration_ms : null);
+  }
+  return resultsMeta(project, (id) => lengths.get(id) ?? null);
+}
+
+/**
  * Process one export. The document snapshot taken when the user pressed Export is the only input; the project is never
  * re-read, so a retry renders exactly what was asked for. All the failure paths end in `failed` with a short code the web app words.
  */
@@ -72,7 +85,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
     const project = parsed.project;
     // Only 9:16 takes results. Kept on the row so that the document can be dropped once the files are.
     // (Never a reason to fail the export: without it, results are measured from the document, which then stays.)
-    if (row.ratio === "9:16") try { meta = resultsMeta(project); } catch (e) { console.error("results meta", e instanceof Error ? e.message : "unknown"); }
+    if (row.ratio === "9:16") try { meta = await measuredMeta(project, row.project_id, d); } catch (e) { console.error("results meta", e instanceof Error ? e.message : "unknown"); }
     const template = resolveTemplate(project.captionStyle);
     if (!isRatio(row.ratio)) throw new Stop("invalid_project");
     const built = planFor(project, row.ratio);

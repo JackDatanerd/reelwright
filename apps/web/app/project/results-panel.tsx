@@ -1,4 +1,5 @@
 "use client";
+import type { BrollFile } from "../../lib/broll";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RESULT_RULES, evaluateResults, videoFeatures, type PostPlatform, type Project, type ResultPost } from "@reelwright/core";
 import { ApiError, api, explain as explainCode } from "../../lib/api";
@@ -22,8 +23,11 @@ const day = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.ge
 /** In the person's own time, not the server's. */
 const when = (iso: string) => { const d = new Date(iso); return `${day(d)} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 
+const NO_VIDEOS: readonly BrollFile[] = [];
+
 /** Session 29: type in how a post did. An estimate appears only when the test on your own posts passes. */
-export function ResultsPanel({ projectId, project, platform, newExport }: { projectId: string; project: Project; platform: PostPlatform; newExport: string }) {
+export function ResultsPanel({ videos = NO_VIDEOS, projectId, project, platform, newExport }: {
+  videos?: readonly BrollFile[]; projectId: string; project: Project; platform: PostPlatform; newExport: string }) {
   const app = APPS[platform].tab;
   const [data, setData] = useState<{ consent: boolean; results: Saved[] } | null>(null);
   const [exports, setExports] = useState<ExportView[]>([]);
@@ -76,7 +80,7 @@ export function ResultsPanel({ projectId, project, platform, newExport }: { proj
     void run(() => api("/api/results/consent", { method: "PUT", body: { consent: on } }), on ? "" : "Switched off. Your saved results are deleted.");
   };
   const evaluation = useMemo(() => evaluateResults(data?.results ?? [], platform), [data, platform]);
-  const now = useMemo(() => videoFeatures(project), [project]);
+  const now = useMemo(() => videoFeatures(project, (id) => videos.find((v) => v.id === id)?.durationMs ?? null), [project, videos]);
   const shown = useMemo(() => verdict(evaluation, app, now), [evaluation, app, now]);
   const here = (data?.results ?? []).filter((r) => r.projectId === projectId && r.platform === platform);
 

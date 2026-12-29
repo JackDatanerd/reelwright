@@ -1,4 +1,5 @@
 "use client";
+import type { BrollFile } from "../../lib/broll";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, brandedStyle, coverAt, coverTime, endCardMs, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover, type Ratio } from "@reelwright/core";
 import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
@@ -8,6 +9,8 @@ import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { ResultsPanel } from "./results-panel";
 
 export interface PostScreenProps {
+  /** The project's B-roll videos, for their lengths. */
+  videos?: readonly BrollFile[];
   projectId: string;
   project: Project;
   ready: boolean;
@@ -27,7 +30,7 @@ const SAID: Record<Check["status"], string> = { pass: "Passes", fail: "Fails", u
 const at = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(1).padStart(4, "0")}`;
 
 /** Session 26 and 26b: get a finished video, a cover and the post text ready, and post them yourself. Nothing is posted from here. */
-export function PostScreen({ projectId, project, ready, whyNot, savedVersion, keyNow, fontEpoch, onMeasured, onChange, onClose }: PostScreenProps) {
+export function PostScreen({ videos = [], projectId, project, ready, whyNot, savedVersion, keyNow, fontEpoch, onMeasured, onChange, onClose }: PostScreenProps) {
   // Which app the checks and the words are for. A view: it is not saved, and the video is the same for all three.
   const [platform, setPlatform] = useState<PostPlatform>("tiktok");
   const to = APPS[platform];
@@ -256,7 +259,7 @@ export function PostScreen({ projectId, project, ready, whyNot, savedVersion, ke
           <p className="muted">These are reminders, not rules: you can post whatever they say. To post on a set day, use {to.app}’s own scheduling if your account has it.</p>
         </section>
 
-        <ResultsPanel projectId={projectId} project={project} platform={platform} newExport={done?.exportId ?? ""} />
+        <ResultsPanel videos={videos} projectId={projectId} project={project} platform={platform} newExport={done?.exportId ?? ""} />
       </div>
     </div>
   );

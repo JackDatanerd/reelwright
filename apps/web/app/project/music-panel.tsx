@@ -9,11 +9,15 @@ export interface MusicPanelProps {
   files: readonly MusicFile[];
   setTrack: (assetId: string | null) => void;
   setLevels: (change: { gainDb?: number; duckOn?: boolean; duckAmountDb?: number }) => void;
+  /** Where the track starts and whether it repeats. */
+  setTiming: (change: { startMs?: number; loop?: boolean }) => void;
+  /** Beats are still being found, so a change of timing could not save them again yet. */
+  timingBusy: boolean;
   /** The preview could not play the track. */
   problem: string;
 }
 
-export function MusicPanel({ project, files, setTrack, setLevels, problem }: MusicPanelProps) {
+export function MusicPanel({ project, files, setTrack, setLevels, setTiming, timingBusy, problem }: MusicPanelProps) {
   const music = project.music;
   const ready = files.filter((f) => f.status === "ready");
   const current = music ? files.find((f) => f.id === music.assetId) ?? null : null;
@@ -40,8 +44,22 @@ export function MusicPanel({ project, files, setTrack, setLevels, problem }: Mus
             <label htmlFor="music-duck">Lower by <span className="muted" data-testid="music-duck-text">{music.duck.amountDb} dB</span></label>
             <input id="music-duck" type="range" min={MUSIC_BOUNDS.duckAmountDb[0]} max={MUSIC_BOUNDS.duckAmountDb[1]} step={1} value={music.duck.amountDb} disabled={!music.duck.on} onChange={(e) => setLevels({ duckAmountDb: Number(e.currentTarget.value) })} />
           </div>
+          <div className="field">
+            <label htmlFor="music-start">Start the track at (seconds)</label>
+            <input id="music-start" type="number" min={0} step={0.1} key={`${music.assetId}:${music.startMs ?? 0}`} defaultValue={(music.startMs ?? 0) / 1000} disabled={timingBusy}
+              onBlur={(e) => {
+                const typed = Math.round(Number(e.currentTarget.value) * 1000);
+                // Never past the end of the track: at least its last second is left to play.
+                const most = current?.durationMs ? Math.max(0, current.durationMs - 1000) : MUSIC_BOUNDS.startMs[1];
+                const startMs = Number.isFinite(typed) ? Math.min(most, Math.max(0, typed)) : music.startMs ?? 0;
+                e.currentTarget.value = String(startMs / 1000);
+                setTiming({ startMs });
+              }}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+          </div>
+          <label className="check"><input type="checkbox" checked={music.loop === true} disabled={timingBusy} onChange={(e) => setTiming({ loop: e.currentTarget.checked })} /> Repeat the track until the video ends</label>
           {problem && <p className="error" role="alert">{problem}</p>}
-          <p className="muted">The music starts with the video, does not repeat, and fades out over the last second. It is lowered from the word times, so a word you cut never lowers it. The preview is close; the exported video is exact, and its loudness is set after the music is added.</p>
+          <p className="muted">The music starts with the video and fades out over the last second. It is lowered from the word times, so a word you cut never lowers it. The preview is close; the exported video is exact, and its loudness is set after the music is added.</p>
         </>
       )}
     </>

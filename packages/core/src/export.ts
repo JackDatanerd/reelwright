@@ -105,6 +105,10 @@ export interface PlanMusic {
   gainDb: number;
   duck: { on: boolean; amountDb: number };
   blocks: Span[];
+  /** Where in the track the video starts; absent = its beginning. */
+  startMs?: number;
+  /** Repeat the track until the video ends. */
+  loop?: true;
 }
 
 export type ExportPlanError = "empty" | "too_long" | "too_many_segments" | "too_many_captions" | "invalid_project";
@@ -171,7 +175,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       ...(sfx.length ? { sfx } : {}),
       ...(endCard ? { endCard } : {}),
       ...(project.music
-        ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project) } }
+        ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project), ...(project.music.startMs ? { startMs: project.music.startMs } : {}), ...(project.music.loop ? { loop: true as const } : {}) } }
         : {}),
     },
   };
@@ -368,7 +372,10 @@ function parsePlanMusic(raw: unknown, total: number): PlanMusic | string {
     out.push({ start: b.start, end: b.end });
     prevEnd = b.end;
   }
-  return { assetId, gainDb, duck: { on: duck.on, amountDb: duck.amountDb }, blocks: out };
+  const { startMs, loop } = raw;
+  if (startMs !== undefined && !inRange(startMs, MUSIC_BOUNDS.startMs)) return "music.startMs is invalid";
+  if (loop !== undefined && loop !== true) return "music.loop is invalid";
+  return { assetId, gainDb, duck: { on: duck.on, amountDb: duck.amountDb }, blocks: out, ...(startMs ? { startMs } : {}), ...(loop ? { loop: true as const } : {}) };
 }
 
 /** The asset ids of uploaded sound effects in a plan. */

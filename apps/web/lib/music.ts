@@ -14,6 +14,13 @@ export function contentTypeFor(file: { name: string; type: string }): string {
 export const MUSIC_DRIFT_MS = 200;
 export const needsResync = (audioMs: number, timelineMs: number): boolean => Math.abs(audioMs - timelineMs) > MUSIC_DRIFT_MS;
 
+/** Where in the track the preview should be at timeline time `t`; null = the track is over. */
+export function trackPosition(t: number, startMs: number, trackMs: number, loop: boolean): number | null {
+  const at = t + startMs;
+  if (at < trackMs) return at;
+  return loop && trackMs > 0 ? at % trackMs : null;
+}
+
 /** HTMLMediaElement.volume is 0..1 and cannot amplify; the music level is never above full scale, but clamp anyway. */
 export const elementVolume = (gain: number): number => (Number.isFinite(gain) ? Math.min(1, Math.max(0, gain)) : 0);
 

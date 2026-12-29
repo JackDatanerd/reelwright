@@ -219,6 +219,18 @@ export function parseMusic(raw: unknown): MusicSettings | null | string {
     if (!(TEMPO_CHOICES as readonly unknown[]).includes(raw.tempo)) return "music.tempo is invalid";
     out.tempo = raw.tempo as TempoChoice;
   }
+  if (raw.startMs !== undefined) {
+    if (!inRange(raw.startMs, MUSIC_BOUNDS.startMs)) return "music.startMs is invalid";
+    if (raw.startMs > 0) out.startMs = raw.startMs;
+  }
+  if (raw.loop !== undefined) {
+    if (raw.loop !== true) return "music.loop is invalid";
+    out.loop = true;
+  }
+  if (raw.bar !== undefined) {
+    if (raw.bar !== 1 && raw.bar !== 2 && raw.bar !== 3) return "music.bar is invalid";
+    out.bar = raw.bar;
+  }
   return out;
 }
 
@@ -264,7 +276,7 @@ const FX_KEYS: Keys<ClipFx> = { punch: true, whip: true, shake: true, flash: tru
 const SPEED_KEYS: Keys<SpeedKey> = { t: true, pct: true };
 const REFRAME_KEYS: Keys<NonNullable<Clip["reframe"]>> = { keys: true };
 const REFRAME_KEY_KEYS: Keys<ReframeKey> = { t: true, x: true, y: true };
-const MUSIC_KEYS: Keys<MusicSettings> = { assetId: true, gainDb: true, duck: true, triggers: true, tempo: true };
+const MUSIC_KEYS: Keys<MusicSettings> = { assetId: true, gainDb: true, duck: true, triggers: true, tempo: true, startMs: true, loop: true, bar: true };
 const DUCK_KEYS: Keys<MusicSettings["duck"]> = { on: true, amountDb: true };
 const TRIGGER_KEYS: Keys<NonNullable<MusicSettings["triggers"]>> = { beats: true, hits: true };
 const AUDIO_KEYS: Keys<Part<"audio">> = { loudness: true, denoise: true };

@@ -15,13 +15,15 @@ export interface EffectsPanelProps {
   beats: BeatState;
   missing: boolean;
   disabled: boolean;
+  /** The clip is what the video opens on (an emptied line before it does not count). */
+  atStart?: boolean;
   change: (clipId: string, change: FxChange) => void;
   useTrackTimes: () => void;
 }
 
-export function EffectsPanel({ project, clip, label, span, beats, missing, disabled, change, useTrackTimes }: EffectsPanelProps) {
+export function EffectsPanel({ project, clip, label, span, beats, missing, disabled, atStart, change, useTrackTimes }: EffectsPanelProps) {
   if (!clip) return <p className="muted">Select a clip on the timeline.</p>;
-  const first = project.sequence[0]?.id === clip.id;
+  const first = atStart ?? project.sequence[0]?.id === clip.id;
   const answered = beats.kind === "ready" || beats.kind === "none";
   const when = (kind: "shake" | "flash", name: string) => {
     const value = clip.fx?.[kind] ?? "";

@@ -268,10 +268,13 @@ export function updateSfx(p: Project, id: string, change: { gainDb?: number; hit
   const gainDb = change.gainDb === undefined ? old.gainDb : clampGain(change.gainDb, old.gainDb);
   // The built-in sounds have a known hit point.
   const hitMs = change.hitMs === undefined || old.assetId === undefined ? old.hitMs : clampHit(change.hitMs, old.hitMs);
-  if (gainDb === old.gainDb && hitMs === old.hitMs && licence === old.licence) return same(p, "no_change");
+  const sameFile = (s: Sfx): boolean => old.assetId !== undefined && s.assetId === old.assetId;
+  // The hit point and the licence belong to the file, so every use of it follows; the level is this one's own.
+  const hitChanged = change.hitMs !== undefined && old.assetId !== undefined && list.some((s) => sameFile(s) && s.hitMs !== hitMs);
+  if (gainDb === old.gainDb && hitMs === old.hitMs && licence === old.licence && !hitChanged) return same(p, "no_change");
   return edited(p, list.map((s) => {
     const next = s === old ? { ...s, gainDb, hitMs } : s;
-    return old.assetId !== undefined && s.assetId === old.assetId ? { ...next, licence: licence! } : next;
+    return sameFile(s) ? { ...next, licence: licence!, ...(change.hitMs !== undefined ? { hitMs } : {}) } : next;
   }));
 }
 

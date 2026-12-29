@@ -4,7 +4,7 @@
 // Pure: no network, no clock, no randomness that is not seeded.
 
 import { endCardMs } from "./brand";
-import { brollSpans } from "./broll";
+import { brollSpans, seenBroll } from "./broll";
 import { cutsOf } from "./beat-cuts";
 import { placeSfx } from "./sfx";
 import { createTimeMap, type TimeMap } from "./timemap";
@@ -77,7 +77,8 @@ export function firstVoiceMs(project: Project, tm: TimeMap = createTimeMap(proje
   return null;
 }
 
-export function videoFeatures(project: Project): VideoFeatures | null {
+/** `durationOf` = how long a B-roll video is, so one that ran out is not counted as still on screen. */
+export function videoFeatures(project: Project, durationOf: (assetId: string) => number | null = () => null): VideoFeatures | null {
   const tm = createTimeMap(project);
   if (!(tm.duration > 0)) return null;
   const videoMs = tm.duration + endCardMs(project);
@@ -92,7 +93,7 @@ export function videoFeatures(project: Project): VideoFeatures | null {
       words++;
     }
   }
-  const broll = brollSpans(project, tm).reduce((a, s) => a + (s.end - s.start), 0);
+  const broll = seenBroll(brollSpans(project, tm), durationOf).reduce((a, s) => a + (s.end - s.start), 0);
   const per10s = (n: number) => (n * 10_000) / tm.duration;
   return {
     lengthSec: videoMs / 1000,
@@ -110,8 +111,8 @@ export function videoFeatures(project: Project): VideoFeatures | null {
 export interface ResultsMeta { features: VideoFeatures; key: string; legacyKey: string }
 
 /** null = nothing that could be posted (no video, or nothing to fingerprint). */
-export function resultsMeta(project: Project): ResultsMeta | null {
-  const features = videoFeatures(project), key = renderKey(project);
+export function resultsMeta(project: Project, durationOf?: (assetId: string) => number | null): ResultsMeta | null {
+  const features = videoFeatures(project, durationOf), key = renderKey(project);
   return features && key ? { features, key, legacyKey: legacyRenderKey(project) } : null;
 }
 

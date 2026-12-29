@@ -20,9 +20,11 @@ export interface BeatPanelProps {
   goTo: (ms: number) => void;
   loop: LoopUnit | null;
   setLoop: (unit: LoopUnit | null) => void;
+  /** The beat nearest the playhead starts a bar. */
+  setBar: () => void;
 }
 
-export function BeatPanel({ project, state, disabled, retry, setTempo, nudge, apply, goTo, loop, setLoop }: BeatPanelProps) {
+export function BeatPanel({ project, state, disabled, retry, setTempo, nudge, apply, goTo, loop, setLoop, setBar }: BeatPanelProps) {
   const [open, setOpen] = useState(false);
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const beats = state.kind === "ready" ? state.grid.beats : null;
@@ -78,7 +80,7 @@ export function BeatPanel({ project, state, disabled, retry, setTempo, nudge, ap
           <ul className="list" aria-label="Suggested cut moves">
             {plan.suggestions.map((s) => (
               <li key={s.id}>
-                <label><input type="checkbox" checked={s.chosen} onChange={(e) => tick(s.id, e.currentTarget.checked)} /> Cut after “{s.word}” at {at(s.fromMs)}: {off(s.fromMs, s.toMs)}</label>
+                <label><input type="checkbox" checked={s.chosen} onChange={(e) => tick(s.id, e.currentTarget.checked)} /> {s.word ? `Cut after “${s.word}”` : "Cut after a pause"} at {at(s.fromMs)}: {off(s.fromMs, s.toMs)}</label>
               </li>
             ))}
           </ul>
@@ -91,8 +93,9 @@ export function BeatPanel({ project, state, disabled, retry, setTempo, nudge, ap
       <div className="row" role="group" aria-label="Loop beat">
         <button className="secondary" aria-pressed={loop === "beat"} onClick={() => setLoop(loop === "beat" ? null : "beat")}>Loop beat</button>
         <button className="secondary" aria-pressed={loop === "four"} onClick={() => setLoop(loop === "four" ? null : "four")}>Loop 4 beats</button>
+        <button className="secondary" disabled={disabled} onClick={setBar}>A bar starts here</button>
       </div>
-      <p className="muted">Nudge only moves a cut inside the silence beside it. Loop repeats the preview around the playhead and changes nothing.</p>
+      <p className="muted">Nudge only moves a cut inside the silence beside it. Loop repeats the preview around the playhead and changes nothing. The detector finds beats, not bars: move to a first beat and press “A bar starts here” so Loop 4 beats lines up.</p>
     </div>
   );
 }

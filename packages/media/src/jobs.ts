@@ -40,6 +40,9 @@ export interface Unstarted { unstarted: true }
 export const isUnstarted = (r: unknown): r is Unstarted => typeof r === "object" && r !== null && (r as { unstarted?: unknown }).unstarted === true;
 export const isPending = (r: unknown): r is Pending => typeof r === "object" && r !== null && (r as { pending?: unknown }).pending === true;
 
+/** `cut_short`: less could be read than the file says it holds. `damaged`: parts of it did not decode. */
+export type MediaWarning = "cut_short" | "damaged";
+
 export interface MediaInfo {
   durationMs: number;
   width: number; // after rotation is applied
@@ -50,6 +53,8 @@ export interface MediaInfo {
   videoCodec: string;
   audioCodec: string | null;
   hdr?: "arib-std-b67" | "smpte2084" | null;
+  /** The clip was made, but part of the file could not be read. */
+  warning?: MediaWarning;
 }
 
 export type RunResult =
@@ -62,6 +67,7 @@ export type JobError =
   | "not_audio" // a music file that is not an audio file we accept (or has a picture track)
   | "no_audio_stream"
   | "no_video_stream"
+  | "unsupported_codec" // FFmpeg has no decoder for the picture or for any of the sound
   | "too_long"
   | "too_big_dimensions"
   | "ffmpeg_failed"

@@ -118,6 +118,7 @@ export const ERROR_TEXT: Record<string, string> = {
   too_big_dimensions: "That video is larger than 4096 pixels on a side.",
   probe_failed: "We could not read that file.",
   ffmpeg_failed: "Processing failed.",
+  unsupported_codec: "This file uses a video or sound format we cannot read (some pro and raw camera formats). Save it as H.264 or HEVC with AAC sound and upload that.",
   timeout: "Processing took too long.",
   output_failed: "Processing failed.",
   size_mismatch: "The upload did not match the file size. Try again.",
@@ -146,3 +147,10 @@ export const ERROR_TEXT: Record<string, string> = {
   conflict: "The project changed in another tab. Reload and try again.",
 };
 export const explain = (code: string) => ERROR_TEXT[code] ?? COMMON_TEXT[code] ?? "Something went wrong. Try again.";
+
+/** A clip that was made although part of its file could not be read. */
+const CLIP_WARNINGS: Record<string, string> = {
+  cut_short: "This file holds less than it says it does, so the end may be missing. Check the clip, and upload it again if it is.",
+  damaged: "Parts of this file are damaged and may look or sound wrong. Check the clip before you use it.",
+};
+export const clipWarning = (code: string | null | undefined): string => (code ? CLIP_WARNINGS[code] ?? "" : "");

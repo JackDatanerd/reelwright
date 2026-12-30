@@ -15,6 +15,8 @@ export interface FacesDeps {
   jobState(assetId: string): Promise<{ status: string; error: string | null } | null>;
   sleep(ms: number): Promise<void>;
   now(): number;
+  /** How far the running search is, or null when that is not known. */
+  percent?(assetId: string): Promise<number | null>;
   /** Stop the running job. */
   cancel?(assetId: string): Promise<void>;
 }
@@ -24,7 +26,7 @@ export const FACES_GIVE_UP_MS = 25 * 60 * 1000;
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
 
-export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false): Promise<FacesOutcome> {
+export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false, onPercent?: (percent: number) => void): Promise<FacesOutcome> {
   const read = async (): Promise<FacesOutcome> => {
     try {
       const raw = await d.fetchTrack(assetId);
@@ -56,6 +58,10 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
     if (!s) continue;
     if (s.status === "done") return read();
     if (s.status === "failed") return { ok: false, text: facesError(s.error ?? "") };
+    if (onPercent && d.percent) {
+      const percent = await d.percent(assetId).catch(() => null); // only a report
+      if (typeof percent === "number" && !stop.cancelled) onPercent(percent);
+    }
   }
   return { ok: false, text: "" };
 }
@@ -71,6 +77,7 @@ export const liveDeps: FacesDeps = {
     if (!row && (await signInState()).state === "out") throw new ApiError(401, "unauthorized");
     return row ?? null;
   },
+  async percent(assetId) { return (await api<{ percent: number | null }>(`/api/assets/${assetId}/progress`)).percent; },
   async cancel(assetId) {
     // 409 = nothing is running (it finished first, or the job does not exist yet): there is nothing left to stop.
     try { await api(`/api/assets/${assetId}/faces/cancel`, { method: "POST" }); } catch (e) { if (!(e instanceof ApiError && e.status === 409)) throw e; }

@@ -77,6 +77,8 @@ export interface AssetRow {
   source_etag?: string | null;
   /** Size of what was made from it; counts towards the quota. */
   derived_bytes?: number;
+  /** Set when part of the file could not be read; the clip is usable. */
+  warning?: "cut_short" | "damaged" | null;
 }
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;

@@ -1,3 +1,21 @@
+# Media intake (audit of Section 6, fresh pass)
+
+One migration: `20270113000100_media_warning.sql`. Run it **before** deploying: the project page asks for the new column.
+Then redeploy the media-worker image, the API Worker and the web app.
+
+Fixed: sound with 9-14 or 24 channels failed to process, and 4-16 channel sound stayed that way in the preview; a video
+or sound format FFmpeg cannot decode was retried as a passing fault; an empty first audio track gave a silent waveform,
+transcript and export although a later track had the sound.
+
+Added: a warning on a clip whose file is cut off or damaged; a percentage while faces are being found.
+
+Changed, TELL ME IF NOT WANTED: the sound is the first audio track that is not silent (no picker). More than 8 channels,
+or an unnamed layout, is mixed even channels left and odd channels right. HDR sources drop to 30 fps before tone mapping.
+
+Not verified: the built image (tests ran on FFmpeg 6.1, the image ships Debian's); real phone footage; the warning and
+percentage in a browser; the migration on your Supabase project. Clips uploaded before with an empty first track keep
+their silent preview (export now finds the sound): upload them again.
+
 # Saved documents (audit of Section 8, round 3)
 
 One migration: `20270112000100_document_set_aside_backup.sql` (nothing depends on it; run it any time, sooner is better).

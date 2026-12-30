@@ -8,7 +8,7 @@ import { REFRAME_TEXT, heightShareOf, keyText, percentOf, shareOf } from "../../
 
 const LISTED = 40;
 
-export interface AutoState { kind: "idle" | "working" | "problem" | "done"; text: string }
+export interface AutoState { kind: "idle" | "working" | "problem" | "done"; text: string; percent?: number }
 export interface ReframePanelProps {
   clip: Clip | null;
   label: string;
@@ -73,7 +73,7 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
         <button aria-pressed={fill} disabled={disabled || fill} onClick={onFill} title={REFRAME_TEXT.fillHelp}>Fill the frame</button>
       </div>
       <p className="muted">{fill ? (other ? REFRAME_TEXT.fillWindow : REFRAME_TEXT.fillHelp) : REFRAME_TEXT.fitHelp}</p>
-      <button className="secondary" disabled={disabled || busy} onClick={onAuto} title="Finds the main face and keeps it in the frame">{busy ? "Looking for faces…" : "Auto-reframe (follows the main face)"}</button>
+      <button className="secondary" disabled={disabled || busy} onClick={onAuto} title="Finds the main face and keeps it in the frame">{busy ? `Looking for faces…${auto.percent === undefined ? "" : ` ${auto.percent}%`}` : "Auto-reframe (follows the main face)"}</button>
       {onAutoAll && <button className="secondary" disabled={disabled || busy} onClick={onAutoAll} title="Only clips without crop positions of their own">Reframe every clip</button>}
       {onRescan && <button className="secondary" disabled={disabled || busy} onClick={onRescan} title="Uses one of today's face searches">Find faces again</button>}
       {busy && onCancel && <button className="secondary" onClick={onCancel}>Stop looking</button>}

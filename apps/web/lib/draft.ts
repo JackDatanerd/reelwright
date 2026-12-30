@@ -69,7 +69,7 @@ async function transcript(asset: DraftAsset, params: DraftParams, d: DraftDeps, 
  * Do everything that needs the network. A transcription problem stops the draft (there is nothing to edit without words). A face
  * problem does not: the draft is still made, with the framing left alone, and `note` says why.
  */
-export async function prepareDraft(asset: DraftAsset, params: DraftParams, d: DraftDeps, stop: { cancelled: boolean } = { cancelled: false }, onStage: (s: DraftStage) => void = () => {}): Promise<DraftPrep> {
+export async function prepareDraft(asset: DraftAsset, params: DraftParams, d: DraftDeps, stop: { cancelled: boolean } = { cancelled: false }, onStage: (s: DraftStage, percent?: number) => void = () => {}): Promise<DraftPrep> {
   if (asset.hasAudio === false) return { ok: false, text: DRAFT_TEXT.noSound };
   const failed = await transcript(asset, params, d, stop, onStage);
   if (stop.cancelled) return { ok: false, text: "" };
@@ -77,7 +77,7 @@ export async function prepareDraft(asset: DraftAsset, params: DraftParams, d: Dr
 
   if (asset.width && asset.height && nothingToCrop(asset.width, asset.height, 1080, 1920)) return { ok: true, faces: { kind: "tall" }, note: "" };
   onStage("faces");
-  const r = await findFaces(asset.id, d.faces, stop);
+  const r = await findFaces(asset.id, d.faces, stop, false, (percent) => onStage("faces", percent));
   if (stop.cancelled) return { ok: false, text: "" };
   if (!r.ok) return { ok: true, faces: { kind: "unavailable" }, note: DRAFT_TEXT.facesFailed + r.text };
   const path = planReframe(r.track);

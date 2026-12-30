@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_FILE_MS, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, type PictureHold, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch,
+  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, type PictureHold, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch, type SoundPick,
   type ExportRequest, type ExportRunResult, type HdrTransfer, type ExportSegmentInput, type Loudness, type MixInput, type SegmentFx, type SourceMatrix,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
+import { chooseAudio, pickOf, usableTracks } from "./audio";
 import { run } from "./exec";
 import type { Storage } from "./storage";
 
@@ -102,14 +103,14 @@ async function stretchSound(input: string, inputStartMs: number, output: string,
 }
 
 /** Session 23: each effect's samples (built in, or decoded from the upload) and the sample its mark falls on. */
-async function sfxVoices(plan: ExportPlan, schedule: FrameSchedule, paths: ReadonlyMap<string, string>, dir: string, deadline: number, log: (m: string) => void): Promise<SfxVoice[] | { code: Code | "too_long" }> {
+async function sfxVoices(plan: ExportPlan, schedule: FrameSchedule, paths: ReadonlyMap<string, { path: string; sound: SoundPick }>, dir: string, deadline: number, log: (m: string) => void): Promise<SfxVoice[] | { code: Code | "too_long" }> {
   const decoded = new Map<string, Float32Array>();
   let n = 0;
   // The length is measured by decoding: an mp3's header can guess several times too long (or short).
   const bytesOf = (ms: number): number => Math.round((ms * SFX_RATE) / 1000) * 8;
-  for (const [id, path] of paths) {
+  for (const [id, { path, sound }] of paths) {
     const pcm = join(dir, `sfx-in-${n++}.f32`);
-    const r = await ffmpeg(pcmArgs(path, pcm, { startMs: 0, durationMs: SFX_MAX_FILE_MS + 500 }), deadline, log);
+    const r = await ffmpeg(pcmArgs(path, pcm, { ...sound, startMs: 0, durationMs: SFX_MAX_FILE_MS + 500 }), deadline, log);
     if (r.code !== 0) return { code: r.code };
     const b = await readFile(pcm);
     if (b.length > bytesOf(SFX_MAX_FILE_MS)) return { code: "too_long" };
@@ -143,7 +144,7 @@ function writeSfxTrack(output: string, voices: readonly SfxVoice[], total: numbe
  * duration cannot say how far the picture goes (a browser recording has none, and it can be wrong), and a variable-rate
  * picture can only be cut correctly knowing where its frames are.
  */
-async function pictureTimes(path: string, stream: "V:0" | "a:0" = "V:0"): Promise<Float64Array | null> {
+async function pictureTimes(path: string, stream: "V:0" | `a:${number}` = "V:0"): Promise<Float64Array | null> {
   const r = await run("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", SOURCE_FORMATS, "-select_streams", stream, "-show_entries", "packet=pts_time,flags:format=start_time", "-of", "json=compact=1", path], { timeoutMs: 120_000, maxStdout: 32 * 1024 * 1024 });
   if (r.timedOut || r.code !== 0) return null;
   try {
@@ -215,15 +216,16 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean; mono: boolean; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
+    const local = new Map<string, { path: string; hasAudio: boolean; mono: boolean; pick: SoundPick; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
     if (musicId !== null && [...plan.segments, ...(plan.broll ?? [])].some((s) => s.assetId === musicId)) return fail("plan_invalid");
     let musicPath: string | null = null;
+    let musicSound: SoundPick = {};
     // Session 23: uploaded sound effects are sound files too.
     const sfxIds = new Set(planSfxAssetIds(plan));
-    const sfxPaths = new Map<string, string>();
+    const sfxPaths = new Map<string, { path: string; sound: SoundPick }>();
     for (const id of planAssetIds(plan)) {
       const path = join(dir, `in-${n++}`);
       try { await storage.download(keyOf.get(id)!, path); } catch { return fail("input_failed"); }
@@ -234,18 +236,22 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       if (id === musicId || sfxIds.has(id)) {
         const sound = parseAudioProbe(json);
         if (!sound.ok) return fail("input_failed");
-        if (id === musicId) musicPath = path;
-        if (sfxIds.has(id)) sfxPaths.set(id, path);
+        const pick = pickOf(usableTracks(json)[0] ?? null);
+        if (id === musicId) { musicPath = path; musicSound = pick; }
+        if (sfxIds.has(id)) sfxPaths.set(id, { path, sound: pick });
         continue;
       }
       const info = parseProbe(json);
       if (!info.ok) return fail("input_failed");
       const times = await pictureTimes(path);
       if (times === null) return fail("input_failed");
+      // The same choice the upload made, so the export has the sound the preview had.
+      const chosen = await chooseAudio(path, json);
+      if (!chosen.ok) return fail(chosen.error);
+      const pick = pickOf(chosen.track);
       // Only B-roll needs to know how far its file's sound goes (see `brollHold`).
-      const sound = info.info.hasAudio && (plan.broll ?? []).some((b) => b.assetId === id) ? await pictureTimes(path, "a:0") : null;
-      const channels = (json as { streams?: Array<{ codec_type?: string; channels?: number }> }).streams?.find((s) => s.codec_type === "audio")?.channels;
-      local.set(id, { mono: channels === 1, soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
+      const sound = info.info.hasAudio && (plan.broll ?? []).some((b) => b.assetId === id) ? await pictureTimes(path, `a:${chosen.track?.index ?? 0}`) : null;
+      local.set(id, { mono: chosen.track?.channels === 1, pick, soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
     }
 
     await progress(10);
@@ -276,7 +282,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const lead = s.speed ? 0 : s.lead;
       const preMs = Math.max(0, holdFrame(l.times, s.srcStart) - lead);
       const hold = voiceHold(l.times, s.srcStart - lead - preMs, s.srcStart, Math.max(s.srcEnd, s.srcStart + (frames * 1000) / plan.fps));
-      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, hasAudio: l.hasAudio, ...(l.mono ? { mono: true } : {}), srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
+      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, hasAudio: l.hasAudio, ...(l.mono ? { mono: true } : {}), ...(l.pick.audioIndex ? { audioIndex: l.pick.audioIndex } : {}), ...(l.pick.fold ? { fold: l.pick.fold } : {}), srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");
@@ -297,7 +303,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const durationMs = Math.ceil(unwarp(s.speed, base + bodyMs + s.tail)) + 100 - startMs;
       const pcm = join(dir, "piece.f32");
       const sound = join(dir, `sound-${i}.f32`);
-      const r = await ffmpeg(pcmArgs(seg.path, pcm, { startMs, durationMs, ...(seg.mono ? { mono: true } : {}) }), deadline, log);
+      const r = await ffmpeg(pcmArgs(seg.path, pcm, { startMs, durationMs, audioIndex: seg.audioIndex, fold: seg.fold, ...(seg.mono ? { mono: true } : {}) }), deadline, log);
       if (r.code !== 0) return failed(r.code);
       const frames = Math.round(s.lead * perMs) + Math.round(bodyMs * perMs) + Math.round(s.tail * perMs);
       if (!(await stretchSound(pcm, startMs, sound, { keys: s.speed, srcStartMs: s.srcStart, leadMs: s.lead, frames, deadline }))) return fail("timeout");
@@ -364,7 +370,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const curve = sampleMusicGain(plan.music.blocks, plan.music, totalMs);
       await writeFile(curveFile, Buffer.from(curve.buffer, curve.byteOffset, curve.byteLength));
       final = join(dir, "mix-music.wav");
-      const withMusic = await ffmpeg(musicMixArgs(mix, musicPath, curveFile, final, { totalMs, curveHz: MUSIC_CURVE_HZ, startMs: plan.music.startMs, loop: plan.music.loop }), deadline, log);
+      const withMusic = await ffmpeg(musicMixArgs(mix, musicPath, curveFile, final, { totalMs, curveHz: MUSIC_CURVE_HZ, startMs: plan.music.startMs, loop: plan.music.loop, ...musicSound }), deadline, log);
       if (withMusic.code !== 0) return failed(withMusic.code);
     }
     // Session 23: sound effects go on top of voice and music (never ducked), also BEFORE loudness.

@@ -33,6 +33,8 @@ async function find(job: JobRow, asset: AssetRow, held: Held, used: number, d: D
   else {
     const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
     const durationMs = asset.duration_ms ?? 0;
+    // A run that died left its report behind: a new attempt must not start by showing it.
+    if (held.claimed) await d.storage.delete(keys.mediaProgress(prefix)).catch(() => {});
     let r: Awaited<ReturnType<Deps["runFaces"]>>;
     try {
       r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs });
@@ -58,6 +60,9 @@ async function find(job: JobRow, asset: AssetRow, held: Held, used: number, d: D
       catch { error = "storage_failed"; }
     }
   }
+
+  // The report is only for while it runs: however this run ended, the next must not start by showing it.
+  if (asset.status === "ready") await d.storage.delete(keys.mediaProgress(assetPrefix(asset.owner_id, asset.project_id, asset.id))).catch(() => {});
 
   const finished = new Date(d.now()).toISOString();
   if (error === null) {

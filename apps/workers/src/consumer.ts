@@ -5,7 +5,7 @@ import { handleFaces } from "./faces";
 import { handleTranscribe } from "./transcribe";
 import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 
-const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "too_long", "too_big_dimensions", "upload_missing",
+const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "unsupported_codec", "too_long", "too_big_dimensions", "upload_missing",
   "timeout", // a second run of the same file would take just as long
 ]);
 export const MAX_ATTEMPTS = 3;
@@ -116,7 +116,7 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
   if (result.ok) {
     const i = result.info;
     const audioOnly = asset.kind === "audio";
-    await firm(() => d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes }));
+    await firm(() => d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes, ...(i.warning ? { warning: i.warning } : {}) }));
     await firm(() => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
     return "ack";
   }

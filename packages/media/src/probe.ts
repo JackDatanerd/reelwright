@@ -1,6 +1,7 @@
 import { AUDIO_LIMITS, DURATION_TOLERANCE_MS, LIMITS } from "./limits";
 import type { JobError, MediaInfo } from "./jobs";
 import type { HdrTransfer, SourceMatrix } from "./ffmpeg";
+import { decodable } from "./audio";
 
 interface Stream {
   codec_type?: string;
@@ -13,7 +14,7 @@ interface Stream {
   sample_aspect_ratio?: string;
   color_transfer?: string;
   disposition?: { attached_pic?: number };
-  tags?: { rotate?: string };
+  tags?: { rotate?: string; DURATION?: string };
   side_data_list?: { rotation?: number }[];
 }
 
@@ -57,6 +58,27 @@ function headerSeconds(format: { duration?: string; start_time?: string } | unde
 /** Whether a claimed length is over a limit given in whole seconds. */
 const overLimit = (seconds: number, limitSec: number): boolean => seconds * 1000 > limitSec * 1000 + DURATION_TOLERANCE_MS;
 
+const clock = (t: string | undefined): number => {
+  const m = /^(\d+):(\d+):(\d+(?:\.\d+)?)$/.exec(t ?? "");
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : NaN;
+};
+
+/**
+ * How long the header says the picture and sound go on (ms), leaving out tracks of anything else (subtitles can run past
+ * both). MP4 gives each stream a length; Matroska a DURATION tag, which is the time it ENDS. Falls back to `fallbackMs`.
+ */
+export function claimedMediaMs(json: unknown, fallbackMs: number): number {
+  const j = json as { streams?: Stream[]; format?: { start_time?: string } } | null;
+  const start = Math.max(0, Number(j?.format?.start_time ?? 0) || 0);
+  let longest = 0;
+  for (const s of j?.streams ?? []) {
+    if ((s.codec_type !== "video" && s.codec_type !== "audio") || s.disposition?.attached_pic) continue;
+    const own = s.duration !== undefined ? Number(s.duration) : clock(s.tags?.DURATION) - start;
+    if (Number.isFinite(own) && own > longest) longest = own;
+  }
+  return longest > 0 ? Math.round(longest * 1000) : fallbackMs;
+}
+
 /**
  * Parse `ffprobe -print_format json -show_streams -show_format` output.
  * Display rotation: ffprobe reports the matrix rotation as negative for clockwise
@@ -75,7 +97,10 @@ export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok:
   if (!names.some((n) => ALLOWED_DEMUXERS.includes(n))) return { ok: false, error: "not_video" };
   const v = j.streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
   if (!v || !v.width || !v.height) return { ok: false, error: "no_video_stream" };
-  const a = j.streams.find((s) => s.codec_type === "audio");
+  const sounds = j.streams.filter((s) => s.codec_type === "audio");
+  const a = sounds.find((s) => decodable(s.codec_name));
+  // A format FFmpeg cannot open (some raw and pro camera codecs) fails the same way every time: say so at once.
+  if (!decodable(v.codec_name) || (sounds.length > 0 && !a)) return { ok: false, error: "unsupported_codec" };
   const rotation = rotationOf(v);
   const swap = rotation === 90 || rotation === 270;
   const durSec = headerSeconds(j.format, v.duration);
@@ -94,7 +119,7 @@ export function parseProbe(json: unknown): { ok: true; info: MediaInfo } | { ok:
       fps: Math.round(saneFps(parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate)) * 1000) / 1000,
       hasAudio: !!a,
       rotation,
-      videoCodec: v.codec_name ?? "unknown",
+      videoCodec: v.codec_name!,
       audioCodec: a?.codec_name ?? null,
       hdr: hdrOf(v),
     },
@@ -129,8 +154,10 @@ export function parseAudioProbe(json: unknown): { ok: true; info: MediaInfo } | 
   const names = (j.format?.format_name ?? "").split(",");
   if (!names.some((n) => ALLOWED_AUDIO_DEMUXERS.includes(n))) return { ok: false, error: "not_audio" };
   if (j.streams.some((s) => s.codec_type === "video" && !s.disposition?.attached_pic)) return { ok: false, error: "not_audio" };
-  const a = j.streams.find((s) => s.codec_type === "audio");
-  if (!a) return { ok: false, error: "no_audio_stream" };
+  const sounds = j.streams.filter((s) => s.codec_type === "audio");
+  if (!sounds.length) return { ok: false, error: "no_audio_stream" };
+  const a = sounds.find((s) => decodable(s.codec_name));
+  if (!a) return { ok: false, error: "unsupported_codec" };
   const durSec = headerSeconds(j.format, a.duration);
   // An mp3 without a header for it gets a guess from the first frame's bit rate, which can be far off either way.
   if (!names.includes("mp3") && overLimit(durSec, AUDIO_LIMITS.maxDurationSec)) return { ok: false, error: "too_long" };

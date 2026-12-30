@@ -3,9 +3,9 @@ import { assetPrefix, chunkFilterGraph, handleStorageGate, keys, parseAudioProbe
 
 const video = (format: Record<string, string>, stream: Record<string, unknown> = {}) => parseProbe({
   format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", ...format },
-  streams: [{ codec_type: "video", width: 1280, height: 720, ...stream }],
+  streams: [{ codec_type: "video", codec_name: "h264", width: 1280, height: 720, ...stream }],
 });
-const sound = (duration: string, format = "wav") => parseAudioProbe({ format: { format_name: format, duration }, streams: [{ codec_type: "audio" }] });
+const sound = (duration: string, format = "wav") => parseAudioProbe({ format: { format_name: format, duration }, streams: [{ codec_type: "audio", codec_name: "pcm_s16le" }] });
 
 describe("the early length check", () => {
   it("allows the same margin as the check on what decoded", () => {
@@ -37,7 +37,7 @@ describe("proxy and export arguments", () => {
   });
   it("converts colours that are not BT.709 and leaves the rest alone", () => {
     expect(vf(proxyArgs("i", "o"))).not.toMatch(/colormatrix|out_color_matrix/);
-    expect(vf(proxyArgs("i", "o", { matrix: "rgb" }))).toMatch(/^scale=out_color_matrix=bt709/);
+    expect(vf(proxyArgs("i", "o", { matrix: "rgb" }))).toMatch(/^fps=fps=30:start_time=0,scale=out_color_matrix=bt709/);
     expect(vf(proxyArgs("i", "o", { matrix: "bt601" }))).toContain("colormatrix=bt601:bt709");
     expect(proxyArgs("i", "o", { matrix: "rgb" })).toContain("-colorspace");
   });

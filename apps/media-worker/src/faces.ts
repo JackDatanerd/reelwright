@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FACE_TRACK_LIMITS, parseFaceTrack, type FaceFrame } from "@reelwright/core";
 import { LIMITS, ffprobeArgs, isUuid, keyAllowed, keys, type FacesError, type FacesRequest, type FacesRunResult } from "@reelwright/media";
 import { run } from "./exec";
+import { progressReport } from "./pipeline";
 import type { FaceDetector } from "./face-detector";
 import type { Storage } from "./storage";
 
@@ -29,6 +30,9 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
   if (!Number.isInteger(req.durationMs) || req.durationMs < 0 || req.durationMs > LIMITS.maxDurationSec * 1000 * 3) return fail("bad_request");
   const deadline = Date.now() + (d.timeoutMs ?? LIMITS.ffmpegTimeoutSec * 1000);
   const dir = await mkdtemp(join(tmpdir(), "faces-"));
+  // For the person waiting: a long clip takes minutes.
+  const report = progressReport(req, storage);
+  const expected = Math.min(FACE_TRACK_LIMITS.maxFrames, Math.ceil(req.durationMs / req.sampleMs));
   try {
     const input = join(dir, "proxy.mp4");
     try { await storage.download(req.proxyKey, input); } catch (e) {
@@ -76,6 +80,7 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
           const boxes = await d.detector.detect(new Uint8Array(frame.buffer, frame.byteOffset, frameBytes), fw, fh);
           frames.push({ t: frames.length * req.sampleMs, faces: boxes.slice(0, FACE_TRACK_LIMITS.maxFacesPerFrame) });
           if (boxes.length) withFace++;
+          if (expected > 0) report.at((100 * frames.length) / expected);
         }
       }
     } catch (e) {
@@ -96,6 +101,7 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
     try { await storage.uploadBytes(facesKey, new TextEncoder().encode(JSON.stringify(parsed.track)), "application/json"); } catch { return fail("storage_failed"); }
     return { ok: true, info: { frames: frames.length, framesWithFace: withFace, width: fw, height: fh, detector: d.detector.name }, outputs: { facesKey } };
   } finally {
+    await report.done();
     await rm(dir, { recursive: true, force: true });
   }
 }

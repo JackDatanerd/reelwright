@@ -90,10 +90,10 @@ export function handleStorageGate(req: Request, bucket: BucketLike, prefix: stri
   return handleGate(req, bucket, { readKeys: [originalKey], writeKeys: [keys.proxy(prefix), keys.audio(prefix), keys.waveform(prefix), keys.mediaProgress(prefix)] });
 }
 
-/** Face job (Session 14): read the one proxy under the asset's prefix, write the one faces file. */
+/** Face job (Session 14): read the one proxy under the asset's prefix, write the faces file and the progress report. */
 export function handleFacesGate(req: Request, bucket: BucketLike, prefix: string, proxyKey: string): Promise<Response> {
   if (!keyAllowed(prefix, proxyKey) || proxyKey !== keys.proxy(prefix)) return Promise.resolve(json({ error: "forbidden" }, 403));
-  return handleGate(req, bucket, { readKeys: [proxyKey], writeKeys: [keys.faces(prefix)] });
+  return handleGate(req, bucket, { readKeys: [proxyKey], writeKeys: [keys.faces(prefix), keys.mediaProgress(prefix)] });
 }
 
 /**

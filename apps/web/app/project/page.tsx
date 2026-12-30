@@ -2,14 +2,14 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
-import { ApiError, api, explain, signInState } from "../../lib/api";
+import { ApiError, api, clipWarning, explain, signInState } from "../../lib/api";
 import { UploadStopped, uploadFile } from "../../lib/upload";
 import { StorageUsed } from "../storage-used";
 import { Editor, type DraftRequest, type PlayRequest } from "./editor";
 import { DRAFT_TEXT, liveDraftDeps, prepareDraft, type DraftStage } from "../../lib/draft";
 import { contentTypeFor, explainMusic, type MusicFile } from "../../lib/music";
 
-interface Asset { id: string; filename: string; status: string; error: string | null; size_bytes: number; duration_ms: number | null; has_audio: boolean | null; width: number | null; height: number | null; kind: "video" | "audio" }
+interface Asset { id: string; filename: string; status: string; error: string | null; size_bytes: number; duration_ms: number | null; has_audio: boolean | null; width: number | null; height: number | null; kind: "video" | "audio"; warning?: string | null }
 interface Job { asset_id: string; status: string; error: string | null }
 
 export default function ProjectPage() {
@@ -39,7 +39,7 @@ function Inner() {
   const [main, setMain] = useState("en");
   const [other, setOther] = useState("sw");
   // The one-click draft (Session 15): which clip, and what it is waiting for.
-  const [drafting, setDrafting] = useState<{ assetId: string; stage: DraftStage } | null>(null);
+  const [drafting, setDrafting] = useState<{ assetId: string; stage: DraftStage; percent?: number | undefined } | null>(null);
   const [draftReq, setDraftReq] = useState<DraftRequest | null>(null);
   const draftStop = useRef({ cancelled: false });
   // Videos that have words in the script (Session 18b: some may come from a pasted SRT, with no transcript).
@@ -57,7 +57,7 @@ function Inner() {
     // Deleted elsewhere: say so, but never take down an editor that may hold unsaved work.
     if (!p.data) { setLoadProblem("gone"); return; }
     setName(p.data.name as string);
-    const a = await sb.from("assets").select("id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind").eq("project_id", id).order("created_at", { ascending: false });
+    const a = await sb.from("assets").select("id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind,warning").eq("project_id", id).order("created_at", { ascending: false });
     if (a.error) { setLoadProblem("network"); return; }
     const ids = ((a.data ?? []) as Asset[]).map((x) => x.id);
     const [j, t] = await Promise.all([
@@ -156,7 +156,7 @@ function Inner() {
     draftStop.current = { cancelled: false };
     const stop = draftStop.current;
     setDrafting({ assetId: a.id, stage: "transcribing" });
-    const r = await prepareDraft({ id: a.id, hasAudio: a.has_audio, width: a.width, height: a.height }, { mainLanguage: main || null, secondaryLanguages: other && other !== main ? [other] : [] }, liveDraftDeps, stop, (stage) => setDrafting({ assetId: a.id, stage }));
+    const r = await prepareDraft({ id: a.id, hasAudio: a.has_audio, width: a.width, height: a.height }, { mainLanguage: main || null, secondaryLanguages: other && other !== main ? [other] : [] }, liveDraftDeps, stop, (stage, percent) => setDrafting({ assetId: a.id, stage, percent }));
     if (stop.cancelled) return;
     if (!r.ok) { setMsg(r.text); setDrafting(null); return; }
     await load(); // the new transcript reaches the editor, which builds the draft once it is merged
@@ -248,10 +248,10 @@ function Inner() {
       <ul className="list">
         {clips.map((a) => (
           <li key={a.id}>
-            <span>{a.filename}</span>
+            <span>{a.filename}{a.status === "ready" && a.warning && <span className="error"> {clipWarning(a.warning)}</span>}</span>
             <span>
               {a.status === "ready" ? <span className="row">{transcriptControl(a)}
-                {drafting?.assetId === a.id ? <span className="muted" role="status">{drafting.stage === "transcribing" ? "Draft: transcribing…" : "Draft: looking for faces…"}</span>
+                {drafting?.assetId === a.id ? <span className="muted" role="status">{drafting.stage === "transcribing" ? "Draft: transcribing…" : `Draft: looking for faces…${drafting.percent === undefined ? "" : ` ${drafting.percent}%`}`}</span>
                   : <button disabled={!!drafting || a.has_audio === false || pasted(a.id)} title={pasted(a.id) ? "This clip's script came from an SRT. A draft needs a transcription." : a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
                 <button onClick={() => play(a.id)}>Play</button></span>
                 : a.status === "failed" ? <><span className="error">{explain(a.error ?? "")}</span>{retryButton(a)}</>

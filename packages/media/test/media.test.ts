@@ -62,7 +62,7 @@ describe("parseProbe", () => {
     expect(c).toMatchObject({ ok: true, info: { width: 1920, height: 1080, rotation: 180 } });
   });
   it("flags missing audio, no video, too long, too big, garbage", () => {
-    expect(parseProbe({ streams: [{ codec_type: "video", width: 10, height: 10, avg_frame_rate: "30/1" }], format: { duration: "1", format_name: "matroska,webm" } })).toMatchObject({ ok: true, info: { hasAudio: false } });
+    expect(parseProbe({ streams: [{ codec_type: "video", codec_name: "vp8", width: 10, height: 10, avg_frame_rate: "30/1" }], format: { duration: "1", format_name: "matroska,webm" } })).toMatchObject({ ok: true, info: { hasAudio: false } });
     expect(parseProbe({ streams: [{ codec_type: "audio" }], format: { duration: "1", format_name: "mov,mp4" } })).toEqual({ ok: false, error: "no_video_stream" });
     expect(parseProbe({ streams: [{ codec_type: "video", width: 10, height: 10, disposition: { attached_pic: 1 } }], format: { duration: "1", format_name: "mov,mp4" } })).toEqual({ ok: false, error: "no_video_stream" });
     expect(parseProbe(probe({}, String(LIMITS.maxDurationSec + 1)))).toEqual({ ok: false, error: "too_long" });

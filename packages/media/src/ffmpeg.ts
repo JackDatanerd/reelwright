@@ -50,9 +50,18 @@ export interface ProxyOptions {
   holdSec?: number;
   /** The last picture has no length of its own (see `keepLast` in proxyArgs). */
   holdLast?: boolean;
+  /** Which of the file's audio streams to use (default the first). */
+  audioIndex?: number | undefined;
+  /** See `foldDown`: brings a track with many channels to stereo. */
+  fold?: string | null | undefined;
   /** Report how far the encode is on stdout (FFmpeg's `-progress` lines). */
   progress?: boolean;
 }
+
+/** Which sound to read from a file, and how (see audio.ts). */
+export interface SoundPick { audioIndex?: number | undefined; fold?: string | null | undefined }
+const soundMap = (o: SoundPick): string => `0:a:${o.audioIndex ?? 0}`;
+const soundFilter = (o: SoundPick, rate: number): string => `${o.fold ? `${o.fold},` : ""}${audioFromZero(rate)}`;
 
 /**
  * Proxy: H.264 + AAC, constant 30 fps, short side <= 720, rotation baked in (ffmpeg autorotates),
@@ -63,15 +72,16 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
   // One scale from the stored pixels to the display shape (sample aspect applied), short side <= 720, both sides even.
   const k = `min(1,${PROXY_HEIGHT}/min(iw*sar,ih))`;
   const vf = [
+    // A last frame with no length of its own (some MKV and browser recordings) is dropped by the rate conversion, and
+    // with it the last change on screen. One output frame of copies gives it a length.
+    ...(o.holdLast ? [`tpad=stop_mode=clone:stop_duration=${(1 / PROXY_FPS + 0.001).toFixed(3)}`] : []),
+    // The frame rate comes first: tone mapping and scaling then only work on frames that are kept.
+    `fps=fps=${PROXY_FPS}:start_time=0`,
     // RGB is turned into YUV with the matrix the file will be tagged with, not FFmpeg's default BT.601.
     ...(o.matrix === "rgb" ? [RGB_TO_709, "format=yuv420p"] : []),
     `scale=w='max(2,2*trunc(iw*sar*${k}/2+0.5))':h='max(2,2*trunc(ih*${k}/2+0.5))'`,
     "setsar=1",
     ...(o.hdr ? [tonemapFilter(o.hdr)] : []),
-    // A last frame with no length of its own (some MKV and browser recordings) is dropped by the rate conversion, and
-    // with it the last change on screen. One output frame of copies gives it a length.
-    ...(o.holdLast ? [`tpad=stop_mode=clone:stop_duration=${(1 / PROXY_FPS + 0.001).toFixed(3)}`] : []),
-    `fps=fps=${PROXY_FPS}:start_time=0`,
     ...(o.holdSec ? [`tpad=stop_mode=clone:stop_duration=${o.holdSec.toFixed(3)}`] : []),
     "format=yuv420p",
     ...(o.matrix === "bt601" ? ["colormatrix=bt601:bt709"] : []),
@@ -83,9 +93,9 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
     ...SOURCE(input),
     // "V": video that is not a cover picture or a thumbnail.
     "-map", "0:V:0",
-    "-map", "0:a:0?",
+    "-map", `${soundMap(o)}?`,
     "-vf", vf,
-    "-af", audioFromZero(48000),
+    "-af", soundFilter(o, 48000),
     ...CAP,
     "-c:v", "libx264",
     "-preset", "veryfast",
@@ -104,18 +114,18 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
 }
 
 /** Audio for transcription and later processing: 48 kHz mono AAC. No loudness change yet (Session 10). */
-export function audioArgs(input: string, output: string): string[] {
-  return [...COMMON, ...SOURCE(input), "-map", "0:a:0", "-vn", "-af", audioFromZero(48000), "-ac", "1", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", output];
+export function audioArgs(input: string, output: string, o: SoundPick = {}): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, 48000), "-ac", "1", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", output];
 }
 
 /** Session 13: a playable copy of a music file for the preview: 48 kHz stereo AAC (the picture of a cover, if any, is dropped). */
-export function musicPreviewArgs(input: string, output: string): string[] {
-  return [...COMMON, ...SOURCE(input), "-map", "0:a:0", "-vn", "-af", audioFromZero(48000), "-ac", "2", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
+export function musicPreviewArgs(input: string, output: string, o: SoundPick = {}): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, 48000), "-ac", "2", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
 }
 
 /** Raw mono s16le at WAVEFORM_RATE, read from stdout and reduced to peaks in code. */
-export function waveformPcmArgs(input: string): string[] {
-  return [...COMMON, ...SOURCE(input), "-map", "0:a:0", "-vn", "-af", audioFromZero(WAVEFORM_RATE), "-ac", "1", "-ar", String(WAVEFORM_RATE), ...CAP, "-f", "s16le", "pipe:1"];
+export function waveformPcmArgs(input: string, o: SoundPick = {}): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, WAVEFORM_RATE), "-ac", "1", "-ar", String(WAVEFORM_RATE), ...CAP, "-f", "s16le", "pipe:1"];
 }
 
 /** Reduce 16-bit little-endian mono PCM to min/max-free absolute peaks in 0..255, one per 1/50 s. */
@@ -158,6 +168,9 @@ export interface ExportSegmentInput {
   hasAudio: boolean;
   /** The file's sound has one channel. It goes to both sides at full level, as the preview plays it. */
   mono?: boolean;
+  /** Which audio stream is the file's sound, and how it is brought to stereo (see audio.ts). */
+  audioIndex?: number;
+  fold?: string | null;
   /** Source span start in ms. */
   srcStartMs: number;
   /** Crossfade audio taken before the start / after the end of the span (ms). The picture never uses it. */
@@ -482,7 +495,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
     // A stretched sound is already stereo (see pcmArgs).
     const source = s.speed?.sound !== undefined ? `[${soundInput++}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,`
-      : s.hasAudio && !s.speed ? `[${i}:a:0]${audioFromZero(AUDIO_RATE)},${s.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
+      : s.hasAudio && !s.speed ? `[${i}:a:${s.audioIndex ?? 0}]${soundFilter(s, AUDIO_RATE)},${s.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
     // The file's own sound was opened `pre` early along with the picture; those samples are not part of the piece.
     const skip = s.hasAudio && !s.speed ? samples(pre) : 0;
     parts.push(`${source}atrim=${skip ? `start_sample=${skip}:end_sample=${skip + len}` : `end_sample=${len}`},asetpts=PTS-STARTPTS[a${i}]`);
@@ -647,13 +660,13 @@ export function muxArgs(list: string, audio: string, output: string, o: { totalM
  * The curve is only 1 kHz and is brought up to the sample rate by the resampler (a smooth curve; corners are rounded
  * by well under a millisecond). `pan` with explicit gains is used for mono to stereo: the default up-mix would lose 3 dB.
  */
-export function musicMixArgs(voice: string, music: string, curve: string, output: string, o: { totalMs: number; curveHz: number; startMs?: number | undefined; loop?: boolean | undefined }): string[] {
+export function musicMixArgs(voice: string, music: string, curve: string, output: string, o: { totalMs: number; curveHz: number; startMs?: number | undefined; loop?: boolean | undefined } & SoundPick): string[] {
   const startMs = o.startMs ?? 0;
   // The start is cut off after resampling, sample-exact. A repeating file is read only as far as the video needs.
   const skip = startMs > 0 ? `atrim=start_sample=${samples(startMs)},asetpts=PTS-STARTPTS,` : "";
   const again = o.loop ? ["-stream_loop", "-1", "-t", ((startMs + o.totalMs) / 1000 + 1).toFixed(3)] : [];
   const parts = [
-    `[1:a]aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,${skip}apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
+    `[1:a:${o.audioIndex ?? 0}]${o.fold ? `${o.fold},` : ""}aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,${skip}apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
     `[2:a]aresample=${AUDIO_RATE},pan=stereo|c0=c0|c1=c0,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[g]`,
     "[m][g]amultiply[mg]",
     `[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[v]`,
@@ -689,6 +702,6 @@ export function sfxMixArgs(base: string, effects: string, output: string, o: { t
 }
 
 /** Session 22: the source sound of one sped piece, as raw stereo f32le at AUDIO_RATE, ready to be stretched. */
-export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number; mono?: boolean }): string[] {
-  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...SOURCE(input), "-map", "0:a:0", "-af", `${audioFromZero(AUDIO_RATE)},${o.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
+export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number; mono?: boolean } & SoundPick): string[] {
+  return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...SOURCE(input), "-map", soundMap(o), "-af", `${soundFilter(o, AUDIO_RATE)},${o.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
 }

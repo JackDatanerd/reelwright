@@ -1021,7 +1021,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     autoClip.current = clipId;
     autoAsset.current = targetClip.assetId;
     setAuto({ kind: "working", text: "" });
-    const r = await findFaces(targetClip.assetId, liveDeps, stop, again);
+    const r = await findFaces(targetClip.assetId, liveDeps, stop, again, (percent) => setAuto({ kind: "working", text: "", percent }));
     if (stop.cancelled) return;
     setMeasureAgain((n) => n + 1); // the face check can run now
     if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
@@ -1051,7 +1051,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     let shaped = 0; // clips of a video that is already this shape
     for (const assetId of new Set(todo.map((c) => c.assetId))) {
       autoAsset.current = assetId;
-      const r = await findFaces(assetId, liveDeps, stop);
+      setAuto({ kind: "working", text: "" }); // the next file starts from nothing
+      const r = await findFaces(assetId, liveDeps, stop, false, (percent) => setAuto({ kind: "working", text: "", percent }));
       if (stop.cancelled) return;
       if (!r.ok) { problem = r.text; continue; }
       if (nothingToCrop(r.track.width, r.track.height, size.width, size.height)) shaped += todo.filter((c) => c.assetId === assetId).length;

@@ -356,6 +356,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (await d.db.updateIfUnchanged("jobs", job, patch)) {
         if (neverRan(job)) await refund(d, job.spend_id);
         await stopContainer(d, job.id);
+        // The next search must not start by showing how far this one got.
+        if (asset.status === "ready") await d.storage.delete(keys.mediaProgress(assetPrefix(asset.owner_id, asset.project_id, asset.id))).catch(() => {});
         return c.json({ status: "cancelled" }, 200);
       }
     }
@@ -655,14 +657,15 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
   const progressOf = (d: Deps, e: { id: string; project_id: string; owner_id: string }): Promise<number | null> =>
     percentIn(d, keys.exportProgress(exportPrefix(e.owner_id, e.project_id, e.id)));
 
-  // How far the processing of one upload is.
+  // How far the processing of one upload, or the search for faces in a finished clip, is.
   app.get("/api/assets/:assetId/progress", async (c) => {
     const d = getDeps();
     const assetId = c.req.param("assetId");
     if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
     const asset = await d.db.userAsset(c.get("token"), assetId);
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    if (asset.status !== "processing") return c.json({ percent: null });
+    const busy = asset.status === "processing" || (asset.status === "ready" && !!(await d.db.liveJob(asset.id, "faces")));
+    if (!busy) return c.json({ percent: null });
     return c.json({ percent: await percentIn(d, keys.mediaProgress(assetPrefix(asset.owner_id, asset.project_id, asset.id))) });
   });
 

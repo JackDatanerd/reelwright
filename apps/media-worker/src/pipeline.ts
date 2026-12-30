@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, SOURCE_FORMATS, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, sourceMatrix, waveformFile, waveformPcmArgs,
-  DURATION_TOLERANCE_MS, keyAllowed, type JobError, type ProxyOptions, type RunRequest, type RunResult,
+  DURATION_TOLERANCE_MS, claimedMediaMs, keyAllowed, type JobError, type MediaWarning, type ProxyOptions, type RunRequest, type RunResult, type SoundPick,
 } from "@reelwright/media";
+import { chooseAudio, pickOf, usableTracks } from "./audio";
 import { run } from "./exec";
 import type { Storage } from "./storage";
 
@@ -35,9 +36,25 @@ async function fetchOriginal(req: RunRequest, storage: Storage, input: string, l
   }
 }
 
+/** FFmpeg's complaint when it knows a format's name but cannot decode it. */
+const noDecoder = (stderr: string): boolean => /no decoder found for|Decoder \([^)]*\) not found/i.test(stderr);
+const encodeError = (stderr: string): JobError => (noDecoder(stderr) ? "unsupported_codec" : "ffmpeg_failed");
+
+/** Lines FFmpeg writes when data it was given does not decode. A sound file prints none; one or two can be a quirk. */
+const DAMAGE = /Invalid NAL unit|error while decoding|Error while decoding stream|Error submitting (a )?packet|Invalid data found when processing|partial file|concealing/i;
+const DAMAGE_LINES = 3;
+/** Less than this missing from the end is rounding, not a cut-off file. */
+const CUT_MIN_MS = 1500;
+const CUT_MIN_SHARE = 0.02;
+
+function warningFor(claimedMs: number, measuredMs: number, stderr: string): MediaWarning | null {
+  if (claimedMs - measuredMs > Math.max(CUT_MIN_MS, claimedMs * CUT_MIN_SHARE)) return "cut_short";
+  return stderr.split("\n").filter((line) => DAMAGE.test(line)).length >= DAMAGE_LINES ? "damaged" : null;
+}
+
 /** Decode the sound to raw samples: the waveform, and the true length of a file that is only sound. */
-async function pcm(input: string): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: JobError }> {
-  const wx = await run("ffmpeg", waveformPcmArgs(input), { timeoutMs: LIMITS.ffmpegTimeoutSec * 1000, maxStdout: (MAX_DECODE_SEC + 60) * WAVEFORM_RATE * 2 });
+async function pcm(input: string, sound: SoundPick): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: JobError }> {
+  const wx = await run("ffmpeg", waveformPcmArgs(input, sound), { timeoutMs: LIMITS.ffmpegTimeoutSec * 1000, maxStdout: (MAX_DECODE_SEC + 60) * WAVEFORM_RATE * 2 });
   if (wx.timedOut) return { ok: false, error: "timeout" };
   if (wx.code !== 0) return { ok: false, error: "ffmpeg_failed" };
   return { ok: true, bytes: new Uint8Array(wx.stdout.buffer, wx.stdout.byteOffset, wx.stdout.length) };
@@ -47,7 +64,7 @@ async function pcm(input: string): Promise<{ ok: true; bytes: Uint8Array } | { o
  * How far the job is, for the person waiting. Reports go one at a time and only forwards; one that cannot be written
  * never fails the job. `done()` waits for the last, so none lands after the answer.
  */
-function progressReport(req: RunRequest, storage: Storage, pauseMs = 2000) {
+export function progressReport(req: { prefix: string }, storage: Storage, pauseMs = 2000) {
   let last = 0;
   let at = 0;
   let sending: Promise<unknown> | null = null;
@@ -121,11 +138,19 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     if (!p.ok) return fail(p.error);
     log(`probe ok ${p.info.width}x${p.info.height} claims ${p.info.durationMs}ms audio=${p.info.hasAudio}${p.info.hdr ? ` hdr=${p.info.hdr}` : ""}`);
 
+    const chosen = await chooseAudio(input, pr.json);
+    if (!chosen.ok) return fail(chosen.error);
+    const sound = pickOf(chosen.track);
+    if (chosen.track) {
+      p.info.audioCodec = chosen.track.codec;
+      if (chosen.track.index > 0 || sound.fold) log(`sound from audio track ${chosen.track.index + 1}, ${chosen.track.channels} channels`);
+    }
+
     const proxy = join(dir, "proxy.mp4");
-    const look: ProxyOptions = { hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json), holdLast: await lastFrameOpen(input) };
+    const look: ProxyOptions = {...sound,  hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json), holdLast: await lastFrameOpen(input) };
     const px = await encodeProxy(input, proxy, look, p.info.durationMs, report, [10, 70]);
     if (px.timedOut) return fail("timeout");
-    if (px.code !== 0) { log(px.stderr.slice(-500)); return fail("ffmpeg_failed"); }
+    if (px.code !== 0) { log(px.stderr.slice(-500)); return fail(encodeError(px.stderr)); }
 
     // The length is what actually decoded, not what the header said.
     const made = await probe(proxy);
@@ -134,6 +159,11 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     if (!Number.isFinite(measured) || measured < MIN_MS) return fail("not_video");
     if (measured > maxMs) return fail("too_long");
     const info = { ...p.info, durationMs: Math.min(measured, LIMITS.maxDurationSec * 1000) };
+    const warning = warningFor(claimedMediaMs(pr.json, p.info.durationMs), measured, px.stderr);
+    if (warning) {
+      info.warning = warning;
+      log(`warning ${warning}`);
+    }
 
     // The clip is as long as its sound. A picture that stops first (a screen recording of a still screen) is made
     // again with its last frame held to the end, so the preview, face finding and exports all see the same thing.
@@ -151,14 +181,14 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     const audio = join(dir, "audio.m4a");
     let peaks: number[] | null = null;
     if (info.hasAudio) {
-      const w = await pcm(input);
+      const w = await pcm(input, sound);
       if (!w.ok) return fail(w.error);
       if (w.bytes.length === 0) {
         // A sound track with nothing in it is no sound: nothing to draw, to play or to pay to transcribe.
         info.hasAudio = false;
         info.audioCodec = null;
       } else {
-        const ax = await run("ffmpeg", audioArgs(input, audio), { timeoutMs: t });
+        const ax = await run("ffmpeg", audioArgs(input, audio, sound), { timeoutMs: t });
         if (ax.timedOut) return fail("timeout");
         if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail("ffmpeg_failed"); }
         peaks = pcmToPeaks(w.bytes);
@@ -192,11 +222,12 @@ async function processMusic(req: RunRequest, probed: unknown, input: string, dir
   if (!p.ok) return fail(p.error);
   const t = LIMITS.ffmpegTimeoutSec * 1000;
   const audio = join(dir, "audio.m4a");
-  const ax = await run("ffmpeg", musicPreviewArgs(input, audio), { timeoutMs: t });
+  const sound = pickOf(usableTracks(probed)[0] ?? null);
+  const ax = await run("ffmpeg", musicPreviewArgs(input, audio, sound), { timeoutMs: t });
   if (ax.timedOut) return fail("timeout");
-  if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail("ffmpeg_failed"); }
+  if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail(encodeError(ax.stderr)); }
   report.at(60);
-  const w = await pcm(input);
+  const w = await pcm(input, sound);
   if (!w.ok) return fail(w.error);
   report.at(90);
   const measured = Math.round((w.bytes.length / 2 / WAVEFORM_RATE) * 1000);

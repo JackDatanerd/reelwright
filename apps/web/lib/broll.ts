@@ -3,7 +3,7 @@
 // same answer the exporter gets; how closely the browser follows it is approximate. No React, so it is tested alone.
 import { brollAt, type BrollSpan } from "@reelwright/core";
 
-export interface BrollFile { id: string; filename: string; status: string; durationMs: number | null }
+export interface BrollFile { id: string; filename: string; status: string; durationMs: number | null; /** The picture's size, once it is known. */ width?: number | null; height?: number | null }
 
 export interface BrollMedia {
   src: string;

@@ -1,4 +1,5 @@
 import { applyCleanup, suggestCleanup } from "./cleanup";
+import { needsFraming } from "./ratio";
 import { applyReframePath } from "./reframe-edit";
 import type { ReframeKey } from "./reframe";
 import { createTimeMap } from "./timemap";
@@ -23,7 +24,7 @@ export interface DraftReport {
   pausesShortened: number;
   /** Playing time taken out by the clean-up. */
   savedMs: number;
-  framing: "followed" | "kept" | "tall" | "no_face" | "unavailable";
+  framing: "followed" | "kept" | "tall" | "no_face" | "unavailable" | "full";
 }
 
 export interface DraftResult { project: Project; changed: boolean; report: DraftReport }
@@ -41,9 +42,10 @@ export function applyDraft(p: Project, assetId: string, faces: DraftFaces): Draf
   let framing: DraftReport["framing"] = faces.kind === "path" ? "kept" : faces.kind;
   if (faces.kind === "path") {
     for (const clip of cur.sequence) {
-      if (clip.assetId !== assetId || clip.reframe) continue;
+      if (clip.assetId !== assetId || !needsFraming(clip, "9:16")) continue;
       const r = applyReframePath(cur, clip.id, faces.path);
-      if (r.changed) { cur = r.project; framing = "followed"; }
+      if (r.changed) { cur = r.project; if (framing !== "full") framing = "followed"; }
+      else if (r.note === "project_full") framing = "full";
     }
   }
   const report: DraftReport = {

@@ -1,5 +1,5 @@
 import { reconcileCuts } from "./anchors";
-import { fitsDocument } from "./document";
+import { fitsDocument, overfills } from "./document";
 import type { Project } from "./types";
 
 // Linear undo/redo over immutable Project snapshots. Projects are never mutated, so a snapshot is
@@ -13,11 +13,15 @@ export interface History {
   readonly limit: number;
   /** The newest step came from a control that reports as it moves; more of the same soon after joins it. */
   readonly merge?: HistoryMerge;
+  /** Goes up each time an edit is refused because the project could no longer be saved; the editor says so. */
+  readonly refused?: number;
 }
 
 export interface HistoryMerge { key: string; at: number }
 /** Changes from one control this close together are one Undo step. */
 export const HISTORY_MERGE_MS = 1000;
+/** Said when an edit is refused for the same reason. */
+export const EDIT_TOO_BIG = "This project is as big as it can get, so that change was not made. Remove another video's script (Script tab) to make room.";
 /** Said when Undo or Redo would lead to a project too big to save (a script added since that step). */
 export const STEP_TOO_BIG = "That step no longer fits now that another video's script has been added. Remove a script (Script tab) to make room.";
 
@@ -40,6 +44,7 @@ export function createHistory(initial: Project, limit = 200): History {
 export function commit(h: History, next: Project, merge?: HistoryMerge): History {
   if (next === h.present) return h;
   const present = reconcileCuts(h.present, next);
+  if (overfills(h.present, present)) return { ...h, refused: (h.refused ?? 0) + 1 };
   const tag = merge ? { merge } : {};
   if (merge && h.merge?.key === merge.key && merge.at - h.merge.at <= HISTORY_MERGE_MS && h.past.length) {
     // Moved and moved back: the step would do nothing, so it is taken away. The next move starts a new one.

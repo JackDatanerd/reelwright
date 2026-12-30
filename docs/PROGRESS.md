@@ -1663,3 +1663,21 @@ Known limits: waiting work is not served strictly first come, first served; one 
 share their 3 places. A follow-up delivery that crashes outright (not an error) now waits for the sweeper (16 minutes).
 
 Not verified: real Cloudflare, including what a refused container start looks like there.
+
+## Framing and publishing (audit of Section 13, round 3)
+
+No migration. Deploy the API Worker and the web app together: a project may now hold `wholePicture` on a clip, which an
+older build reads as a newer choice.
+
+Fixed: auto-reframe glided through a cut that moved the face only up or down; pacing counted crop movement past the
+picture's edge, missed the change from the whole picture to a centred fill, and read a fast pan on a sped-up clip as
+cuts; some edits could make a nearly full project unsaveable (`history.commit` now refuses them for every edit and the
+editor says so); "Reframe every clip" and the draft hid that the project had no room; the estimate left out posts typed
+in since the last test.
+
+Added: "Whole picture" at 9:16 is remembered, so "Reframe every clip" and the draft leave that line alone.
+
+Changed: the estimate is fitted on every counted post; the pass test itself is as before.
+
+Not verified: a real browser, real footage, FFmpeg 5.1, Supabase. In `apps/media-worker` (not touched) only part of the
+tests was run.

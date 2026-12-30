@@ -1,7 +1,7 @@
 "use client";
 import type { BrollFile } from "../../lib/broll";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, brandedStyle, coverAt, coverTime, endCardMs, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover, type Ratio } from "@reelwright/core";
+import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, EDIT_TOO_BIG, brandedStyle, coverAt, coverTime, endCardMs, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover, type Ratio } from "@reelwright/core";
 import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { formatBytes } from "../../lib/exports";
 import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
@@ -20,6 +20,8 @@ export interface PostScreenProps {
   /** Goes up when a caption font becomes ready. */
   fontEpoch: number;
   onMeasured: (m: ExportMeasured) => void;
+  /** Goes up when an edit is refused because the project is too big to save. */
+  refused?: number;
   /** Save the post details as one undo step. */
   onChange: (change: PublishChange) => void;
   onClose: () => void;
@@ -30,7 +32,8 @@ const SAID: Record<Check["status"], string> = { pass: "Passes", fail: "Fails", u
 const at = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(1).padStart(4, "0")}`;
 
 /** Session 26 and 26b: get a finished video, a cover and the post text ready, and post them yourself. Nothing is posted from here. */
-export function PostScreen({ videos = [], projectId, project, ready, whyNot, savedVersion, keyNow, fontEpoch, onMeasured, onChange, onClose }: PostScreenProps) {
+export function PostScreen({ videos = [], projectId, project, ready, whyNot, savedVersion, keyNow, fontEpoch, refused = 0, onMeasured, onChange, onClose }: PostScreenProps) {
+  const [refusedBefore] = useState(refused); // only what is refused while this screen is up
   // Which app the checks and the words are for. A view: it is not saved, and the video is the same for all three.
   const [platform, setPlatform] = useState<PostPlatform>("tiktok");
   const to = APPS[platform];
@@ -244,6 +247,8 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
           </>}
           {copied && <p className="muted" role="status">{copied}</p>}
         </section>
+
+        {refused > refusedBefore && <p className="error" role="alert">{EDIT_TOO_BIG}</p>}
 
         <section className="hook-card" aria-label="Before you post">
           <h2>4. Before you post</h2>

@@ -45,6 +45,7 @@ export const REFRAME_TEXT = {
   allFramed: "Every clip already has crop positions here, or is set to Whole picture. Nothing changed.",
   nothingToCrop: "This video is already this shape, so there is nothing to follow a face with. Nothing was changed.",
   allDone: (done: number, of: number) => `Framed ${done} of ${of} clip${of === 1 ? "" : "s"} that had no crop here.${done < of ? " The others have no face to follow, or changed meanwhile." : " Undo takes all of it back."}`,
+  allFull: (done: number, of: number, why: string) => `Framed ${done} of ${of} clip${of === 1 ? "" : "s"} that had no crop here. ${why}`,
   stopFailed: "Stopped waiting, but the search could not be cancelled and may finish in the background.",
   noFace: "No face was found in this clip, so nothing was changed. You can still set the position yourself.",
   slow: "Finding faces is taking longer than expected. Try again in a few minutes.",

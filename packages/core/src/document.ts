@@ -140,6 +140,10 @@ export function parseClip(raw: unknown, i: number): Clip | string {
     if (bad !== null) return `sequence[${i}].reframe has ${bad}`;
     clip.reframe = { keys: (raw.reframe.keys as ReframeKey[]).map(copyKey) };
   }
+  if (raw.wholePicture !== undefined) {
+    if (raw.wholePicture !== true) return `sequence[${i}].wholePicture is invalid`;
+    if (!clip.reframe) clip.wholePicture = true;
+  }
   if (raw.reframeAt !== undefined) {
     if (!isRecord(raw.reframeAt)) return `sequence[${i}].reframeAt is invalid`;
     for (const ratio of OTHER_RATIOS) {
@@ -283,7 +287,7 @@ const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true,
 const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
-const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, reframeAt: true, speed: true, fx: true };
+const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, speed: true, fx: true };
 const FX_KEYS: Keys<ClipFx> = { punch: true, whip: true, shake: true, flash: true };
 const SPEED_KEYS: Keys<SpeedKey> = { t: true, pct: true };
 const REFRAME_KEYS: Keys<NonNullable<Clip["reframe"]>> = { keys: true };
@@ -457,6 +461,9 @@ export function parseDocument(raw: unknown, maxBytes: number = DOCUMENT_LIMITS.m
 /** Whether a save of this project would be accepted: the size limit is on its compact JSON. */
 export const fitsDocument = (p: Project): boolean =>
   p.tokens.length <= DOCUMENT_LIMITS.maxTokens && p.sequence.length <= DOCUMENT_LIMITS.maxClips && documentBytes(p) <= DOCUMENT_LIMITS.maxBytes;
+
+/** Whether an edit would take a project that can be saved past what a save accepts. */
+export const overfills = (before: Project, after: Project): boolean => !fitsDocument(after) && fitsDocument(before);
 
 /**
  * The asset ids a project refers to. The API checks each belongs to the project's owner.

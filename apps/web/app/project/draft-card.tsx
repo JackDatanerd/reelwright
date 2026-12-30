@@ -11,6 +11,7 @@ export const FRAMING_TEXT: Record<DraftReport["framing"], string> = {
   tall: "Framing: the video is already tall, so nothing was cropped.",
   no_face: "Framing: no face was found, so the whole picture is shown.",
   unavailable: "Framing: skipped, the whole picture is shown.",
+  full: "Framing: the project is too large to hold more crop positions, so not every line was framed.",
 };
 
 export interface DraftCardProps {

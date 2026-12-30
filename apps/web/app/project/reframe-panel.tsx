@@ -69,7 +69,7 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
         </div>
       )}
       <div className="seg" role="group" aria-label="Framing">
-        <button aria-pressed={!fill} disabled={disabled || (!fill && !(other && from === "follows"))} onClick={onFit} title={REFRAME_TEXT.fitHelp}>Whole picture</button>
+        <button aria-pressed={!fill} disabled={disabled || (!fill && !(other ? from === "follows" : !clip.wholePicture))} onClick={onFit} title={REFRAME_TEXT.fitHelp}>Whole picture</button>
         <button aria-pressed={fill} disabled={disabled || fill} onClick={onFill} title={REFRAME_TEXT.fillHelp}>Fill the frame</button>
       </div>
       <p className="muted">{fill ? (other ? REFRAME_TEXT.fillWindow : REFRAME_TEXT.fillHelp) : REFRAME_TEXT.fitHelp}</p>

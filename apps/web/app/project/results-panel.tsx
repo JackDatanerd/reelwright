@@ -1,7 +1,7 @@
 "use client";
 import type { BrollFile } from "../../lib/broll";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RESULT_RULES, evaluateResults, videoFeatures, type PostPlatform, type Project, type ResultPost } from "@reelwright/core";
+import { RESULT_RULES, countedPosts, evaluateResults, videoFeatures, type PostPlatform, type Project, type ResultPost } from "@reelwright/core";
 import { ApiError, api, explain as explainCode } from "../../lib/api";
 import type { ExportView } from "../../lib/exports";
 import { APPS } from "../../lib/publish";
@@ -81,7 +81,7 @@ export function ResultsPanel({ videos = NO_VIDEOS, projectId, project, platform,
   };
   const evaluation = useMemo(() => evaluateResults(data?.results ?? [], platform), [data, platform]);
   const now = useMemo(() => videoFeatures(project, (id) => videos.find((v) => v.id === id)?.durationMs ?? null), [project, videos]);
-  const shown = useMemo(() => verdict(evaluation, app, now), [evaluation, app, now]);
+  const shown = useMemo(() => verdict(evaluation, app, now, countedPosts(data?.results ?? [], platform)), [evaluation, app, now, data, platform]);
   const here = (data?.results ?? []).filter((r) => r.projectId === projectId && r.platform === platform);
 
   return (

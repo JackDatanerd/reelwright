@@ -201,7 +201,7 @@ function Inner() {
   );
   // Rows from before the migration have no kind: they are clips.
   const clips = assets.filter((a) => a.kind !== "audio");
-  const videos = clips.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms }));
+  const videos = clips.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms, width: a.width, height: a.height }));
   const musicAssets = assets.filter((a) => a.kind === "audio");
   const musicFiles: MusicFile[] = musicAssets.map((a) => ({ id: a.id, filename: a.filename, status: a.status, durationMs: a.duration_ms }));
   const durations = Object.fromEntries(clips.map((a) => [a.id, a.duration_ms]));

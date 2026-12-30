@@ -1,4 +1,4 @@
-import { X_SCALE, pathAt, pathYAt, type ReframeKey } from "./reframe";
+import { X_SCALE, cropHeightShare, cropWidthShare, nothingToCrop, pathAt, pathYAt, type ReframeKey } from "./reframe";
 import { segmentSource, type Segment } from "./timemap";
 // Session 16 (SPEC 13.2): the checks. Every one is a RULE with a number written down here, shown as a rule, and none
 // is a score or a prediction of how a video will do. Pure: whatever has to be measured from a picture, the sound or the
@@ -150,6 +150,8 @@ export interface PacingSegment { clipId: string; tlStart: number; tlEnd: number;
   centreY?: number;
   /** The crop is gliding here from the piece before: the same shot, though the framing moves. */
   gliding?: boolean;
+  /** The whole picture is shown (letterboxed), not a crop of it. */
+  whole?: boolean;
   /** Which stretch of which video this is, so that a split that changes nothing on screen is not taken for a cut. */
   assetId?: string; srcStart?: number; srcEnd?: number;
   /** Punched in. */
@@ -160,23 +162,45 @@ export interface LongShot { startMs: number; endMs: number; lengthMs: number }
 export interface PacingReport { shots: number; meanShotMs: number; longShots: LongShot[]; totalMs: number }
 
 const STEP_MS = 100;
-/** More movement than this in one step is a jump, not a glide (the planner's fastest pan is 5 % per step). */
+/** More movement than this in `STEP_MS` of the video is a jump, not a glide (the planner's fastest pan is 5 % in it). */
 const JUMP = 800;
 
+/** The sizes of the video and the output, so that pacing judges what is on screen. */
+export interface FramingSize { srcW: number; srcH: number; outW: number; outH: number }
+
 /** One timeline segment in steps of its framing, so that a pan inside it is seen. No crop keys = one piece. */
-export function framingSteps(s: Segment, keys: readonly ReframeKey[], look: { punch?: boolean | undefined; whip?: boolean | undefined } = {}): PacingSegment[] {
+export function framingSteps(s: Segment, keys: readonly ReframeKey[], look: { punch?: boolean | undefined; whip?: boolean | undefined } = {}, size?: FramingSize): PacingSegment[] {
   const same = { clipId: s.clipId, assetId: s.assetId, ...(look.punch ? { punch: true } : {}) };
   const from = (a: number, b: number) => ({ srcStart: Math.round(segmentSource(s, a)), srcEnd: Math.round(segmentSource(s, b)) });
   const into = (t: number) => (look.whip && t === s.tlStart ? { transition: true } : {});
-  if (!keys.length) return [{ ...same, ...from(s.tlStart, s.tlEnd), ...into(s.tlStart), tlStart: s.tlStart, tlEnd: s.tlEnd, centre: X_SCALE / 2 }];
+  if (!keys.length) {
+    const whole = !(size && nothingToCrop(size.srcW, size.srcH, size.outW, size.outH));
+    return [{ ...same, ...from(s.tlStart, s.tlEnd), ...into(s.tlStart), tlStart: s.tlStart, tlEnd: s.tlEnd, centre: X_SCALE / 2, ...(whole ? { whole } : {}) }];
+  }
+  // The crop is held inside the picture: a position past that shows what the last one inside shows.
+  const held = (c: number, share: number) => Math.min(X_SCALE * (1 - share / 2), Math.max((X_SCALE * share) / 2, c));
+  const shareX = size ? cropWidthShare(size.srcW, size.srcH, size.outW, size.outH) : 0;
+  const shareY = size ? cropHeightShare(size.srcW, size.srcH, size.outW, size.outH) : 0;
+  const shown = (src: number) => ({ centre: held(pathAt(keys, src), shareX), centreY: held(pathYAt(keys, src), shareY) });
+  // Judged in the video's own time, so that speeding a clip up does not turn its pans into jumps.
+  const glides = (a: number, b: number): boolean => {
+    const n = Math.max(1, Math.ceil((b - a) / STEP_MS - 1e-6));
+    let prev = shown(a);
+    for (let i = 1; i <= n; i++) {
+      const next = shown(a + ((b - a) * i) / n);
+      if (Math.abs(next.centre - prev.centre) > JUMP || Math.abs(next.centreY - prev.centreY) > JUMP) return false;
+      prev = next;
+    }
+    return true;
+  };
   const out: PacingSegment[] = [];
+  let before: number | null = null;
   for (let t = s.tlStart; t < s.tlEnd; t += STEP_MS) {
     const end = Math.min(s.tlEnd, t + STEP_MS);
     const src = segmentSource(s, t);
-    const centre = pathAt(keys, src), centreY = pathYAt(keys, src);
-    const prev = out[out.length - 1];
-    const gliding = !!prev && Math.abs(centre - prev.centre) <= JUMP && Math.abs(centreY - prev.centreY!) <= JUMP;
-    out.push({ ...same, ...from(t, end), ...into(t), tlStart: t, tlEnd: end, centre, centreY, ...(gliding ? { gliding } : {}) });
+    const gliding = before !== null && glides(before, src);
+    before = src;
+    out.push({ ...same, ...from(t, end), ...into(t), tlStart: t, tlEnd: end, ...shown(src), ...(gliding ? { gliding } : {}) });
   }
   return out;
 }
@@ -196,7 +220,7 @@ export function pacingReport(segments: readonly PacingSegment[]): PacingReport {
   const shots: LongShot[] = [];
   const stills: LongShot[] = [];
   const y = (s: PacingSegment) => s.centreY ?? X_SCALE / 2;
-  const far = (a: PacingSegment, b: PacingSegment) => Math.abs(a.centre - b.centre) > PACING_LIMITS.centreTolerance || Math.abs(y(a) - y(b)) > PACING_LIMITS.centreTolerance;
+  const far = (a: PacingSegment, b: PacingSegment) => !a.whole !== !b.whole || Math.abs(a.centre - b.centre) > PACING_LIMITS.centreTolerance || Math.abs(y(a) - y(b)) > PACING_LIMITS.centreTolerance;
   const span = (from: number, to: number): LongShot => ({ startMs: from, endMs: to, lengthMs: to - from });
   // `anchor` is what a jump is measured from, `held` what "same framing" is measured from.
   let cur: { anchor: PacingSegment; held: PacingSegment; last: PacingSegment; start: number; still: number; end: number } | null = null;

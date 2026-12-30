@@ -9,7 +9,7 @@ import {
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, seenBroll, setMusicBar, setMusicTiming, timelineBeats, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
-  brandedStyle, endCardMs, setBrand, type BrandChange,
+  brandedStyle, endCardMs, setBrand, type BrandChange, EDIT_TOO_BIG,
   beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice, STEP_TOO_BIG, type HistoryMerge } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, ACCENT_SWATCHES, MAX_WORDS_CHOICES, captionOptionsOf, withActiveColor, withMaxWords, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
@@ -639,8 +639,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const hookList = useMemo(() => buildHookList({ captions, voiceStartMs, measured: shownMeasured, firstEffectMs: sfx.placed[0]?.atMs, lastCutOffMs }), [captions, voiceStartMs, shownMeasured, lastCutOffMs, sfx]);
   const pacing = useMemo(() => pacingReport(pacingPieces(segments.flatMap((s) => {
     const fx = shownProject?.sequence.find((c) => c.id === s.clipId)?.fx;
-    return framingSteps(s, reframeOf(s.clipId) ?? [], { punch: fx?.punch, whip: fx?.whip });
-  }), seenBroll(broll, (id) => videos.find((v) => v.id === id)?.durationMs ?? null))), [segments, reframeOf, broll, shownProject, videos]);
+    const v = videos.find((x) => x.id === s.assetId);
+    const onScreen = v?.width && v.height ? { srcW: v.width, srcH: v.height, outW: size.width, outH: size.height } : undefined;
+    return framingSteps(s, reframeOf(s.clipId) ?? [], { punch: fx?.punch, whip: fx?.whip }, onScreen);
+  }), seenBroll(broll, (id) => videos.find((v) => v.id === id)?.durationMs ?? null))), [segments, reframeOf, broll, shownProject, videos, size]);
   const cleanupLeft = useMemo(() => (project ? suggestCleanup(project) : []), [project]);
   const preflightList = useMemo(() => preflight({
     fillersLeft: cleanupLeft.filter((x) => x.kind === "filler").length,
@@ -992,7 +994,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const range = clipSourceRange(project, targetClip);
     if (range) reframeEdit((p) => setReframeKey(p, targetClip.id, range.start, X_SCALE / 2, ratio), "Filling the frame. Move the position slider to choose what shows.");
   }, [project, targetClip, reframeEdit, ratio]);
-  const fitClip = useCallback(() => { if (targetClip) reframeEdit((p) => setReframeKeys(p, targetClip.id, null, ratio), "Back to the whole picture. Undo brings the crop positions back."); }, [targetClip, reframeEdit, ratio]);
+  const fitClip = useCallback(() => { if (targetClip) reframeEdit((p) => setReframeKeys(p, targetClip.id, null, ratio), framingKeys(targetClip, ratio) ? "Back to the whole picture. Undo brings the crop positions back." : "Showing the whole picture. “Reframe every clip” leaves this clip as it is."); }, [targetClip, reframeEdit, ratio]);
   const followClip = useCallback(() => { if (targetClip && ratio !== "9:16") reframeEdit((p) => followNineSixteen(p, targetClip.id, ratio), `${ratio} uses the 9:16 framing again.`); }, [targetClip, reframeEdit, ratio]);
   // The exact playhead at this moment (the shown time moves in tenths of a second), as a time in this clip's video.
   const exactSrcMs = useCallback(() => {
@@ -1063,18 +1065,20 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (!h) return;
     let next = h.present;
     let done = 0;
+    let full = 0; // clips whose crop positions the project has no room for
     for (const c of todo) {
       const path = paths.get(c.assetId);
       const now = next.sequence.find((x) => x.id === c.id);
       if (!path || !now || !needsFraming(now, ratio)) continue; // gone, or framed by hand meanwhile
       const res = applyReframePath(next, c.id, path, ratio);
       if (res.changed) { next = res.project; done++; }
+      else if (res.note === "project_full") full++;
     }
     // One edit, one version step, however many clips it framed.
     if (done) setHistory(commit(h, { ...next, version: h.present.version + 1 }));
     const wanted = todo.length - shaped;
-    const text = wanted ? `${REFRAME_TEXT.allDone(done, wanted)}${problem ? ` ${problem}` : ""}` : REFRAME_TEXT.nothingToCrop;
-    setAuto({ kind: problem || (wanted && !done) ? "problem" : "done", text });
+    const text = wanted ? `${full ? REFRAME_TEXT.allFull(done, wanted, REFRAME_MESSAGE.project_full) : REFRAME_TEXT.allDone(done, wanted)}${problem ? ` ${problem}` : ""}` : REFRAME_TEXT.nothingToCrop;
+    setAuto({ kind: problem || full || (wanted && !done) ? "problem" : "done", text });
   }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
 
   const cancelAuto = useCallback(() => {
@@ -1145,6 +1149,9 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const exportButton = useRef<HTMLButtonElement>(null);
   const openPost = () => { player.pause(); setPick(null); setRaw(null); setExportOpen(false); if (previewing) stopPreview(); setPostOpen(true); };
   const closePost = () => { setPostOpen(false); setTimeout(() => exportButton.current?.focus()); };
+  // An edit that would have made the project too big to save was not made (history.ts): say so, not that it was done.
+  const refused = history?.refused ?? 0;
+  useEffect(() => { if (refused) { setNote(""); setMsg(EDIT_TOO_BIG); } }, [refused]);
   const changePublish = useCallback((change: PublishChange) => setHistory((h) => h && commit(h, setPublish(h.present, change))), []);
   const changeBrand = useCallback((change: BrandChange) => setHistory((h) => h && commit(h, setBrand(h.present, change))), []);
   // Worked out only when something has to be compared with it.
@@ -1397,7 +1404,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       {postOpen && history && (
         <PostScreen videos={videos} projectId={projectId} project={history.present} ready={save === "saved" && !derived.error && !!derived.timeMap}
           whyNot={derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
-          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={fontEpoch} onMeasured={setLastExport} onChange={changePublish} onClose={closePost} />
+          savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow} fontEpoch={fontEpoch} refused={refused} onMeasured={setLastExport} onChange={changePublish} onClose={closePost} />
       )}
 
       <div className="cols">

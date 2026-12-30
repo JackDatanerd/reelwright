@@ -184,7 +184,7 @@ function brandShown(brand: Project["brand"]): Project["brand"] {
 function fingerprint(project: Project, ratio: Ratio, current: boolean): string {
   const shaped = (c: Clip): Clip => {
     const keys = framingKeys(c, ratio);
-    const { reframe: _r, reframeAt: _a, ...clip } = c;
+    const { reframe: _r, reframeAt: _a, wholePicture: _w, ...clip } = c;
     return keys ? { ...clip, reframe: { keys } } : clip;
   };
   const parsed = parseDocument(serializeDocument(project));

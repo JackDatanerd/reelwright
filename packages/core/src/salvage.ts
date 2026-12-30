@@ -21,7 +21,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const isId = (v: unknown): v is string => typeof v === "string" && v.length >= 1 && v.length <= DOCUMENT_LIMITS.maxIdChars;
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
-const CLIP_EXTRAS = ["label", "tightened", "cutAt", "speed", "fx", "spanStart", "spanEnd", "reframe", "reframeAt"] as const;
+const CLIP_EXTRAS = ["label", "tightened", "cutAt", "speed", "fx", "spanStart", "spanEnd", "reframe", "wholePicture", "reframeAt"] as const;
 
 /**
  * The most words and pauses of one video that can stay, in the order they stand, with none starting before the one kept

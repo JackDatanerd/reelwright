@@ -153,7 +153,9 @@ function smoothDamp(cur: number, target: number, vel: number, smoothTime: number
  * where it was (a cut in the footage, or one person gone and another found). The camera jumps there instead of gliding.
  * While the old face is still in view, a change of who is followed stays a glide.
  */
-function jumps(track: FaceTrack, picks: ReadonlyArray<FaceBox | null>, share: number): boolean[] {
+function jumps(track: FaceTrack, picks: ReadonlyArray<FaceBox | null>, acrossShare: number, downShare: number): boolean[] {
+  // Only a direction the crop cuts off can jump: along the other one the whole picture is shown.
+  const moved = (distance: number, share: number) => share < 0.999 && distance / 1000 > share / 2;
   let last: FaceBox | null = null;
   return picks.map((pick, i) => {
     if (!pick) return false;
@@ -161,7 +163,7 @@ function jumps(track: FaceTrack, picks: ReadonlyArray<FaceBox | null>, share: nu
     last = pick;
     if (!before || samePlace(pick, before)) return false;
     if (track.frames[i]!.faces.some((b) => b.s >= REFRAME_TUNING.minScore && samePlace(b, before))) return false;
-    return Math.abs(midX(pick) - midX(before)) / 1000 > share / 2;
+    return moved(Math.abs(midX(pick) - midX(before)), acrossShare) || moved(Math.abs(midY(pick) - midY(before)), downShare);
   });
 }
 
@@ -173,10 +175,10 @@ export function planReframe(track: FaceTrack, outW = 1080, outH = 1920): Reframe
   const faces = pickMainFaces(track);
   if (!faces.some((f) => f !== null)) return null;
   const acrossShare = cropWidthShare(track.width, track.height, outW, outH);
-  const cuts = jumps(track, faces, acrossShare);
+  const downShare = cropHeightShare(track.width, track.height, outW, outH);
+  const cuts = jumps(track, faces, acrossShare, downShare);
   const centres = (of: (b: FaceBox) => number) => track.frames.map((f, i) => ({ t: f.t, c: faces[i] ? of(faces[i]!) * (X_SCALE / 1000) : null, cut: cuts[i]! }));
   const across = follow(centres((b) => b.x + b.w / 2), acrossShare, track.durationMs, track.sampleMs);
-  const downShare = cropHeightShare(track.width, track.height, outW, outH);
   // Something is cut top and bottom only when the video is taller than the output (at 9:16: taller than 9:16).
   if (downShare >= 0.999) return across;
   const down = follow(centres((b) => b.y + b.h / 2), downShare, track.durationMs, track.sampleMs);

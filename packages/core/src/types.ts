@@ -78,6 +78,8 @@ export interface Clip {
    * Session 17: framing for the 4:5 and 1:1 outputs (see ratio.ts). A ratio that is absent follows `reframe`.
    * "fit" is the whole picture even when 9:16 fills the frame.
    */
+  /** "Whole picture" was chosen for 9:16 (never with `reframe`): "Reframe every clip" and the draft leave it alone. */
+  wholePicture?: true;
   reframeAt?: Partial<Record<"4:5" | "1:1", { keys: Array<{ t: number; x: number; y?: number }> } | "fit">>;
 }
 

@@ -239,10 +239,14 @@ function checkpoint(byDate: readonly ResultPost[]): ResultPost[] {
   return used;
 }
 
+/** A platform's posts with views enough to count, oldest first. */
+export const countedPosts = (all: readonly ResultPost[], platform: PostPlatform): ResultPost[] =>
+  all.filter((p) => p.platform === platform && p.views >= RESULT_RULES.minViews)
+    .sort((a, b) => a.postedOn.localeCompare(b.postedOn) || a.id.localeCompare(b.id));
+
 export function evaluateResults(all: readonly ResultPost[], platform: PostPlatform): Evaluation {
   const mine = all.filter((p) => p.platform === platform);
-  const counted = mine.filter((p) => p.views >= RESULT_RULES.minViews)
-    .sort((a, b) => a.postedOn.localeCompare(b.postedOn) || a.id.localeCompare(b.id));
+  const counted = countedPosts(all, platform);
   const fewViews = mine.length - counted.length;
   const { minPosts, recheckEvery } = RESULT_RULES;
   if (counted.length < minPosts) return { state: "collecting", have: counted.length, need: minPosts, fewViews };
@@ -264,11 +268,12 @@ export function evaluateResults(all: readonly ResultPost[], platform: PostPlatfo
 export type Estimate = { share: number; low: number; high: number } | { outside: FeatureName[] };
 
 /**
- * For one video, only after the test passed: the model refitted on every counted post. A video unlike the past ones
+ * For one video, only after the test passed: the model refitted on every counted post (`counted`, from `countedPosts`:
+ * those typed in since the last test are in it; without it, only the tested ones). A video unlike the past ones
  * (a measure more than a tenth of its range beyond it) gets no estimate, only the names of those measures.
  */
-export function estimate(passed: Extract<Evaluation, { state: "passes" }>, f: VideoFeatures): Estimate {
-  const rows = passed.posts.map((p) => ({ f: p.features, y: shareWatched(p.avgWatchMs, p.features) }));
+export function estimate(passed: Extract<Evaluation, { state: "passes" }>, f: VideoFeatures, counted: readonly ResultPost[] = passed.posts): Estimate {
+  const rows = counted.map((p) => ({ f: p.features, y: shareWatched(p.avgWatchMs, p.features) }));
   const outside = FEATURE_NAMES.filter((n) => {
     const xs = rows.map((r) => r.f[n]);
     const lo = Math.min(...xs), hi = Math.max(...xs), slack = (hi - lo) * 0.1 + 1e-9;

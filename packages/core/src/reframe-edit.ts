@@ -1,4 +1,4 @@
-import { fitsDocument } from "./document";
+import { overfills } from "./document";
 import { framingKeys, type OtherRatio, type Ratio } from "./ratio";
 import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, fitKeys, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
 import type { Clip, Project } from "./types";
@@ -43,8 +43,13 @@ function commit(p: Project, clipId: string, value: Stored, ratio: Ratio): Refram
   const next: Clip = { ...clip };
   const framing = value === null || value === "fit" ? value : { keys: value.map(copyKey) };
   if (ratio === "9:16") {
-    if (framing === null || framing === "fit") delete next.reframe;
-    else next.reframe = framing;
+    if (framing === null || framing === "fit") {
+      delete next.reframe;
+      next.wholePicture = true;
+    } else {
+      next.reframe = framing;
+      delete next.wholePicture;
+    }
   } else {
     const rest = { ...next.reframeAt };
     if (framing === null) delete rest[ratio];
@@ -52,13 +57,13 @@ function commit(p: Project, clipId: string, value: Stored, ratio: Ratio): Refram
     if (Object.keys(rest).length) next.reframeAt = rest;
     else delete next.reframeAt;
   }
-  const state = (c: Clip) => JSON.stringify([c.reframe ?? null, c.reframeAt?.["4:5"] ?? null, c.reframeAt?.["1:1"] ?? null]);
+  const state = (c: Clip) => JSON.stringify([c.reframe ?? null, c.wholePicture ?? null, c.reframeAt?.["4:5"] ?? null, c.reframeAt?.["1:1"] ?? null]);
   if (state(clip) === state(next)) return same(p, "no_change");
   const sequence = p.sequence.slice();
   sequence[at] = next;
   const project = { ...p, sequence, version: p.version + 1 };
-  // A long list is real weight in the saved project; an edit never leaves it unsaveable.
-  if (value !== null && value !== "fit" && value.length > 400 && !fitsDocument(project)) return same(p, "project_full");
+  // Crop positions are real weight in the saved project; an edit never leaves it unsaveable. (A smaller clip needs no look.)
+  if (JSON.stringify(next).length > JSON.stringify(clip).length && overfills(p, project)) return same(p, "project_full");
   return { project, changed: true };
 }
 

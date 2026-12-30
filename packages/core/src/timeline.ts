@@ -2,7 +2,7 @@ import { REFRAME_LIMITS } from "./reframe";
 import { dropStaleNudges } from "./anchors";
 import { brollAt, overlaySpans, splitOverlays, withOverlays } from "./broll";
 import { duplicateClip } from "./clips";
-import { DOCUMENT_LIMITS, fitsDocument } from "./document";
+import { DOCUMENT_LIMITS, overfills } from "./document";
 import { splitSfx, withSfx } from "./sfx";
 import { SPEED, sameSpeed, speedAt } from "./speed";
 import { deriveCaptions } from "./captions";
@@ -115,9 +115,6 @@ export function splitClip(input: Project, clipId: string, tokenId: string, newCl
   if (!r.changed) return { ...r, project: input };
   return overfills(input, r.project) ? same(input, "project_full") : r;
 }
-
-/** Whether an edit would take a project that can be saved past what a save accepts. */
-const overfills = (before: Project, after: Project): boolean => !fitsDocument(after) && fitsDocument(before);
 
 /** Whether any token in [from, to] (positions) is not cut: a line made only of cut tokens has nothing in it. */
 const keepsSomething = (p: Project, removed: ReadonlySet<string>, from: number, to: number): boolean => p.tokens.slice(from, to + 1).some((t) => !removed.has(t.id));
@@ -576,6 +573,8 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
 
   const next: Clip = withoutKeys({ ...x, lastTokenId: y.lastTokenId, removed: [...x.removed, ...y.removed] }, ["spanEnd", "tightened", "cutAt", "reframe", "reframeAt"]);
   if (y.spanEnd !== undefined) next.spanEnd = y.spanEnd;
+  // Either half's choice of the whole picture stands for the joined line (with crop positions, neither half has it).
+  if (y.wholePicture && !x.reframe) next.wholePicture = true;
   if (x.label === undefined && y.label !== undefined) next.label = y.label;
   const tightened = [...(x.tightened ?? []), ...(y.tightened ?? [])];
   if (tightened.length) next.tightened = tightened;

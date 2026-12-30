@@ -291,11 +291,12 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
       const edge = (i: number, side: "start" | "end") => tm.toTimeline(id, before.tokens[i]![side], side);
       if (!second && toEnd && own.length && !(o.toEnd === true && y < k)) {
         const end = edge(own[own.length - 1]!, "end");
-        if (end !== null && end >= newStart - 1) toEnd = false;
+        // Both times are the new project's, so no rounding lies between them: a millisecond short is a real gap.
+        if (end !== null && end >= newStart) toEnd = false;
       }
       if (second && fromStart && own.length && !(o.fromStart === true && x >= k)) {
         const start = edge(own[0]!, "start");
-        if (start !== null && start <= newStart + 1) fromStart = false;
+        if (start !== null && start <= newStart) fromStart = false;
       }
       const { fromStart: _a, toEnd: _b, ...rest } = o;
       const piece: Overlay = {

@@ -227,6 +227,17 @@ describe("timeline", () => {
     await waitFor(() => expect(video().currentTime * 1000).toBeCloseTo(startOf("four"), 0));
   });
 
+  it("a click on the ruler snaps as a click on a clip does", async () => {
+    await ready();
+    await splitAtFour();
+    const ruler = screen.getByTestId("ruler");
+    const width = parseFloat((ruler as HTMLElement).style.width);
+    const duration = Number(total()) * 1000;
+    // two pixels past the start of the second line
+    fireEvent.click(ruler, { clientX: (startOf("four") / duration) * width + 2 });
+    await waitFor(() => expect(video().currentTime * 1000).toBeCloseTo(startOf("four"), 0));
+  });
+
   it("is on the page once the project has loaded", async () => {
     await editor({ request: null });
     await screen.findByRole("button", { name: "four" });

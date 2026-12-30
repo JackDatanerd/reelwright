@@ -1,3 +1,26 @@
+# Timeline and cuts (audit of Section 9, round 4)
+
+No migration. Redeploy the media-worker image, the API Worker and the web app (core changed). Any order works.
+
+Fixed: a nudged cut could play a pause twice once the pause was brought back in the line after it; trimming a nudged line
+into its pause changed nothing, and the arrow skipped to the next word; trimming inward could make a line that ended in a
+shortened pause longer; Listen on a cut at the end of a line started at the top of the line; S offered a split after the
+last word that was then refused; a speed change could make a project too large to save; splitting under B-roll between
+words 1 ms apart left a 1 ms gap.
+
+Added: snapping reaches the same 6 pixels at every zoom (the playhead keeps 80 ms at most); a click on the ruler snaps
+like a click on a line.
+
+Changed, TELL ME IF NOT WANTED: cutting words off the end of a line keeps its nudge; moving where the line stops drops it.
+A trim that would leave only a longer-playing pause is refused. The "project is as big as it can get" message now says
+"this change" instead of "another line".
+
+Known limit, unchanged: the B-roll sliver at a split (round 3): 4 of 9,000 random runs.
+
+Run here: type checks, unit, database and ffmpeg tests, web build, 103 browser tests.
+
+Not verified: playback by ear; a real export of a nudged line; snapping by hand on a phone.
+
 # Media intake (audit of Section 6, fresh pass)
 
 One migration: `20270113000100_media_warning.sql`. Run it **before** deploying: the project page asks for the new column.

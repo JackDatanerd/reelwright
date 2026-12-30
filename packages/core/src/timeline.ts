@@ -1,7 +1,7 @@
 import { REFRAME_LIMITS } from "./reframe";
 import { dropStaleNudges } from "./anchors";
 import { brollAt, overlaySpans, splitOverlays, withOverlays } from "./broll";
-import { duplicateClip } from "./clips";
+import { duplicateClip, takenClipIds } from "./clips";
 import { DOCUMENT_LIMITS, overfills } from "./document";
 import { splitSfx, withSfx } from "./sfx";
 import { SPEED, sameSpeed, speedAt } from "./speed";
@@ -10,7 +10,7 @@ import type { CaptionOptions } from "./chunker";
 import { CoreError } from "./errors";
 import { OTHER_RATIOS } from "./ratio";
 import { fitKeys, keysInRange, keysProblem, pathAt, pathYAt, splitKeys, type ReframeKey } from "./reframe";
-import { clipSpans, createTimeMap, heardRange, segmentSource, type TimeMap } from "./timemap";
+import { clipSpans, createTimeMap, cutMark, heardRange, segmentSource, type TimeMap } from "./timemap";
 import { assertValidProject } from "./validate";
 import type { Clip, Overlay, Project, Token } from "./types";
 
@@ -62,7 +62,7 @@ export const TIMELINE_MESSAGE: Record<TimelineNote, string> = {
   timing_would_change: "Splitting exactly here would change how a cut fades, so it was not done. Pick a spot a word further on.",
   id_in_use: "That clip id is already used.",
   empty_half: "Splitting here would make a line with nothing in it. Pick a spot with something that stays on both sides.",
-  project_full: "This project is as big as it can get, so another line would stop it saving. Remove a video's script or some lines first.",
+  project_full: "This project is as big as it can get, so this change would stop it saving. Remove a video's script or some lines first.",
   too_many_clips: "This project has as many lines as it can hold.",
   too_many_keys: "This clip has as many framing keys as it can hold. Remove some before splitting it.",
   broll_full: "Splitting here would make more pieces of B-roll than a project can hold. Remove one first.",
@@ -302,11 +302,32 @@ function trimExactly(p: Project, clipId: string, edge: "start" | "end", tokenId:
   const tight = (clip.tightened ?? []).filter((id) => keep.has(id));
   if (tight.length) next.tightened = tight;
   delete next[edge === "start" ? "spanStart" : "spanEnd"];
+  if (edge === "end") dropEndNudge(p, clip, next);
   const sequence = p.sequence.slice();
   sequence[at] = next;
   const project = bump(p, sequence);
   if (clipSpans(project, next).length === 0 && clipSpans(p, clip).length > 0) return same(p, "nothing_left");
   return { project, changed: true };
+}
+
+/**
+ * A nudge is of one cut. When a trim moves where the line stops being heard, the nudge at its old end, and any left on
+ * the word it now stops at, would hold the end where it was, so they go. Cut words alone move nothing and keep them.
+ */
+function dropEndNudge(p: Project, clip: Clip, next: Clip): void {
+  if (!next.cutAt) return;
+  const endOf = (c: Clip) => {
+    const bare = withoutKeys(c, ["cutAt"]);
+    const project = { ...p, sequence: p.sequence.map((x) => (x.id === clip.id ? bare : x)) };
+    const last = clipSpans(project, bare).at(-1);
+    return last ? { at: last[1], mark: cutMark(project, clip.id, last[0], last[1])?.id } : null;
+  };
+  const before = endOf(clip), after = endOf(next);
+  if (before?.at === after?.at) return;
+  const gone = new Set([before?.mark, after?.mark]);
+  const own = Object.entries(next.cutAt).filter(([id]) => !gone.has(id));
+  if (own.length) next.cutAt = Object.fromEntries(own);
+  else delete next.cutAt;
 }
 
 /** The token a trim handle dropped at `srcMs` (source time) should land on: the nearest token edge of this clip's video. */
@@ -349,7 +370,14 @@ export function dragTrimToken(p: Project, clipId: string, edge: "start" | "end",
     const cut = new Set(clip.removed);
     let heard = edge === "start" ? a : b;
     while (heard > a - 1 && heard < b + 1 && cut.has(p.tokens[heard]!.id)) heard += edge === "start" ? 1 : -1;
-    return i < 0 || (edge === "start" ? i <= heard : i >= heard) ? null : token;
+    if (i < 0 || (edge === "start" ? i <= heard : i >= heard)) return null;
+    // Trimming down to a pause alone would play the whole of it, however much it had been shortened.
+    const trimmed = trimClip(p, clipId, edge, token!);
+    if (trimmed.changed) {
+      const after = createTimeMap(trimmed.project);
+      if (after.clipEnd(clipId) - after.clipStart(clipId) > to - from) return null;
+    }
+    return token;
   }
   const base = edge === "start" ? p.tokens[a]!.start : p.tokens[b]!.end;
   const token = nearestTrimToken(p, clipId, edge, base + deltaMs * speedAt(clip.speed, base));
@@ -440,7 +468,18 @@ export function splitTokenAt(p: Project, timelineMs: number): { clipId: string; 
   if (k <= a || k > b) return null;
   const removed = new Set(clip.removed);
   if (!keepsSomething(p, removed, a, k - 1) || !keepsSomething(p, removed, k, b)) return null;
-  return { clipId: clip.id, tokenId: p.tokens[k]!.id };
+  const tokenId = p.tokens[k]!.id;
+  // After the last word there is no spot further on to suggest, so a pause that cannot be split off is not offered.
+  const wordAfter = p.tokens.slice(k, b + 1).some((t) => t.kind === "word" && !removed.has(t.id));
+  if (!wordAfter && splitClip(p, clip.id, tokenId, unusedClipId(p)).note === "timing_would_change") return null;
+  return { clipId: clip.id, tokenId };
+}
+
+function unusedClipId(p: Project): string {
+  const used = takenClipIds(p);
+  let n = 1;
+  while (used.has(`probe-${n}`)) n++;
+  return `probe-${n}`;
 }
 
 /**
@@ -467,7 +506,8 @@ export function setClipSpeed(p: Project, clipId: string, from: number, to: numbe
   if (unchanged || JSON.stringify(next.speed) === JSON.stringify(clip.speed)) return same(p, "no_change");
   const sequence = p.sequence.slice();
   sequence[at] = next;
-  return { project: bump(p, sequence), changed: true };
+  const project = bump(p, sequence);
+  return overfills(p, project) ? same(p, "project_full") : { project, changed: true };
 }
 
 /** Use a line again: a second, independent copy right after it, with its own cuts and B-roll. */

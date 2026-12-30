@@ -237,16 +237,17 @@ export function playsStraightOn(a: Pick<Segment, "assetId" | "srcEnd" | "speed">
 }
 
 /**
- * A split half may reach a little past its own words (spanStart / spanEnd), to keep the padding or the shortened pause
- * that was there. If the line next to it now plays that stretch itself (the cut was brought back), the reach gives way,
- * so no sound is heard twice.
+ * A line may reach a little past its own words: a split half (spanStart / spanEnd) keeps the padding or the shortened
+ * pause that was there, and a nudged cut (cutAt) runs on into a pause. If the line next to it now plays that stretch
+ * itself (the cut was brought back), the reach gives way, so no sound is heard twice.
  */
 function joinReaches(p: Project, played: Array<Array<[number, number]>>): void {
   for (let i = 0; i + 1 < p.sequence.length; i++) {
     const a = p.sequence[i]!, b = p.sequence[i + 1]!;
     const last = played[i]![played[i]!.length - 1], first = played[i + 1]![0];
     if (!last || !first || a.assetId !== b.assetId) continue;
-    if (a.spanEnd !== undefined && last[1] === a.spanEnd) {
+    // Only a reach can end past where the next line starts after this line's own tokens, whether a split or a nudge made it.
+    if (a.spanEnd !== undefined || a.cutAt !== undefined) {
       const own = p.tokens.find((t) => t.id === a.lastTokenId)!.end;
       if (first[0] >= own && first[0] < last[1] && first[0] > last[0]) last[1] = first[0];
       // The whole piece is heard again at the start of the next line (the word before it was cut): it is not played twice.

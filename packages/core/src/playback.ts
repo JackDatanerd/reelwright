@@ -67,13 +67,13 @@ export function captionAt<C extends Pick<Caption, "start" | "end">>(captions: re
 
 /**
  * Where on the timeline a word of a clip is, for "click a word to jump". A cut word has no place of its own,
- * so it jumps to the next surviving part of its clip, or to the clip's start.
+ * so it jumps to the next surviving part of its clip; with none after it, to the last moment of the clip.
  */
 export function timelineOfSource(tm: TimeMap, clipId: string, srcMs: number): number {
   const exact = tm.toTimeline(clipId, srcMs, "start");
   if (exact !== null) return exact;
   const after = tm.segments.find((s) => s.clipId === clipId && s.srcStart >= srcMs);
-  return after ? after.tlStart : tm.clipStart(clipId);
+  return after ? after.tlStart : Math.max(tm.clipStart(clipId), tm.clipEnd(clipId) - 1);
 }
 
 /** A one-segment playlist for a clip that is not in the project yet (not transcribed): plain preview of the whole file. */

@@ -1,5 +1,5 @@
 // Session 12: timeline helpers that need no React, so they can be tested.
-import { TIMELINE_MESSAGE, createTimeMap, takenClipIds, trimClip, type Project, type TimeMap, type TimelineResult } from "@reelwright/core";
+import { SNAP_TOLERANCE_MS, TIMELINE_MESSAGE, createTimeMap, snapTime, takenClipIds, trimClip, type Project, type SnapPoint, type TimeMap, type TimelineResult } from "@reelwright/core";
 
 /** The smallest unused id of the form clip-N, so ids stay short and never collide. */
 export function newClipId(p: Project): string {
@@ -23,7 +23,8 @@ const clipLength = (p: Project, clipId: string): number => { const tm = createTi
 /**
  * Keyboard and button trim: move an edge outward (longer) or inward by one token THAT IS HEARD. A clip can begin or end
  * with cut words, which are inside its range but not on the timeline, so a press steps over every token that would not
- * change how long the clip plays. Without this a press could say "Trimmed" and change nothing anyone can see or hear.
+ * make the clip longer (or shorter), as asked. Without this a press could say "Trimmed" and change nothing, or go the
+ * other way: a line cut down to a pause alone plays the whole of it.
  */
 export function stepTrim(p: Project, clipId: string, edge: "start" | "end", direction: "longer" | "shorter"): TimelineResult {
   const clip = p.sequence.find((c) => c.id === clipId);
@@ -40,7 +41,7 @@ export function stepTrim(p: Project, clipId: string, edge: "start" | "end", dire
   for (let i = heard + step; p.tokens[i]?.assetId === clip.assetId; i += step) {
     const r = trimClip(p, clipId, edge, p.tokens[i]!.id);
     if (r.note === "crosses_edge" || r.note === "nothing_left") return r;
-    if (r.changed && clipLength(r.project, clipId) !== before) return r;
+    if (r.changed && (direction === "longer" ? clipLength(r.project, clipId) > before : clipLength(r.project, clipId) < before)) return r;
   }
   return { project: p, changed: false, note: "no_change" };
 }
@@ -79,6 +80,26 @@ export function stripMs(boxes: readonly ClipBox[], x: number): number {
   if (!b) return 0;
   const share = b.width > 0 ? (x - b.left) / b.width : 0;
   return b.start + Math.min(1, Math.max(0, share)) * (b.end - b.start);
+}
+
+/** How near a click must land to a snap point, on screen: the same reach for the hand at every zoom. */
+export const SNAP_PX = 6;
+
+/**
+ * A click at `ms`, where one pixel is `msPerPx` of video. The playhead keeps the small fixed reach at most: with a
+ * wide one, a short hop from where it stands could not be made at all.
+ */
+export function snapClick(ms: number, msPerPx: number, points: readonly SnapPoint[], playheadMs: number): number {
+  const reach = msPerPx > 0 && Number.isFinite(msPerPx) ? SNAP_PX * msPerPx : SNAP_TOLERANCE_MS;
+  const snapped = snapTime(ms, points, reach);
+  if (snapped.point) return snapped.ms;
+  return snapTime(ms, [{ ms: playheadMs, kind: "playhead" }], Math.min(reach, SNAP_TOLERANCE_MS)).ms;
+}
+
+/** How much video one pixel of the strip stands for, under `x`: a short clip is drawn wider than its share. */
+export function stripScale(boxes: readonly ClipBox[], x: number): number {
+  const b = boxes.find((c) => x < c.left + c.width) ?? boxes[boxes.length - 1];
+  return b && b.width > 0 ? (b.end - b.start) / b.width : 0;
 }
 
 const TICK_STEPS = [500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000];

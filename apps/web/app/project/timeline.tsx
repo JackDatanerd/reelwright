@@ -1,8 +1,8 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
-import { dragTrimToken, dropIndex, snapPoints, snapTime, framingKeys, type Ratio, type Caption, type Project, type SnapPoint, type Span, type TimeMap } from "@reelwright/core";
+import { dragTrimToken, dropIndex, snapPoints, framingKeys, type Ratio, type Caption, type Project, type Span, type TimeMap } from "@reelwright/core";
 import { laneGeometry } from "../../lib/music";
-import { clipLabel, trimPreview, sectionRuns, stripMs, stripX } from "../../lib/timeline";
+import { clipLabel, trimPreview, sectionRuns, snapClick, stripMs, stripScale, stripX } from "../../lib/timeline";
 import type { Wave } from "../../lib/waveform";
 import { CaptionLane, Ruler, SectionLane, VoiceLane, type Place } from "./lanes";
 import { clipSpeedEnds, speedText } from "./speed-panel";
@@ -115,7 +115,15 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
   const seekRef = useRef(seek);
   seekRef.current = seek;
   const goTo = useCallback((ms: number) => seekRef.current(ms), []);
-  const goToX = useCallback((x: number) => seekRef.current(boxes ? stripMs(boxes, x) : (x / at.width) * total), [boxes, at.width, total]);
+  const headRef = useRef(playheadMs);
+  headRef.current = playheadMs;
+  // Worked out once per edit, not on every step of the playhead, from the captions on screen.
+  const fixed = useMemo(() => snapPoints(project, { derived: { timeMap, captions }, ...(snapBeats ? { beats } : {}) }), [project, timeMap, captions, snapBeats, beats]);
+  // The ruler snaps as the clips do.
+  const goToX = useCallback((x: number) => {
+    const ms = boxes ? stripMs(boxes, x) : (x / at.width) * total;
+    seekRef.current(snapClick(ms, boxes ? stripScale(boxes, x) : total / at.width, fixed, headRef.current));
+  }, [boxes, at.width, total, fixed]);
   const runs = useMemo(() => sectionRuns(project, timeMap), [project, timeMap]);
 
   const trimHandlePointer = {
@@ -143,8 +151,6 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
     cancel: () => setDrag(null),
   };
 
-  // Worked out once per edit, not on every step of the playhead, from the captions on screen.
-  const fixed = useMemo(() => snapPoints(project, { derived: { timeMap, captions }, ...(snapBeats ? { beats } : {}) }), [project, timeMap, captions, snapBeats, beats]);
   const dragNote = useMemo(() => (drag?.token ? trimPreview(project, drag.clipId, drag.edge, drag.token) : ""), [project, drag?.clipId, drag?.edge, drag?.token]);
   return (
     <div className="timeline" role="group" aria-label="Timeline" data-testid="timeline">
@@ -178,8 +184,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
                 select(c.id);
                 const r = e.currentTarget.getBoundingClientRect();
                 const ms = start + (r.width > 0 ? ((e.clientX - r.left) / r.width) * len : 0);
-                const head: SnapPoint = { ms: playheadMs, kind: "playhead" };
-                seek(snapTime(ms, [...fixed, head]).ms);
+                seek(snapClick(ms, r.width > 0 ? len / r.width : 0, fixed, playheadMs));
               }}
               onKeyDown={(e) => {
                 if (disabled) return;
@@ -246,7 +251,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
         )}
       </div>
       {!touch && <p className="muted tl-help">
-        {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (it snaps to clip edges{snapBeats && beats.length ? ", caption starts and beats" : " and caption starts"}).
+        {project.sequence.length} {project.sequence.length === 1 ? "clip" : "clips"}, {seconds(total)}. Click a clip to select it and move the playhead (clicks there and on the ruler snap to clip edges{snapBeats && beats.length ? ", caption starts and beats" : " and caption starts"}).
         Drag the ends to trim (they land on word edges); drag a clip to move it, or Alt+←/→. S splits at the playhead; Delete removes the selected clip and closes the gap.
       </p>}
     </div>

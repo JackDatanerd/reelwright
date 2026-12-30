@@ -1,7 +1,7 @@
 "use client";
 // Session 10: review suggested removals before anything changes, and the sound settings for the export.
 import { useMemo, useState } from "react";
-import { audioSettings, suggestCleanup, type AudioSettings, type CleanupSuggestion, type Project } from "@reelwright/core";
+import { audioSettings, pickSuggestion, suggestCleanup, suggestionTicked, type AudioSettings, type CleanupSuggestion, type Project } from "@reelwright/core";
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)}s`;
 const describe = (s: CleanupSuggestion) => (s.kind === "filler" ? `Cut “${s.text}”` : `Shorten a pause, ${secs(s.fromMs)} → ${secs(s.toMs)}`);
@@ -34,13 +34,13 @@ export function CleanupPanel({ project, disabled, listening, listen, apply }: Cl
   // What the person ticked or unticked by hand. Without that, everything is ticked except cuts at guessed times.
   const [picked, setPicked] = useState<ReadonlyMap<string, boolean>>(new Map());
   const { list, unticked } = useMemo(() => {
-    const off = (s: CleanupSuggestion) => !(picked.get(s.id) ?? !s.estimated);
+    const off = (s: CleanupSuggestion) => !suggestionTicked(picked, s);
     if (!open) return { list: [] as CleanupSuggestion[], unticked: new Set<string>() };
     const found = suggestCleanup(project, new Set(suggestCleanup(project).filter(off).map((s) => s.id)));
     return { list: found, unticked: new Set(found.filter(off).map((s) => s.id)) };
   }, [open, project, picked]);
   const chosen = list.filter((s) => !unticked.has(s.id));
-  const tick = (id: string, on: boolean) => setPicked(new Map(picked).set(id, on));
+  const tick = (s: CleanupSuggestion, on: boolean) => setPicked(pickSuggestion(picked, s, on));
   return (
     <div className="cleanup">
       <div className="row">
@@ -51,7 +51,7 @@ export function CleanupPanel({ project, disabled, listening, listen, apply }: Cl
           <ul className="list" aria-label="Suggested removals">
             {list.map((s) => (
               <li key={s.id}>
-                <label><input type="checkbox" checked={!unticked.has(s.id)} onChange={(e) => tick(s.id, e.currentTarget.checked)} /> {describe(s)} <span className="muted">at {at(s.srcMs)} in its clip{s.estimated ? ", time estimated: listen first" : ""}</span></label>
+                <label><input type="checkbox" checked={!unticked.has(s.id)} onChange={(e) => tick(s, e.currentTarget.checked)} /> {describe(s)} <span className="muted">at {at(s.srcMs)} in its clip{s.estimated ? ", time estimated: listen first" : ""}</span></label>
                 <button className="secondary" aria-label={`${listening === s.id ? "Stop" : "Listen"}: ${describe(s)} at ${at(s.srcMs)}`} onClick={() => listen(listening === s.id ? null : s, chosen.filter((c) => c.kind === "filler"))}>{listening === s.id ? "Stop" : "Listen"}</button>
               </li>
             ))}

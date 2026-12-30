@@ -42,7 +42,7 @@ const KIND_RANK: Record<HookKind, number> = { question: 0, number: 1, claim: 2 }
 export interface Sentence {
   clip: Clip;
   words: Token[];
-  /** False when a clip split cuts through it: the words carry on in the next clip, or began in the one before. */
+  /** False when it is only part of a sentence: a split cuts through it, or the rest was moved away, trimmed off or deleted. */
   whole: boolean;
   /** Its words carry on in the next sentence of the list, which is in the next clip. */
   runsOn?: true;
@@ -75,6 +75,29 @@ export function sentencesOf(p: Project): Sentence[] {
     const to = index.get(y.words[0]!.id)!;
     const cut = new Set([...x.clip.removed, ...y.clip.removed]);
     if (to > from && p.tokens.slice(from + 1, to).every((t) => t.kind !== "word" || cut.has(t.id))) { x.whole = y.whole = false; x.runsOn = true; }
+  }
+  // The other half need not be next to it, or anywhere. So read the transcript on both sides: only words that were CUT may be
+  // missing before the sentence's end or after its start.
+  const said = p.tokens.filter((t) => t.kind === "word");
+  const saidAt = new Map(said.map((t, i) => [t.id, i]));
+  const cutSomewhere = new Set(p.sequence.flatMap((c) => c.removed));
+  const played = new Set(p.sequence.flatMap((c) => {
+    const cut = new Set(c.removed);
+    return p.tokens.slice(index.get(c.firstTokenId), index.get(c.lastTokenId)! + 1).filter((t) => !cut.has(t.id)).map((t) => t.id);
+  }));
+  const ends = (i: number) => endsSentence(said[i]!.text ?? "", said[i + 1]?.text);
+  for (const s of out) {
+    const cut = new Set(s.clip.removed);
+    const gone = (t: Token) => cut.has(t.id) || (cutSomewhere.has(t.id) && !played.has(t.id));
+    const inVideo = (i: number) => said[i]?.assetId === s.clip.assetId;
+    for (let i = saidAt.get(s.words[0]!.id)! - 1; inVideo(i) && !ends(i); i--) {
+      if (!gone(said[i]!)) { s.whole = false; break; }
+    }
+    if (s.closed) continue;
+    for (let i = saidAt.get(s.words[s.words.length - 1]!.id)! + 1; inVideo(i); i++) {
+      if (!gone(said[i]!)) { s.whole = false; break; }
+      if (ends(i)) break;
+    }
   }
   return out.map(({ closed: _c, ...s }) => s);
 }

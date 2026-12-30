@@ -1,5 +1,6 @@
 // Session 20 (SPEC 13.7): words marked for emphasis. A mark is styling only: it never changes a word, a time or a
 // break. Suggestions come from a RULE (numbers, names, repeated words), each with its reason, and are only suggestions.
+import { isFiller } from "./cleanup";
 import { isSentenceEnd, normWord } from "./lexicon";
 import type { Project } from "./types";
 
@@ -36,7 +37,8 @@ export function suggestEmphasis(p: Project): EmphasisSuggestion[] {
     const b = p.tokens.findIndex((t) => t.id === c.lastTokenId);
     for (const t of p.tokens.slice(a, b + 1)) if (t.kind === "word" && !cut[i]!.has(t.id)) used.add(t.id);
   });
-  const words = p.tokens.filter((t) => used.has(t.id));
+  // A word hidden from the captions is never drawn, and a filler is not a keyword however often it is said.
+  const words = p.tokens.filter((t) => used.has(t.id) && !t.captionHidden && !isFiller(t.text ?? ""));
   const count = new Map<string, number>();
   for (const t of words) { const w = normWord(t.text ?? ""); count.set(w, (count.get(w) ?? 0) + 1); }
   // Where a sentence starts is read from everything that was SAID: cutting its last word does not join two sentences.

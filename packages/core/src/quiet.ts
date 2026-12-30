@@ -13,6 +13,8 @@ export interface QuietStretch {
   to: number;
   hasPrev: boolean;
   hasNext: boolean;
+  /** Nothing in the clip is kept because its words were cut: the silence left is nobody's. */
+  emptied?: true;
   /** Pause tokens inside that are neither cut nor held. */
   gapIds: string[];
 }
@@ -31,15 +33,18 @@ export function quietStretches(range: readonly Token[], removed: ReadonlySet<str
       gapIds = [];
     } else if (!cut) gapIds.push(t.id);
   }
-  out.push({ from, to: spanEnd ?? range[range.length - 1]?.end ?? from, hasPrev, hasNext: false, gapIds });
+  const emptied = !hasPrev && range.some((t) => t.kind === "word" && removed.has(t.id));
+  out.push({ from, to: spanEnd ?? range[range.length - 1]?.end ?? from, hasPrev, hasNext: false, gapIds, ...(emptied ? { emptied: true as const } : {}) });
   return out;
 }
 
 /** The part of a stretch to take out, or null when it is already short enough. */
 export function tightHole(s: QuietStretch): [number, number] | null {
-  if (!s.hasPrev && !s.hasNext) return null; // a clip with nothing kept in it is left alone
+  const silent = !s.hasPrev && !s.hasNext;
+  if (silent && !s.emptied) return null; // footage that never had words is left alone
   const keep = TIGHT_PAUSE_MS / 2;
-  const start = s.hasPrev ? s.from + keep : s.from;
-  const end = s.hasNext ? s.to - keep : s.to;
+  // A line whose words were all cut keeps one short pause, like any other silence.
+  const start = s.hasPrev || silent ? s.from + keep : s.from;
+  const end = s.hasNext || silent ? s.to - keep : s.to;
   return end > start ? [Math.floor(start), Math.ceil(end)] : null;
 }

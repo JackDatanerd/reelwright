@@ -95,6 +95,24 @@ export function suggestCleanup(p: Project, keep: ReadonlySet<string> = new Set()
   return [...f, ...pauses(base)].sort((a, b) => clipAt.get(a.clipId)! - clipAt.get(b.clipId)! || a.srcMs - b.srcMs);
 }
 
+const pickKeys = (s: CleanupSuggestion): string[] => s.tokenIds.map((id) => `${s.clipId}:${id}`);
+
+/**
+ * What the person said about a suggestion is remembered per word and pause, not per suggestion: cutting or keeping a filler
+ * splits and joins the pauses around it, and a pause they declined must stay declined.
+ */
+export function pickSuggestion(picked: ReadonlyMap<string, boolean>, s: CleanupSuggestion, on: boolean): Map<string, boolean> {
+  const next = new Map(picked);
+  for (const key of pickKeys(s)) next.set(key, on);
+  return next;
+}
+
+/** Ticked unless any part of it was declined. A guessed time is ticked only when all of it was asked for. */
+export function suggestionTicked(picked: ReadonlyMap<string, boolean>, s: CleanupSuggestion): boolean {
+  const said = pickKeys(s).map((key) => picked.get(key));
+  return !said.includes(false) && (!s.estimated || said.every((v) => v === true));
+}
+
 export function applyCleanup(p: Project, chosen: readonly CleanupSuggestion[]): Project {
   // One edit per clip and kind: a long video has hundreds of suggestions, and each edit walks the whole transcript.
   const group = (kind: CleanupSuggestion["kind"]) => {

@@ -1880,3 +1880,20 @@ Known limits: the estimates can be exceeded, so the limit can still be passed by
 starts inside its 15 minutes and finishes after them is only caught by the +24 h sweep.
 
 Not verified: real R2 (the new staging checks have not been run), real Supabase.
+
+## Audit: Automatic edits (Section 11, round 2)
+
+Fixed, each with a test in `packages/core/test/section11-round2.test.ts`:
+1. Half a sentence was offered as a hook or opening once its halves were apart, or one was deleted. `sentencesOf` now reads the
+   transcript on both sides: only cut words may be missing from a whole sentence. A sentence whose first words were trimmed off
+   the start of the video counts as half too.
+2. A line with every word cut played its whole silence, and clean-up never offered to shorten it. It is now shortened to 250 ms
+   like any pause. Footage that never had words is still left alone. A project that already marked such a pause shortened will
+   now play it shortened, so deploy the web app and the media worker together.
+3. A declined pause came back ticked when keeping a filler split it. The list now remembers choices per word and pause.
+4. Keywords suggested words hidden from the captions.
+5. Keywords suggested drawn-out fillers as repeated words.
+
+Not verified: the deployed app; a real recording; the media-worker render tests `audio`, `export`, `music` and `sfx`, which ran
+past the sandbox time limit (CI runs them). Still open: any tagged sound event holds the pauses under it (check on a noisy
+recording); the Swahili filler and hook lists need real recordings (SPEC 6).

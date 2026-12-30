@@ -79,7 +79,7 @@ export function makeWorld() {
     async deletePostResult(owner, rid) { const i = postResults.findIndex((r) => r.id === rid && r.owner_id === owner); if (i >= 0) postResults.splice(i, 1); },
     async addCommandLog(a, createdAt) { const row = { ...a, id: id(), created_at: createdAt }; commandLog.push(row); return row.id; },
     async updateCommandLog(rowId, patch) { Object.assign(commandLog.find((x) => x.id === rowId)!, patch); },
-    async commandCountSince(owner, since) { return commandLog.filter((x) => x.owner_id === owner && x.created_at >= since && x.outcome !== "limit" && x.outcome !== "unavailable").length; },
+    async commandCountSince(owner, kind, since) { return commandLog.filter((x) => x.owner_id === owner && x.kind === kind && x.created_at >= since && x.outcome !== "limit" && x.outcome !== "unavailable").length; },
     // Stand-in for row-level security: the user token decides which rows exist.
     async userProject(token, pid) { const u = uidOf(token); return projects.find((p) => p.id === pid && p.owner_id === u) ?? null; },
     async userAsset(token, aid) { const u = uidOf(token); return assets.find((a) => a.id === aid && a.owner_id === u) ?? null; },

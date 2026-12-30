@@ -94,7 +94,7 @@ describe("a failed command", () => {
     const { w, send } = bar(throws(error));
     expect((await send()).error).toBe(code);
     expect(w.commandLog[0]!.outcome).toBe(outcome);
-    expect(await w.deps.db.commandCountSince(U1, "2000")).toBe(counts ? 1 : 0);
+    expect(await w.deps.db.commandCountSince(U1, "command", "2000")).toBe(counts ? 1 : 0);
     if (outcome === "timeout") expect(w.commandLog[0]!.cost_usd).toBeGreaterThan(0);
   });
   it("says when the reply was cut off or refused", async () => {

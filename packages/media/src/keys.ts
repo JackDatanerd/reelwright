@@ -24,14 +24,14 @@ export const keys = {
   faces: (p: string) => `${p}faces.json`,
   /**
    * The transcription provider's response, kept as received (SPEC 9). Written by the Worker, never by the container.
-   * `choice` names the languages asked for, so that asking with others does not overwrite it. Without it: the name
-   * used before there was one, still read for answers stored then.
+   * One file for each paid call: `choice` names the languages asked for and `call` the job that paid, so that no later
+   * call overwrites it.
    */
-  transcriptRaw: (p: string, choice?: string) => `${p}transcript${choice ? `.${choice}` : ""}.raw.json`,
+  transcriptRaw: (p: string, choice: string, call: string) => `${p}transcript.${choice}.${call}.raw.json`,
   /** The parsed answer and the languages asked for, so that the same question is never paid for twice. */
   transcriptResult: (p: string, choice?: string) => `${p}transcript${choice ? `.${choice}` : ""}.result.json`,
   /** A reply that could not be read, kept as it came: it may have been paid for. */
-  transcriptRejected: (p: string, choice: string) => `${p}transcript.${choice}.rejected.txt`,
+  transcriptRejected: (p: string, choice: string, call: string) => `${p}transcript.${choice}.${call}.rejected.txt`,
   /** Session 8, under an export prefix. The plan, SRT and VTT are written by the Worker; only the video by the container. */
   exportPlan: (p: string) => `${p}plan.json`,
   exportVideo: (p: string) => `${p}export.mp4`,

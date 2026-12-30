@@ -34,6 +34,8 @@ export interface TranscriptResult {
   warnings: string[];
   /** The provider's response exactly as received (SPEC 9: stored unchanged). */
   raw: unknown;
+  /** The same response as the text that arrived, for storing byte for byte. Absent for an answer read back from storage. */
+  rawText?: string;
 }
 
 export interface Transcriber {

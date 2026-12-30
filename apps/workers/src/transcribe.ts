@@ -164,7 +164,7 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
       if (e instanceof TranscriberError && (e.code === "bad_response" || e.code === "timeout")) {
         await recordCost(d, asset);
         await recordLost(d, asset);
-        if (e.body) await keep(d, keys.transcriptRejected(prefix, choiceOf(params)), e.body.slice(0, 2_000_000));
+        if (e.body) await keep(d, keys.transcriptRejected(prefix, choiceOf(params), job.id), e.body.slice(0, 2_000_000));
       } else if (e instanceof TranscriberError) {
         // The call returned, and nothing was billed. Unmarked now: if putting the job back fails, the next run must
         // not take this for a call that was lost half way.
@@ -174,11 +174,10 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
     }
     await recordCost(d, asset);
 
-    // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
-    // (re-serialised JSON: same data, not the same bytes). Storage that will not take it is no reason to pay again:
-    // the transcript is still saved from the answer in hand.
-    await keep(d, keys.transcriptRaw(prefix, choiceOf(params)), JSON.stringify(result.raw));
-    answerStored = await keep(d, keys.transcriptResult(prefix, choiceOf(params)), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null } }));
+    // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received.
+    // Storage that will not take it is no reason to pay again: the transcript is still saved from the answer in hand.
+    await keep(d, keys.transcriptRaw(prefix, choiceOf(params), job.id), result.rawText ?? JSON.stringify(result.raw));
+    answerStored = await keep(d, keys.transcriptResult(prefix, choiceOf(params)), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null, rawText: undefined } }));
   }
 
   const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));

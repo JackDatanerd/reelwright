@@ -50,8 +50,8 @@ describe("transcription job: success", () => {
   });
   it("stores the raw provider answer under the asset prefix, with the same data", async () => {
     await handleJob({ jobId }, w.deps);
-    expect(w.writes).toEqual([keys.transcriptRaw(prefix, CHOICE), keys.transcriptResult(prefix, CHOICE)]);
-    expect(JSON.parse(new TextDecoder().decode(w.blobs.get(keys.transcriptRaw(prefix, CHOICE))!))).toEqual(fixture);
+    expect(w.writes).toEqual([keys.transcriptRaw(prefix, CHOICE, jobId), keys.transcriptResult(prefix, CHOICE)]);
+    expect(JSON.parse(new TextDecoder().decode(w.blobs.get(keys.transcriptRaw(prefix, CHOICE, jobId))!))).toEqual(fixture);
   });
   it("stores a transcript row with tokens, language, cost basis and warnings", async () => {
     await handleJob({ jobId }, w.deps);
@@ -146,7 +146,7 @@ describe("transcription job: nothing to transcribe", () => {
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(job()).toMatchObject({ status: "failed", error: "no_speech" });
     expect(w.transcripts).toHaveLength(0);
-    expect(w.writes).toEqual([keys.transcriptRaw(prefix, CHOICE), keys.transcriptResult(prefix, CHOICE)]);
+    expect(w.writes).toEqual([keys.transcriptRaw(prefix, CHOICE, jobId), keys.transcriptResult(prefix, CHOICE)]);
     // Asking again really asks again: a stored empty answer would make "no speech" permanent.
     jobId = (await w.deps.db.createJobIfNone(assetId, U1, "transcribe", { mainLanguage: "en", secondaryLanguages: ["sw"] }))!.id;
     await handleJob({ jobId }, w.deps);

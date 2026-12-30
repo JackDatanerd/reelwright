@@ -17,6 +17,8 @@ export interface Planner {
 
 /** "lost": the provider answered well (and bills it) but the reply was cut off on the way. */
 export class PlannerError extends Error {
+  /** "quota": the account is out of credit or over its spending limit, whatever HTTP status said so. */
+  reason?: "quota";
   constructor(readonly code: "http" | "network" | "timeout" | "lost" | "bad_response", message: string, readonly status?: number, /** Tokens the provider counted (and bills) even though there was no usable reply. */ readonly usage?: { inputTokens: number; outputTokens: number }) {
     super(message);
     this.name = "PlannerError";
@@ -27,6 +29,16 @@ export interface PlannerOptions { apiKey: string; model: string; fetch?: typeof 
 
 /** The provider did no work and says to try again, so asking once more costs nothing. */
 const BUSY = new Set([429, 500, 502, 503, 529]);
+
+/** OpenAI says "out of credit" or "over your spending limit" with 429 too. Waiting does not fix either. */
+const BILLING = new Set(["insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded"]);
+function outOfCredit(status: number, body: string): boolean {
+  if (status !== 429) return false;
+  try {
+    const error = (JSON.parse(body) as { error?: { type?: unknown; code?: unknown } }).error;
+    return [error?.type, error?.code].some((v) => typeof v === "string" && BILLING.has(v));
+  } catch { return false; }
+}
 
 const MAX_OUTPUT_TOKENS = 4000;
 
@@ -113,10 +125,14 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
           if (res.ok) throw failed(e, "lost");
           text = "";
         }
-        if (attempt > 1 || !BUSY.has(res.status)) break;
+        if (attempt > 1 || !BUSY.has(res.status) || outOfCredit(res.status, text)) break;
         await new Promise((done) => setTimeout(done, opts.retryMs ?? 1500));
       }
-      if (!res.ok) throw new PlannerError("http", `${provider} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
+      if (!res.ok) {
+        const error = new PlannerError("http", `${provider} returned ${res.status}: ${text.slice(0, 300)}`, res.status);
+        if (outOfCredit(res.status, text)) error.reason = "quota";
+        throw error;
+      }
       let out: ReturnType<Wire["read"]>;
       try { out = wire.read(JSON.parse(text) as Json); } catch { throw new PlannerError("bad_response", `${provider} reply was not JSON`); }
       const stopped = out.stopped ? { stopped: out.stopped } : {};

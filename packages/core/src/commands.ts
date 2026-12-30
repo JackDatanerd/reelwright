@@ -335,7 +335,7 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
   const lines = linesOf(p);
   const outcomes: CommandOutcome[] = operations.map((command) => ({ command, changed: false }));
   let cur = p;
-  /** Line id -> the lines split off it by this plan. */
+  /** Line id -> the lines this plan has made out of it (split off, or moved to the start as a part of it). */
   const split = new Map<string, Set<string>>();
   // Copies sent to given places go in from the front, so that a later one does not push an earlier one along.
   const place = (c: Command) => (c.op === "duplicate_line" ? c.to ?? 0 : 0);
@@ -437,7 +437,15 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
   const each = (f: (project: Project, clipId: string) => Project) => ({ project: ids.reduce(f, p) });
   const matched = (text: string, only?: number): Token[] => findPhrase(target!.words, text).filter((_, n) => only === undefined || n === only - 1).flatMap((s) => target!.words.slice(s.from, s.to + 1));
   // An earlier change may have split the line ("start_with" or "split_line"), so its pieces are searched too.
-  const piece = (id: string) => id === target!.clip.id || id.startsWith(`${target!.clip.id}-hook`) || split.get(target!.clip.id)?.has(id) === true;
+  const piece = (id: string) => id === target!.clip.id || split.get(target!.clip.id)?.has(id) === true;
+  // Which line of the plan a piece came from: kept by what was made, never read out of an id.
+  const lineOf = (id: string) => lines.find((l) => l.clip.id === id || split.get(l.clip.id)?.has(id))?.clip.id;
+  const madeFrom = (from: string, before: Project, after: Project) => {
+    const owner = lineOf(from);
+    if (!owner) return;
+    const had = new Set(before.sequence.map((x) => x.id));
+    for (const clip of after.sequence) if (!had.has(clip.id)) split.set(owner, (split.get(owner) ?? new Set()).add(clip.id));
+  };
 
   switch (c.op) {
     case "cut_words": return { project: removeTokens(p, target!.clip.id, matched(c.text, c.occurrence).map((t) => t.id)) };
@@ -454,7 +462,7 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
       const id = freshId(p, holder.id, "split");
       const r = splitClip(p, holder.id, first.id, id);
       if (!r.changed) return none(TIMELINE_MESSAGE[r.note!]);
-      split.set(target!.clip.id, (split.get(target!.clip.id) ?? new Set()).add(id));
+      madeFrom(holder.id, p, r.project);
       return { project: r.project };
     }
     case "delete_line": {
@@ -471,7 +479,7 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
       let next = p;
       for (const part of wholeSentence(all, at).reverse()) {
         const r = acceptHook(next, { clipId: part.clip.id, firstTokenId: part.words[0]!.id, lastTokenId: part.words[part.words.length - 1]!.id });
-        if (r.changed) next = r.project;
+        if (r.changed) { madeFrom(part.clip.id, next, r.project); next = r.project; }
         else if (r.note && r.note !== "already_first") return none(HOOK_MESSAGE[r.note]);
       }
       return heardOrder(next) === heardOrder(p) ? none("That sentence already opens the video.") : { project: next };

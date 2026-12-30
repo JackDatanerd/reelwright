@@ -539,7 +539,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
   async function startCommand(d: Deps, entry: Omit<CommandLog, "outcome" | "input_tokens" | "output_tokens" | "audio_ms" | "cost_usd">): Promise<string | null> {
     const now = d.now();
     const id = await d.db.addCommandLog({ ...entry, outcome: "pending", input_tokens: null, output_tokens: null, audio_ms: null, cost_usd: null }, new Date(now).toISOString());
-    if ((await d.db.commandCountSince(entry.owner_id, new Date(now - 86_400_000).toISOString())) <= LIMITS.maxCommandsPerDay) return id;
+    if ((await d.db.commandCountSince(entry.owner_id, entry.kind, new Date(now - 86_400_000).toISOString())) <= LIMITS.maxCommandsPerDay) return id;
     await d.db.updateCommandLog(id, { outcome: "limit" });
     return null;
   }
@@ -590,7 +590,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
         await finishCommand(d, id, { outcome: "provider_error", ...estimate() });
         return c.json({ error: "planner_lost" }, 502);
       }
-      const keyRefused = failed?.status === 401 || failed?.status === 402 || failed?.status === 403;
+      const keyRefused = failed?.status === 401 || failed?.status === 402 || failed?.status === 403 || failed?.reason === "quota";
       // Any other refusal of the request itself is the setup (a model name, a setting): nothing was done or billed.
       const misSet = !keyRefused && failed?.code === "http" && failed.status !== undefined && failed.status < 500 && ![408, 425, 429].includes(failed.status);
       const unserved = keyRefused || misSet || failed?.code === "network" || (failed?.status !== undefined && (failed.status === 429 || failed.status >= 500));

@@ -240,8 +240,8 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = await fetchImpl(rest(`command_log?id=eq.${enc(id)}`), { method: "PATCH", headers: svc, body: JSON.stringify(patch) });
       if (!r.ok) throw new Error(`db_${r.status}`);
     },
-    async commandCountSince(ownerId, since) {
-      const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&created_at=gte.${enc(since)}&outcome=not.in.(limit,unavailable)&select=id&limit=1000`), { headers: svc });
+    async commandCountSince(ownerId, kind, since) {
+      const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&kind=eq.${kind}&created_at=gte.${enc(since)}&outcome=not.in.(limit,unavailable)&select=id&limit=1000`), { headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length;
     },

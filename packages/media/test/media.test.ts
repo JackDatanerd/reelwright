@@ -128,7 +128,7 @@ describe("transcription request", () => {
   });
   it("the raw transcript key sits under the asset prefix, so the owner prefix check covers it", () => {
     const p = assetPrefix(U, P, A);
-    expect(keys.transcriptRaw(p)).toBe(`${p}transcript.raw.json`);
-    expect(keyAllowed(p, keys.transcriptRaw(p))).toBe(true);
+    expect(keys.transcriptRaw(p, "en", "job1")).toBe(`${p}transcript.en.job1.raw.json`);
+    expect(keyAllowed(p, keys.transcriptRaw(p, "en", "job1"))).toBe(true);
   });
 });

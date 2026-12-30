@@ -1,3 +1,20 @@
+# Paid AI calls (audit of Section 5, round 4)
+
+No migration. Deploy the API Worker and the web app.
+
+Fixed: "start with X, then split it / add a sound" went wrong on a line a draft or Hook lab had already moved; a
+spoken command counted twice against the day's 50; an OpenAI account out of credit read as "did not answer" and was
+asked twice; the provider's reply was re-serialised instead of kept as it arrived; a transcription that died three times
+before reaching the provider said "Processing took too long" (Section 4).
+
+Changed, TELL ME IF NOT WANTED: recordings and sent commands each have their own 50 a day (voice is still also held by
+its audio allowance). Each paid transcription keeps its own reply file, named by its job.
+
+Run here: type checks and the unit tests of core, media, workers, web, db-tests, renderer and templates.
+
+Not verified: any live service, the database contract test (CI), browser tests, web build, media-worker tests (not
+changed).
+
 # Paid AI calls (audit of Section 5, round 3)
 
 Run `20270115000100_lost_transcriptions.sql` FIRST, then deploy the API Worker and the web app. The new Worker cannot

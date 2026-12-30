@@ -80,7 +80,7 @@ async function main() {
     });
     console.log(`Done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
     await mkdir(args.outDir, { recursive: true });
-    await writeFile(join(args.outDir, `${name}.raw.json`), JSON.stringify(result.raw, null, 2));
+    await writeFile(join(args.outDir, `${name}.raw.json`), result.rawText ?? JSON.stringify(result.raw, null, 2));
   }
 
   const lastEnd = result.words.reduce((m, w) => Math.max(m, w.endMs), 0);

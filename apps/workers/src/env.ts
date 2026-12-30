@@ -226,7 +226,7 @@ export interface Db {
   addCommandLog(a: CommandLog, createdAt: string): Promise<string>;
   updateCommandLog(id: string, patch: Partial<CommandLog>): Promise<void>;
   /** Requests of this user since a time, not counting those refused for the limit or never served by the provider. */
-  commandCountSince(ownerId: string, since: string): Promise<number>;
+  commandCountSince(ownerId: string, kind: CommandLog["kind"], since: string): Promise<number>;
 
   // Session 29. Reads with the USER's token; writes as the service role, after the caller has checked ownership.
   userResultConsent(token: string): Promise<boolean>;

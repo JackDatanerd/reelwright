@@ -60,7 +60,9 @@ export async function sweep(d: Deps): Promise<void> {
             if (await d.db.updateIfUnchanged("jobs", job, { status: "done", error: null, finished_at: ago(0) })) await stopContainer(d, job.id);
             return;
           }
-          if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
+          // A transcription has its own words for this: "timeout" reads as the processing of a video.
+          const error = job.kind === "transcribe" ? "transcribe_stopped" : "timeout";
+          if (!(await d.db.updateIfUnchanged("jobs", job, { status: "failed", error, finished_at: ago(0) }))) return;
           await stopContainer(d, job.id);
           // Read first: a clip already given up on for the file's own fault (and only the job left open) pays nothing back.
           const asset = job.kind === "process_media" ? await d.db.getAsset(job.asset_id) : null;

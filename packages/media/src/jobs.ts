@@ -121,6 +121,7 @@ export type TranscribeError =
   | "transcribe_timeout" // no answer in time: not tried again by itself, because each try may be billed
   | "transcribe_quota" // our account with the provider is out of credit
   | "transcribe_interrupted" // the worker stopped while the provider was working: not sent again by itself
+  | "transcribe_stopped" // the job died before it reached the provider, on every attempt
   | "transcribe_unavailable" // provider down, rate limited or unreachable, after all retries
   | "storage_failed";
 

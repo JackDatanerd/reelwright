@@ -50,7 +50,7 @@ describe("paid calls that give nothing back", () => {
     w.setTranscriber(async () => { const e = new TranscriberError("bad_response", "x"); e.body = "<html>oops"; throw e; });
     await ask();
     await run();
-    expect(new TextDecoder().decode(w.blobs.get(keys.transcriptRejected(prefix, "auto"))!)).toBe("<html>oops");
+    expect(new TextDecoder().decode(w.blobs.get([...w.blobs.keys()].find((k) => k.startsWith(`${prefix}transcript.auto.`) && k.endsWith(".rejected.txt"))!)!)).toBe("<html>oops");
   });
 });
 
@@ -63,7 +63,7 @@ describe("answers kept per language choice", () => {
     w.setTranscriber(async () => parseScribeResponse({ language_code: "swa", words: [] }));
     await ask({ mainLanguage: "sw", replace: true });
     await run();
-    expect(JSON.parse(new TextDecoder().decode(w.blobs.get(keys.transcriptRaw(prefix, "en"))!))).toEqual(fixture);
+    expect(JSON.parse(new TextDecoder().decode(w.blobs.get([...w.blobs.keys()].find((k) => k.startsWith(`${prefix}transcript.en.`) && k.endsWith(".raw.json"))!)!))).toEqual(fixture);
     w.setTranscriber(async () => parseScribeResponse(fixture));
     await ask({ mainLanguage: "sw", secondaryLanguages: ["en"], replace: true });
     await run();

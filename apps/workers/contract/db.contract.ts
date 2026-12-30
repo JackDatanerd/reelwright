@@ -303,12 +303,13 @@ describe("every other request", () => {
 
     const log = await db.addCommandLog({ owner_id: A, project_id: project, kind: "command", provider: "p", model: "m", outcome: "pending", input_tokens: null, output_tokens: null, audio_ms: null, cost_usd: null }, new Date().toISOString());
     await db.updateCommandLog(log, { outcome: "ok", cost_usd: 0.000123 });
-    expect(await db.commandCountSince(A, new Date(0).toISOString())).toBeGreaterThan(0);
-    const counted = await db.commandCountSince(A, new Date(0).toISOString());
+    expect(await db.commandCountSince(A, "command", new Date(0).toISOString())).toBeGreaterThan(0);
+    const counted = await db.commandCountSince(A, "command", new Date(0).toISOString());
     await db.updateCommandLog(log, { outcome: "unavailable" });
-    expect(await db.commandCountSince(A, new Date(0).toISOString())).toBe(counted - 1);
+    expect(await db.commandCountSince(A, "command", new Date(0).toISOString())).toBe(counted - 1);
     await db.updateCommandLog(log, { outcome: "timeout" });
-    expect(await db.commandCountSince(A, new Date(0).toISOString())).toBe(counted);
+    expect(await db.commandCountSince(A, "voice", new Date(0).toISOString())).toBe(0); // counted apart
+    expect(await db.commandCountSince(A, "command", new Date(0).toISOString())).toBe(counted);
     expect(await db.spend(A, "voice_ms", 20_000, 20_000)).toBeTruthy();
     expect(await db.spend(A, "voice_ms", 1, 20_000)).toBeNull();
     expect(await db.spend(A, "voice_ms", 1, Number.MAX_SAFE_INTEGER)).toBeTruthy();

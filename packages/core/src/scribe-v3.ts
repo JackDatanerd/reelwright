@@ -193,7 +193,7 @@ export class ScribeV3Transcriber implements Transcriber {
     try {
       let raw: unknown;
       try { raw = JSON.parse(body); } catch { throw new TranscriberError("bad_response", "ElevenLabs response was not JSON"); }
-      return parseScribeResponse(raw, req, this.modelId);
+      return { ...parseScribeResponse(raw, req, this.modelId), rawText: body };
     } catch (e) {
       if (e instanceof TranscriberError && e.code === "bad_response") e.body = body;
       throw e;

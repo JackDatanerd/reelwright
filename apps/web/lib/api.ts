@@ -133,6 +133,7 @@ export const ERROR_TEXT: Record<string, string> = {
   transcribe_auth: "Transcription is not set up correctly (the API key was refused).",
   transcribe_rejected: "The transcription service refused this audio.",
   transcribe_bad_response: "The transcription service sent a reply we could not read.",
+  transcribe_stopped: "Transcription did not finish. Try again.",
   transcribe_unavailable: "The transcription service is unavailable. Try again later.",
   already_transcribed: "This clip is already transcribed.",
   same_languages: "It was already transcribed with these languages. Choose others above first.",

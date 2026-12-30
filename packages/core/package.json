@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "transcribe": "tsx --env-file-if-exists=../../.env scripts/transcribe.ts",
+    "timing": "tsx --env-file-if-exists=../../.env scripts/timing-test.ts",
     "captions": "tsx scripts/captions.ts",
     "beats": "tsx scripts/beats.ts"
   },

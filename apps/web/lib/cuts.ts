@@ -1,6 +1,6 @@
 // Session 9: cutting and restoring words from the script. Pure helpers over core's removeTokens / restoreTokens,
 // so the rules are tested without a browser. A cut is the words you picked and the pauses between them.
-import { removeTokens, restorePause, restoreTokens, type Project, type ScriptItem } from "@reelwright/core";
+import { removeTokens, restorePause, restoreTokens, silenceWordless, type Project, type ScriptItem } from "@reelwright/core";
 
 /** The items from one key to another (either order), inclusive, when both are in the same clip. */
 export function rangeOf(items: readonly ScriptItem[], a: string, b: string): ScriptItem[] | null {
@@ -16,7 +16,8 @@ export function rangeOf(items: readonly ScriptItem[], a: string, b: string): Scr
 /** Cut a range. null when nothing would change (every word in it is already cut). */
 export function cutRange(p: Project, run: readonly ScriptItem[]): Project | null {
   if (run.length === 0 || !run.some((x) => x.kind === "word" && !x.removed)) return null;
-  return removeTokens(p, run[0]!.clipId, run.map((x) => x.tokenId));
+  const clipId = run[0]!.clipId;
+  return silenceWordless(p, removeTokens(p, clipId, run.map((x) => x.tokenId)), clipId);
 }
 
 /** The whole cut that a cut word belongs to: the unbroken run of cut tokens around it, in its clip. */

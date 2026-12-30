@@ -22,7 +22,7 @@ export const COMMAND_TEXT: Record<string, string> = {
   voice_too_long: "That recording is too long.",
   voice_quota: "The transcription account is out of credit. Type the command instead.",
   planner_timeout: "The model took too long. It may still be charged for, so try once more and then wait.",
-  planner_auth: "The command bar is not set up correctly (the model's key was refused or its account is out of credit).",
+  planner_auth: "The command bar is not set up correctly (the model's key was refused, or its account is out of credit or at its spending limit).",
   planner_lost: "The model's answer was lost on the way. It may still be charged for, so try once more and then wait.",
   planner_setup: "The model provider rejected the request, so the command bar may be set up wrongly. Nothing was changed.",
   plan_cut_off: "The model's answer was cut off, so nothing was done. Ask for fewer changes at once.",

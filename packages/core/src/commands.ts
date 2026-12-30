@@ -3,7 +3,7 @@
 // operation refuses the whole reply, and applying only ever calls the editing functions of earlier sessions.
 // The model refers to lines by number and to words by quoting them; it never sees or returns an id.
 import { reconcileCuts } from "./anchors";
-import { duplicateClip, removeTokens, restoreTokens, takenClipIds } from "./clips";
+import { duplicateClip, removeTokens, restoreTokens, silenceWordless, takenClipIds } from "./clips";
 import { DOCUMENT_LIMITS, fitsDocument } from "./document";
 import { audioSettings, restorePause, setAudioSettings, suggestCleanup, applyCleanup } from "./cleanup";
 import { acceptHook, HOOK_MESSAGE, sentencesOf, type Sentence } from "./hook";
@@ -341,6 +341,8 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
   const place = (c: Command) => (c.op === "duplicate_line" ? c.to ?? 0 : 0);
   const order = operations.map((_, i) => i).sort((a, b) => (ORDER[operations[a]!.op] ?? 0) - (ORDER[operations[b]!.op] ?? 0) || place(operations[a]!) - place(operations[b]!) || a - b);
   let movesDone = false;
+  /** Copies this plan made, in the order it made them. */
+  const copies: Copy[] = [];
   for (const i of order) {
     if (operations[i]!.op === "move_line") {
       if (!movesDone) cur = applyMoves(cur, operations, lines, outcomes);
@@ -352,7 +354,19 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
     cur = reconcileCuts(before, r.project);
     const changed = JSON.stringify(cur) !== JSON.stringify(before);
     if (!changed) cur = before;
+    const op = operations[i]!;
+    if (changed && op.op === "duplicate_line") {
+      const had = new Set(before.sequence.map((x) => x.id));
+      const made = cur.sequence.find((x) => !had.has(x.id));
+      if (made) copies.push({ id: made.id, of: lines[op.line - 1]!.clip.id, ...(op.to === undefined ? {} : { to: op.to - 1 }) });
+    }
     outcomes[i] = { command: operations[i]!, changed, ...(changed ? (r.note ? { note: r.note } : {}) : { why: r.why ?? "Already like that." }) };
+  }
+  if (movesDone && copies.length) cur = reconcileCuts(cur, placeAll(cur, operations, lines, copies));
+  // Judged at the end: the same plan may move another line to the front.
+  for (const o of outcomes) {
+    const c = o.command;
+    if (o.changed && c.op === "set_effect" && c.effect === "whip" && c.on && c.line !== undefined && cur.sequence[0]?.id === lines[c.line - 1]!.clip.id) o.note = WHIP_FIRST;
   }
   // Judged at the end: the same plan may turn highlighting on or off.
   if (cur.captionStyle.highlight === false) for (const o of outcomes) if (o.command.op === "mark_keywords" && o.command.on !== false) o.note = HIGHLIGHT_OFF;
@@ -360,6 +374,38 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
 }
 
 const GONE = "That line was deleted by an earlier change.";
+const WHIP_FIRST = "This is the first line, with no cut before it, so the whip will not show unless it is moved.";
+
+interface Copy { id: string; of: string; /** Where it was sent; absent = right after the line it copies. */ to?: number }
+
+/**
+ * A copy made after the moves would push a moved line off its place, so a plan with both is laid out once more: moved
+ * lines and copies sent somewhere take their places, a plain copy stays behind its line, and the rest fill in.
+ */
+function placeAll(p: Project, operations: readonly Command[], lines: readonly LineInfo[], copies: readonly Copy[]): Project {
+  const pins = new Map<string, number>();
+  for (const c of operations) if (c.op === "move_line") pins.set(lines[c.line - 1]!.clip.id, c.to - 1);
+  for (const c of copies) if (c.to !== undefined) pins.set(c.id, c.to);
+  const byId = new Map(p.sequence.map((c) => [c.id, c]));
+  const followers = new Map<string, Clip[]>();
+  const following = new Set<string>();
+  for (const c of copies) {
+    if (c.to !== undefined || !byId.has(c.id) || !byId.has(c.of)) continue;
+    // The newest copy sits next to the line, as duplicateClip puts it.
+    followers.set(c.of, [byId.get(c.id)!, ...(followers.get(c.of) ?? [])]);
+    following.add(c.id);
+  }
+  const block = (c: Clip): Clip[] => [c, ...(followers.get(c.id) ?? []).flatMap(block)];
+  const free = p.sequence.filter((c) => !following.has(c.id));
+  const pinned = free.filter((c) => pins.has(c.id)).sort((a, b) => pins.get(a.id)! - pins.get(b.id)!);
+  const rest = free.filter((c) => !pins.has(c.id));
+  const sequence: Clip[] = [];
+  while (pinned.length || rest.length) {
+    const due = pinned.length > 0 && (rest.length === 0 || pins.get(pinned[0]!.id)! <= sequence.length);
+    sequence.push(...block((due ? pinned : rest).shift()!));
+  }
+  return sequence.every((c, i) => c === p.sequence[i]) ? p : { ...p, sequence };
+}
 
 /** All the moves of a plan at once: each names a place in the finished order. Fills in their outcomes. */
 function applyMoves(p: Project, operations: readonly Command[], lines: readonly LineInfo[], outcomes: CommandOutcome[]): Project {
@@ -448,7 +494,20 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
   };
 
   switch (c.op) {
-    case "cut_words": return { project: removeTokens(p, target!.clip.id, matched(c.text, c.occurrence).map((t) => t.id)) };
+    case "cut_words": {
+      const found = findPhrase(target!.words, c.text).filter((_, n) => c.occurrence === undefined || n === c.occurrence - 1);
+      // Matches with no heard word between them are one cut.
+      const runs: Array<{ from: number; to: number }> = [];
+      for (const s of found) {
+        const last = runs[runs.length - 1];
+        if (last && target!.words.slice(last.to + 1, s.from).every((w) => !normWord(w.text ?? ""))) last.to = s.to;
+        else runs.push({ ...s });
+      }
+      // A cut is the words and the pauses between them, the same as a cut made in the script.
+      const at = (w: Token) => p.tokens.findIndex((t) => t.id === w.id);
+      const ids = runs.flatMap((r) => p.tokens.slice(at(target!.words[r.from]!), at(target!.words[r.to]!) + 1).map((t) => t.id));
+      return { project: silenceWordless(p, removeTokens(p, target!.clip.id, ids), target!.clip.id) };
+    }
     case "duplicate_line": {
       if (p.sequence.length >= DOCUMENT_LIMITS.maxClips) return none(TIMELINE_MESSAGE.too_many_clips);
       const to = c.to === undefined ? undefined : Math.min(c.to - 1, p.sequence.length);

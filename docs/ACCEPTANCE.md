@@ -6,7 +6,7 @@ sessions (SPEC 11, "Proposed for section 13") and have nothing to run yet.
 
 | # | Target (SPEC 11) | What proves it | Run in Session 15 | What it does NOT show |
 |---|---|---|---|---|
-| 1 | 90% of English word starts within 100 ms of hand labels | Nothing yet. Needs your labelled clips and the Session 1 timing scripts (SESSIONS.md 1). | NOT RUN | Everything. This is the one that decides whether the transcriber works on your voice. |
+| 1 | 90% of English word starts within 100 ms of hand labels | `pnpm --filter @reelwright/core timing` (steps at the top of `packages/core/scripts/timing-test.ts`). Needs your labelled clips and API keys. | NOT RUN | Everything. This is the one that decides whether the transcriber works on your voice. |
 | 2 | Captions within one frame of stored times | `apps/media-worker/test/export.test.ts` ("captions follow the picture across a cut and a clip change", "after many cuts a caption still changes on the exact frame") with real FFmpeg; `packages/core/test/timeline.test.ts` property "captions stay locked"; `captionSyncProblems` is asserted in the new hook tests | Run, pass | Stored times are the transcriber's; this proves the caption layer adds no drift, not that the times are right (see 1). |
 | 3 | Split/merge restores state | `packages/core/test/caption-props.test.ts` "property: split and merge restore state exactly" | Run, pass | |
 | 4 | Template changes keep user breaks | `packages/templates/test/switching.test.ts`; browser: `e2e/split-caption.spec.ts` (real Chromium) | Run, pass | Eight templates were tested for contrast and difference, not read by a person. |

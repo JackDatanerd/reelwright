@@ -32,10 +32,18 @@ const BUSY = new Set([429, 500, 502, 503, 529]);
 
 /** OpenAI says "out of credit" or "over your spending limit" with 429 too. Waiting does not fix either. */
 const BILLING = new Set(["insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded"]);
+/**
+ * Anthropic sends an empty balance, and a spend limit the owner set, as 400 invalid_request_error like any bad request:
+ * only the words tell them apart. A wording it does not know falls back to "the provider rejected the request".
+ */
+const ANTHROPIC_BILLING = /credit balance is too low|reached your specified (workspace )?API usage limits/i;
 function outOfCredit(status: number, body: string): boolean {
-  if (status !== 429) return false;
+  if (status !== 429 && status !== 400) return false;
   try {
-    const error = (JSON.parse(body) as { error?: { type?: unknown; code?: unknown } }).error;
+    const error = (JSON.parse(body) as { error?: { type?: unknown; code?: unknown; message?: unknown; details?: { error_code?: unknown } } }).error;
+    if (status === 400) return error?.type === "invalid_request_error" && typeof error.message === "string" && ANTHROPIC_BILLING.test(error.message);
+    // The monthly cap of an Anthropic usage tier: a 429 that keeps failing until the next month.
+    if (error?.details?.error_code === "enforced_spend_limit_reached") return true;
     return [error?.type, error?.code].some((v) => typeof v === "string" && BILLING.has(v));
   } catch { return false; }
 }
@@ -85,7 +93,7 @@ const WIRES: Record<PlannerProvider, Wire> = {
       const u = j.usageMetadata;
       const why = j.candidates?.[0]?.finishReason;
       return {
-        ...(why === "MAX_TOKENS" ? { stopped: "length" as const } : why === "SAFETY" || why === "PROHIBITED_CONTENT" || why === "BLOCKLIST" || j.promptFeedback?.blockReason ? { stopped: "refused" as const } : {}),
+        ...(why === "MAX_TOKENS" ? { stopped: "length" as const } : why === "SAFETY" || why === "PROHIBITED_CONTENT" || why === "BLOCKLIST" || why === "RECITATION" || why === "SPII" || j.promptFeedback?.blockReason ? { stopped: "refused" as const } : {}),
         text: Array.isArray(parts) ? parts.filter((p: Json) => !p?.thought).map((p: Json) => p?.text ?? "").join("") : undefined,
         input: u?.promptTokenCount,
         // Thinking tokens are billed as output.

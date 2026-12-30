@@ -1,3 +1,21 @@
+# Paid AI calls (audit of Section 5, round 5)
+
+No migration. Redeploy the API Worker, then the web app.
+
+Fixed:
+- A cut made by the command bar left the pauses between the cut words. It now cuts what the script would.
+- A line with every word cut (by command or in the script) still played its pauses. It now plays nothing, stays in the
+  script and comes back whole. Automatic clean-up is unchanged: it keeps one short pause (Section 11, round 2).
+- Anthropic's out-of-credit and spend-limit refusals were reported as a set-up fault or "try again".
+- Gemini RECITATION and SPII stops were reported as no answer instead of a refusal.
+- Moving a line and copying another in one command could leave the moved line off the position asked for.
+- Whip on the first line now says it will not show there.
+
+Added: the transcription timing test (SESSIONS.md 1), `pnpm --filter @reelwright/core timing`.
+
+Not verified: any call to a live service. The timing test ran only against stand-in replies. The two Anthropic
+400 messages are matched by their wording, which Anthropic's error page may not promise.
+
 # Saved documents (audit of Section 8, round 4)
 
 No migration. Deploy the API before the web app (new: GET /document/set-aside and /set-aside/files). They read the

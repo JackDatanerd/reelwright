@@ -2,6 +2,7 @@ import { DOCUMENT_LIMITS } from "./document";
 import { copyOverlays, withOverlays } from "./broll";
 import { copySfx } from "./sfx";
 import { CoreError } from "./errors";
+import { isPunctuationOnly } from "./lexicon";
 import type { Clip, Project } from "./types";
 
 // All operations are pure: they return a new Project and never mutate the input.
@@ -89,6 +90,26 @@ export function removeTokens(p: Project, clipId: string, tokenIds: readonly stri
   if (all.size === clip.removed.length) return p; // cutting what is already cut is not an edit
   const removed = sortByToken(p, all);
   return replaceClip(p, at, { ...clip, removed });
+}
+
+/**
+ * Call after cutting words from a clip. When the cut took the last heard word, the pauses left over go too, so that the
+ * line plays nothing instead of dead air. It stays in the script, and bringing the cut back restores all of it. A pause
+ * the person asked to keep is left.
+ */
+export function silenceWordless(before: Project, after: Project, clipId: string): Project {
+  if (before === after) return after;
+  const heard = (p: Project): boolean => {
+    const { clip } = findClip(p, clipId);
+    const [a, b] = clipRange(p, clip);
+    const cut = new Set(clip.removed);
+    return p.tokens.slice(a, b + 1).some((t) => t.kind === "word" && !cut.has(t.id) && !isPunctuationOnly(t.text ?? ""));
+  };
+  if (!heard(before) || heard(after)) return after;
+  const [a, b] = clipRange(after, findClip(after, clipId).clip);
+  const rest = after.tokens.slice(a, b + 1).filter((t) => t.hold !== true).map((t) => t.id);
+  const done = removeTokens(after, clipId, rest);
+  return done === after ? after : { ...done, version: after.version };
 }
 
 /** Bring cut tokens back. Idempotent; ids that were not cut are ignored. */

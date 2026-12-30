@@ -1,3 +1,4 @@
+import { fakeStorage } from "./fake-do-storage";
 import { describe, expect, it, vi } from "vitest";
 import { buildTokens, createClip, emptyProject } from "@reelwright/core";
 import { exportPrefix, keys, LIMITS, TRANSIENT_JOB_ERRORS } from "@reelwright/media";
@@ -201,9 +202,9 @@ describe("the container that cannot be reached", () => {
         return o.fetch!();
       } }),
     };
-    const ctx = { container, exports: { StorageGate: () => ({}) }, blockConcurrencyWhile: async (f: () => Promise<void>) => f() };
+    const ctx = { container, exports: { StorageGate: () => ({}) }, storage: fakeStorage(), blockConcurrencyWhile: async (f: () => Promise<void>) => f() };
     const it = new (MediaContainer as any)(ctx, {});
-    return { calls, run: () => it.runExport({ exportId: "e", prefix: "p", planKey: "p/plan.json", inputs: [] }) };
+    return { calls, run: () => it.runExport({ exportId: "e", prefix: "p", planKey: "p/plan.json", inputs: [] }, 1) };
   }
 
   it("is left working, and is destroyed only once it has been out of reach too often", async () => {

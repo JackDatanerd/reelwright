@@ -109,8 +109,8 @@ describe("a later delivery whose job row could not be closed", () => {
     const message = next(w);
     w.setRunner(async () => ok);
     blip(w, (p) => p.status === "done", 3); // outlasts the tries
-    await expect(handleJob(message, w.deps)).rejects.toThrow("db_503");
-    await handleJob(message, w.deps);
+    expect(await handleJob(message, w.deps)).toBe("ack"); // the answer goes with the next message
+    await handleJob(next(w), w.deps);
     expect(a.status).toBe("ready");
     expect(w.jobs[0]).toMatchObject({ status: "done", attempts: 1 });
     expect(w.runs).toHaveLength(2);
@@ -122,8 +122,8 @@ describe("a later delivery whose job row could not be closed", () => {
     const message = next(w);
     w.setRunner(async () => ({ ok: false, error: "too_long" }));
     blip(w, (p) => p.status === "failed", 3);
-    await expect(handleJob(message, w.deps)).rejects.toThrow("db_503");
-    await handleJob(message, w.deps);
+    expect(await handleJob(message, w.deps)).toBe("ack"); // the answer goes with the next message
+    await handleJob(next(w), w.deps);
     expect(a.error).toBe("too_long");
     expect(w.jobs[0]).toMatchObject({ status: "failed", error: "too_long" });
   });

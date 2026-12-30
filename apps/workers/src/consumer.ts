@@ -3,7 +3,7 @@ import { assetPrefix, isPending, isUnstarted, keys } from "@reelwright/media";
 import type { AssetRow, Deps, JobRow } from "./env";
 import { handleFaces } from "./faces";
 import { handleTranscribe } from "./transcribe";
-import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
+import { firmly, handOver, refund, recording, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 
 const PERMANENT = new Set(["probe_failed", "not_video", "not_audio", "no_video_stream", "no_audio_stream", "unsupported_codec", "too_long", "too_big_dimensions", "upload_missing",
   "timeout", // a second run of the same file would take just as long
@@ -16,8 +16,6 @@ export const MAX_ATTEMPTS = 3;
 export const MEDIA_REFUNDED = new Set(["storage_failed", "output_failed", "unavailable"]);
 
 export type Outcome = "ack" | "retry";
-type MediaDone = Extract<RunResult, { ok: true }>;
-type FacesDone = Extract<FacesRunResult, { ok: true }>;
 
 /** Process one queue message. Returns whether the message should be acknowledged or retried. */
 export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
@@ -29,7 +27,7 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   }
   if (job.status === "done") return "ack"; // duplicate delivery
   if (job.kind === "transcribe") return handleTranscribe(job, d);
-  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true, msg.attempt, msg.hop, msg.answer as FacesDone | undefined);
+  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true, msg.attempt, msg.hop, msg.answer as FacesRunResult | undefined);
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
 
@@ -38,11 +36,11 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   if (held === "full") { await waitForRoom("jobs", job, d); return "ack"; }
   const used = held.attempt - (job.attempt_base ?? 0);
   // A kept answer belongs to the attempt that got it: a new one does the work afresh.
-  const kept = held.claimed ? undefined : (msg.answer as MediaDone | undefined);
+  const kept = held.claimed ? undefined : (msg.answer as RunResult | undefined);
   return releasing("jobs", job.id, held, held.claimed && used < MAX_ATTEMPTS, d, () => process(job, asset, held, used, d, kept));
 }
 
-async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps, kept?: MediaDone): Promise<Outcome> {
+async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps, kept?: RunResult): Promise<Outcome> {
   const { attempt } = held;
   const firm = <T>(work: () => Promise<T>) => firmly(held, MAX_ATTEMPTS, used, work);
   // An earlier run stored the result and then could not close the job: a finished clip is never processed again.
@@ -62,6 +60,8 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
   if (held.claimed) await d.storage.delete(keys.mediaProgress(prefix)).catch(() => {});
 
   let result: RunResult | undefined;
+  /** What the container itself said, to be carried on if it cannot be recorded. */
+  let said: RunResult | undefined;
   /** The container gave its answer (and was destroyed). Without one it may still be working. */
   let answered = false;
   /** The call to the container itself failed: not the file's doing. */
@@ -80,9 +80,9 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
   }
   if (!result) {
     let out: Awaited<ReturnType<Deps["runMedia"]>>;
-    if (kept) { out = kept; answered = true; }
+    if (kept) { out = said = kept; answered = true; }
     else try {
-      out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
+      out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) }, attempt);
       answered = !isPending(out);
     } catch (e) {
       out = { ok: false, error: "unavailable" };
@@ -106,52 +106,58 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
       await stopContainer(d, job.id);
       answered = true; // stopped just now
       result = { ok: false, error: "timeout" };
-    } else result = out;
-  }
-
-  // Is this attempt still the current one? If not, its answer must not touch the clip either.
-  if (!(await firm(() => settle("jobs", job.id, attempt, {}, d)))) return "ack";
-  // The report was only for while it ran: a later attempt must not start by showing this one's.
-  await d.storage.delete(keys.mediaProgress(prefix)).catch(() => {});
-  // The files the answer promises must be there.
-  let derivedBytes = 0;
-  if (result.ok) {
-    const wanted = asset.kind === "audio" ? [keys.audio(prefix), keys.waveform(prefix)] : [keys.proxy(prefix), ...(result.info.hasAudio ? [keys.audio(prefix), keys.waveform(prefix)] : [])];
-    try {
-      for (const key of wanted) {
-        const made = await tries(() => d.storage.head(key));
-        if (!made?.size) { result = { ok: false, error: "output_failed" }; break; }
-        derivedBytes += made.size;
-      }
-    } catch (e) {
-      console.error("output check", job.id, e instanceof Error ? e.message : "unknown");
-      // The files may well be there. Look again shortly, without doing the work again.
-      if ((await handOver("jobs", job.id, held, d, result.ok ? result : undefined)) === "waiting") return "ack";
-      result = { ok: false, error: "storage_failed" };
+    } else {
+      result = out;
+      if (!threw) said = out;
     }
   }
 
-  const finished = new Date(d.now()).toISOString();
-  if (result.ok) {
-    const i = result.info;
-    const audioOnly = asset.kind === "audio";
-    await firm(() => d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes, ...(i.warning ? { warning: i.warning } : {}) }));
-    await firm(() => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
+  let final: RunResult = result;
+  return recording("jobs", job.id, held, d, said, async (): Promise<Outcome> => {
+    // Is this attempt still the current one? If not, its answer must not touch the clip either.
+    if (!(await firm(() => settle("jobs", job.id, attempt, {}, d)))) return "ack";
+    // The report was only for while it ran: a later attempt must not start by showing this one's.
+    await d.storage.delete(keys.mediaProgress(prefix)).catch(() => {});
+    // The files the answer promises must be there.
+    let derivedBytes = 0;
+    if (final.ok) {
+      const wanted = asset.kind === "audio" ? [keys.audio(prefix), keys.waveform(prefix)] : [keys.proxy(prefix), ...(final.info.hasAudio ? [keys.audio(prefix), keys.waveform(prefix)] : [])];
+      try {
+        for (const key of wanted) {
+          const made = await tries(() => d.storage.head(key));
+          if (!made?.size) { final = { ok: false, error: "output_failed" }; break; }
+          derivedBytes += made.size;
+        }
+      } catch (e) {
+        console.error("output check", job.id, e instanceof Error ? e.message : "unknown");
+        // The files may well be there. Look again shortly, without doing the work again.
+        if ((await handOver("jobs", job.id, held, d, final.ok ? final : undefined)) === "waiting") return "ack";
+        final = { ok: false, error: "storage_failed" };
+      }
+    }
+
+    const finished = new Date(d.now()).toISOString();
+    if (final.ok) {
+      const i = final.info;
+      const audioOnly = asset.kind === "audio";
+      await firm(() => d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes, ...(i.warning ? { warning: i.warning } : {}) }));
+      await firm(() => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
+      return "ack";
+    }
+    const permanent = PERMANENT.has(final.error);
+    if (!gaveUp && !permanent && used < MAX_ATTEMPTS) {
+      await d.db.updateAsset(asset.id, { status: "uploaded" });
+      return (await settle("jobs", job.id, attempt, { status: "queued", error: final.error }, d)) ? "retry" : "ack";
+    }
+    if (!answered) await stopContainer(d, job.id);
+    const { error } = final;
+    // Only a clip that is still waiting: a second copy of this delivery may have finished it meanwhile.
+    await firm(() => d.db.failUnfinishedAsset(asset.id, error));
+    if ((await firm(() => d.db.getAsset(asset.id)))?.status === "ready") {
+      await firm(() => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
+      return "ack";
+    }
+    if ((await firm(() => settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d))) && (threw || MEDIA_REFUNDED.has(error))) await refund(d, job.spend_id);
     return "ack";
-  }
-  const permanent = PERMANENT.has(result.error);
-  if (!gaveUp && !permanent && used < MAX_ATTEMPTS) {
-    await d.db.updateAsset(asset.id, { status: "uploaded" });
-    return (await settle("jobs", job.id, attempt, { status: "queued", error: result.error }, d)) ? "retry" : "ack";
-  }
-  if (!answered) await stopContainer(d, job.id);
-  const { error } = result;
-  // Only a clip that is still waiting: a second copy of this delivery may have finished it meanwhile.
-  await firm(() => d.db.failUnfinishedAsset(asset.id, error));
-  if ((await firm(() => d.db.getAsset(asset.id)))?.status === "ready") {
-    await firm(() => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
-    return "ack";
-  }
-  if ((await firm(() => settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d))) && (threw || MEDIA_REFUNDED.has(error))) await refund(d, job.spend_id);
-  return "ack";
+  });
 }

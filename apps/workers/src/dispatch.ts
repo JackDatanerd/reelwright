@@ -109,6 +109,19 @@ export async function handOver(table: "jobs" | "exports", id: string, held: Held
   return "waiting";
 }
 
+/**
+ * The writes that follow a container's answer. The container is gone by then, so a database that fails here must not
+ * cost the work: the answer goes with the next message, which only records it. With no answer to carry, or no time left,
+ * the error goes on to `releasing`.
+ */
+export async function recording<T>(table: "jobs" | "exports", id: string, held: Held, d: Deps, answer: KeptAnswer | undefined, write: () => Promise<T>): Promise<T | "ack"> {
+  try { return await write(); } catch (e) {
+    if (!answer || (await handOver(table, id, held, d, answer)) !== "waiting") throw e;
+    console.error("record", id, why(e));
+    return "ack";
+  }
+}
+
 /** For a read or an idempotent write that must not be lost to one blip after the work has been done. */
 export async function tries<T>(work: () => Promise<T>): Promise<T> {
   for (let n = 1; ; n++) {

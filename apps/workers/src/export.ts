@@ -2,11 +2,10 @@ import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds,
 import { assetPrefix, exportPrefix, isPending, isUnstarted, keys, type ExportError, type ExportMessage, type ExportRunResult } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps, ExportRow } from "./env";
-import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
+import { firmly, handOver, refund, recording, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
-type Done = Extract<ExportRunResult, { ok: true }>;
 
 /** Errors a second try cannot fix. Everything else (FFmpeg crash, storage hiccup, a download that failed) is tried up to 3 times. */
 const PERMANENT = new Set<ExportError>([
@@ -76,10 +75,10 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   if (held === "full") { await waitForRoom("exports", row, d); return "ack"; }
   // The budget is this request's own: a Retry starts a new one, while `attempts` goes on counting.
   const used = held.attempt - (row.attempt_base ?? 0);
-  return releasing("exports", row.id, held, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d, held.claimed ? undefined : (msg.answer as Done | undefined)));
+  return releasing("exports", row.id, held, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d, held.claimed ? undefined : (msg.answer as ExportRunResult | undefined)));
 }
 
-async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: Done): Promise<Outcome> {
+async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: ExportRunResult): Promise<Outcome> {
   const { attempt } = held;
   const own = exportPrefix(row.owner_id, row.project_id, row.id);
   // A new attempt starts from nothing, not from the last one's percentage.
@@ -92,6 +91,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
   let answered = false;
   let threw = false;
   let gaveUp = false;
+  let said: ExportRunResult | undefined;
   try {
     const parsed = parseDocument(row.document);
     if (!parsed.ok) throw new Stop("invalid_project");
@@ -134,9 +134,9 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
 
     let result;
     called = true;
-    if (kept) { result = kept; answered = true; }
+    if (kept) { result = said = kept; answered = true; }
     else try {
-      result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs });
+      result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs }, attempt);
       answered = !isPending(result);
     } catch (e) {
       threw = true;
@@ -160,6 +160,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
       answered = true; // stopped just now
       throw new Stop("timeout");
     }
+    said = result;
     if (!result.ok) throw new Stop(result.error);
     // Believe the file, not the message: it must be in storage.
     const videoKey = result.outputs.videoKey;
@@ -179,17 +180,19 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
     if (!(e instanceof Stop)) console.error("export error", row.id, e instanceof Error ? e.message : "unknown");
   }
 
-  const finished = new Date(d.now()).toISOString();
-  if (video) {
-    const done = { status: "done" as const, error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished, ...(meta ? { results_meta: meta } : {}) };
-    await tries(() => settle("exports", row.id, attempt, done, d));
+  return recording("exports", row.id, held, d, said, async (): Promise<Outcome> => {
+    const finished = new Date(d.now()).toISOString();
+    if (video) {
+      const done = { status: "done" as const, error: null, duration_ms: video.durationMs, video_bytes: video.bytes, finished_at: finished, ...(meta ? { results_meta: meta } : {}) };
+      await tries(() => settle("exports", row.id, attempt, done, d));
+      return "ack";
+    }
+    if (!gaveUp && !PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
+    if (!answered) await stopContainer(d, row.id);
+    if (await firmly(held, EXPORT_MAX_ATTEMPTS, used, () => settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d))) {
+      await dropVideo(d, row);
+      if (threw || EXPORT_REFUNDED.has(code!)) await refund(d, row.spend_id);
+    }
     return "ack";
-  }
-  if (!gaveUp && !PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
-  if (!answered) await stopContainer(d, row.id);
-  if (await firmly(held, EXPORT_MAX_ATTEMPTS, used, () => settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d))) {
-    await dropVideo(d, row);
-    if (threw || EXPORT_REFUNDED.has(code!)) await refund(d, row.spend_id);
-  }
-  return "ack";
+  });
 }

@@ -10,11 +10,11 @@ export interface JobMessage {
   attempt?: number;
   /** How many times this attempt's wait has been passed on: a second copy of a message is recognised by it. */
   hop?: number;
-  /** The container's finished answer, when storage could not yet be asked about its files: check again, do not redo. */
+  /** The container's finished answer, when storage or the database could not take it: record it, do not redo the work. */
   answer?: KeptAnswer;
 }
-/** A successful answer of any kind of container work. */
-export type KeptAnswer = Extract<RunResult | FacesRunResult | ExportRunResult, { ok: true }>;
+/** The answer of any kind of container work, good or bad. */
+export type KeptAnswer = RunResult | FacesRunResult | ExportRunResult;
 /** Queue message for an export (Session 8). */
 export interface ExportMessage {
   exportId: string;

@@ -31,10 +31,9 @@ describe("media jobs", () => {
     const real = w.deps.db.updateIfUnchanged;
     let failures = 0;
     w.deps.db.updateIfUnchanged = async (t, r, p) => { if (p.status === "done" && failures++ === 0) throw new Error("db_503"); return real(t, r, p); };
-    await expect(handleJob({ jobId }, w.deps)).rejects.toThrow("db_503");
-    w.stale.add(jobId);
+    expect(await handleJob({ jobId }, w.deps)).toBe("ack"); // the answer goes with the next message
     w.setRunner(async () => ({ ok: false, error: "probe_failed" }));
-    await handleJob({ jobId }, w.deps);
+    await handleJob(w.queue.at(-1) as { jobId: string }, w.deps);
     expect(w.assets[0]!.status).toBe("ready");
     expect(w.jobs[0]!.status).toBe("done");
     expect(w.runs).toHaveLength(1);

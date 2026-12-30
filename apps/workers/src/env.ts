@@ -50,11 +50,11 @@ export interface Deps {
   enqueue(msg: QueueMessage, delaySec?: number): Promise<void>;
   /** Destroy a job's or export's container, if it has one (cancelled, or given up on). */
   stopTask(id: string): Promise<void>;
-  runMedia(req: RunRequest): Promise<RunResult | Pending | Unstarted>;
+  runMedia(req: RunRequest, attempt: number): Promise<RunResult | Pending | Unstarted>;
   /** Render an export in the sandboxed container (Session 8). */
-  runExport(req: ExportRequest): Promise<ExportRunResult | Pending | Unstarted>;
+  runExport(req: ExportRequest, attempt: number): Promise<ExportRunResult | Pending | Unstarted>;
   /** Find faces in a clip's proxy in the sandboxed container (Session 14, for Auto-reframe). */
-  runFaces(req: FacesRequest): Promise<FacesRunResult | Pending | Unstarted>;
+  runFaces(req: FacesRequest, attempt: number): Promise<FacesRunResult | Pending | Unstarted>;
   /** The speech-to-text provider (ElevenLabs scribe_v3 in production, a mock in tests). */
   transcriber: Transcriber;
   /** Session 25: the command bar's model; null until the owner has chosen one. */

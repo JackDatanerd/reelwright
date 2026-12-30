@@ -1,4 +1,5 @@
 // Which failures of the container call are certainly the platform's: only those are thrown (and so refunded).
+import { fakeStorage } from "./fake-do-storage";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({ DurableObject: class { constructor(public ctx: unknown, public env: unknown) {} } }));
@@ -14,10 +15,10 @@ function make(job: () => Promise<Response>, over: { running?: boolean; start?: (
       getTcpPort: () => ({ fetch: async (url: string) => (url.endsWith("/health") ? new Response("ok") : job()) }),
     },
     exports: { StorageGate: () => ({}) },
-    blockConcurrencyWhile: async (f: () => Promise<void>) => f(),
+    storage: fakeStorage(), blockConcurrencyWhile: async (f: () => Promise<void>) => f(),
   };
   const box = new (MediaContainer as unknown as new (c: unknown, e: unknown) => InstanceType<typeof MediaContainer>)(ctx, {});
-  return { calls, ctx, run: () => box.run({ jobId: "j", prefix: "p", originalKey: "p/o" }) };
+  return { calls, ctx, run: () => box.run({ jobId: "j", prefix: "p", originalKey: "p/o" }, 1) };
 }
 
 describe("the container call", () => {

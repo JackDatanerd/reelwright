@@ -1,3 +1,22 @@
+# Background jobs (audit of Section 4, round 5, the last)
+
+No migration. Redeploy the API Worker (with its container class). No web or media-worker change.
+
+Fixed:
+- A container that died between two deliveries was started again from the beginning, counting no attempt, until the
+  45-minute limit (`timeout`, allowance not returned). The object now stores which attempt it handed over: finding
+  that one's container gone is a failed attempt, as dying mid-call is.
+- A database failure after the container had answered redid the whole job, render or face search. The answer (good or
+  bad) now goes with the next message, as after a storage failure.
+- Any refusal from the container server (409, 500, 400, 404) was `ffmpeg_failed`. It is now `unavailable` (refunded).
+- The count of calls lost in a row was held in memory and restarted with the object. It is stored.
+
+Known limits: if the database stays down past the queue's own retries, the sweeper still redoes the work. A write the
+database always refuses is tried about every 15 seconds until the attempt's time is up.
+
+Run here: typecheck and unit tests. NOT checked against real Cloudflare. On staging: stop a container during a long
+export and check that the export counts one attempt and renders again.
+
 # Paid AI calls (audit of Section 5, round 5)
 
 No migration. Redeploy the API Worker, then the web app.

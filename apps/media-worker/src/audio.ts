@@ -6,7 +6,7 @@ const SILENT_PEAK = 33;
 /** Tracks listened to before settling for the first. */
 const MAX_TRACKS = 8;
 
-export const pickOf = (t: AudioTrack | null): SoundPick => (t ? { audioIndex: t.index, fold: foldDown(t) } : {});
+export const pickOf = (t: AudioTrack | null): SoundPick => (t ? { audioIndex: t.index, fold: foldDown(t), ...(t.channels === 1 ? { mono: true } : {}) } : {});
 
 /** The tracks FFmpeg can decode, in the file's order. */
 export const usableTracks = (probed: unknown): AudioTrack[] => audioTracks(probed).filter((t) => decodable(t.codec));

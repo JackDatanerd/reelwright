@@ -395,6 +395,9 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     // loudnorm aims its peak at the target, but encoding to AAC can push it back over. So the FINISHED file is measured,
     // and while it peaks above the limit the sound is encoded again under a lower ceiling (the picture is only copied).
     let ceilingDb: number | undefined;
+    // With levelling off the person's own level is left alone. Music and effects laid on top of it are another matter:
+    // the sum can pass full scale, so it is held under the same limit.
+    const added = final !== mix;
     let measuredOutput: Loudness | null = null;
     // Whether the finished file was measured at all: a failed measurement says nothing about silence.
     let measured = false;
@@ -404,9 +407,11 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const m = await ffmpeg(loudnessMeasureArgs(output), deadline, log);
       measured = m.code === 0 && m.stderr.includes('"input_i"');
       measuredOutput = measured ? parseLoudness(m.stderr) : null;
-      const over = loudness && measuredOutput ? measuredOutput.tp - TARGET_PEAK_DB : 0;
+      const over = (loudness || added) && measuredOutput ? measuredOutput.tp - TARGET_PEAK_DB : 0;
       if (over <= PEAK_SLACK_DB || attempt === PEAK_RETRIES) break;
-      ceilingDb = (ceilingDb ?? TARGET_PEAK_DB) - over - 0.3;
+      // After levelling the peak is only just over, so the ceiling drops by what is left. Without it the peak can be far
+      // over: the limiter starts just under the limit, not that far under it, which would squash the whole sound.
+      ceilingDb = !loudness && ceilingDb === undefined ? TARGET_PEAK_DB - 0.3 : (ceilingDb ?? TARGET_PEAK_DB) - over - 0.3;
     }
 
     await progress(95);

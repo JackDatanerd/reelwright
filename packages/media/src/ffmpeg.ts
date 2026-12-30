@@ -59,7 +59,12 @@ export interface ProxyOptions {
 }
 
 /** Which sound to read from a file, and how (see audio.ts). */
-export interface SoundPick { audioIndex?: number | undefined; fold?: string | null | undefined }
+export interface SoundPick {
+  audioIndex?: number | undefined;
+  fold?: string | null | undefined;
+  /** One channel: where the sound is made stereo it goes to both sides at full level (`MONO_TO_STEREO`). */
+  mono?: boolean | undefined;
+}
 const soundMap = (o: SoundPick): string => `0:a:${o.audioIndex ?? 0}`;
 const soundFilter = (o: SoundPick, rate: number): string => `${o.fold ? `${o.fold},` : ""}${audioFromZero(rate)}`;
 
@@ -120,7 +125,7 @@ export function audioArgs(input: string, output: string, o: SoundPick = {}): str
 
 /** Session 13: a playable copy of a music file for the preview: 48 kHz stereo AAC (the picture of a cover, if any, is dropped). */
 export function musicPreviewArgs(input: string, output: string, o: SoundPick = {}): string[] {
-  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, 48000), "-ac", "2", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", `${soundFilter(o, 48000)}${o.mono ? `,${MONO_TO_STEREO}` : ""}`, "-ac", "2", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
 }
 
 /** Raw mono s16le at WAVEFORM_RATE, read from stdout and reduced to peaks in code. */
@@ -666,7 +671,7 @@ export function musicMixArgs(voice: string, music: string, curve: string, output
   const skip = startMs > 0 ? `atrim=start_sample=${samples(startMs)},asetpts=PTS-STARTPTS,` : "";
   const again = o.loop ? ["-stream_loop", "-1", "-t", ((startMs + o.totalMs) / 1000 + 1).toFixed(3)] : [];
   const parts = [
-    `[1:a:${o.audioIndex ?? 0}]${o.fold ? `${o.fold},` : ""}aresample=${AUDIO_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,${skip}apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
+    `[1:a:${o.audioIndex ?? 0}]${o.fold ? `${o.fold},` : ""}aresample=${AUDIO_RATE},${o.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=fltp:channel_layouts=stereo,${skip}apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[m]`,
     `[2:a]aresample=${AUDIO_RATE},pan=stereo|c0=c0|c1=c0,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[g]`,
     "[m][g]amultiply[mg]",
     `[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end_sample=${samples(o.totalMs)},asetpts=PTS-STARTPTS[v]`,
@@ -702,6 +707,6 @@ export function sfxMixArgs(base: string, effects: string, output: string, o: { t
 }
 
 /** Session 22: the source sound of one sped piece, as raw stereo f32le at AUDIO_RATE, ready to be stretched. */
-export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number; mono?: boolean } & SoundPick): string[] {
+export function pcmArgs(input: string, output: string, o: { startMs: number; durationMs: number } & SoundPick): string[] {
   return [...COMMON, "-ss", sec(o.startMs), "-t", sec(o.durationMs), ...SOURCE(input), "-map", soundMap(o), "-af", `${soundFilter(o, AUDIO_RATE)},${o.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=flt:channel_layouts=stereo`, "-f", "f32le", output];
 }

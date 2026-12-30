@@ -65,8 +65,9 @@ async function render(plan: ExportPlan, inp: Inputs): Promise<string> {
   return r.file;
 }
 
+// One channel, not a mix of both: folding two equal channels down adds 3 dB, which once hid a 3 dB loss.
 function samples(file: string): Float32Array {
-  const r = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", String(RATE), "-f", "f32le", "pipe:1"], { maxBuffer: 1 << 28 });
+  const r = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-vn", "-af", "pan=mono|c0=c0", "-ar", String(RATE), "-f", "f32le", "pipe:1"], { maxBuffer: 1 << 28 });
   if (r.status !== 0) throw new Error(r.stderr.toString());
   const b = r.stdout;
   return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));

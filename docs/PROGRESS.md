@@ -1,3 +1,21 @@
+# Export rendering (audit of Section 7, round 3)
+
+No migration. Redeploy the media-worker image (the media package and the media worker changed).
+
+Fixed: mono music and mono sound effects were 3 dB quieter than their file, in the export and in the preview copy.
+
+Added: with loudness off, a mix with music or effects that would peak over -1.5 dB is held under it by the limiter. A clip
+with nothing added is left as recorded.
+
+Changed, TELL ME IF NOT WANTED: exports with mono music or effects are now 3 dB louder in those parts than before. The
+preview does not limit. Mono sounds uploaded earlier keep their quieter preview copy (upload them again), so their export
+is 3 dB louder than their preview. The music level tests folded stereo to mono, which adds 3 dB and hid this: they now
+read one channel, with the same expected values.
+
+Not verified: the built image (tests ran on FFmpeg 6.1); real recordings.
+
+Your checks: upload a one-channel music file, export, and compare its level with the preview.
+
 # Paid AI calls (audit of Section 5, round 4)
 
 No migration. Deploy the API Worker and the web app.

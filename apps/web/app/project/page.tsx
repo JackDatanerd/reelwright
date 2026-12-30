@@ -123,7 +123,7 @@ function Inner() {
   const play = (assetId: string) => setRequest((r) => ({ assetId, n: (r?.n ?? 0) + 1 }));
 
   async function transcribe(assetId: string, replace = false) {
-    if (replace && !window.confirm("Transcribe this clip again with the languages chosen above? It costs money again, and the new transcript replaces the old one.")) return;
+    if (replace && !window.confirm("Transcribe this clip again with the languages chosen above? Languages you have not used on this clip cost money again, and the new transcript replaces the old one.")) return;
     setMsg("");
     try {
       await api(`/api/assets/${assetId}/transcribe`, { method: "POST", body: { mainLanguage: main || null, secondaryLanguages: other && other !== main ? [other] : [], ...(replace ? { replace: true } : {}) } });

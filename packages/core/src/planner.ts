@@ -2,6 +2,7 @@
 // Three adapters, all given the same prompt and all checked by the same parsePlan. Which one is used is the owner's
 // choice (PLANNER_PROVIDER), made from the results of `pnpm --filter @reelwright/workers plan-eval`.
 
+import { LATE_FAILURE_MS } from "./transcriber";
 export const PLANNER_PROVIDERS = ["anthropic", "openai", "google"] as const;
 export type PlannerProvider = (typeof PLANNER_PROVIDERS)[number];
 
@@ -22,7 +23,7 @@ export class PlannerError extends Error {
   }
 }
 
-export interface PlannerOptions { apiKey: string; model: string; fetch?: typeof fetch; timeoutMs?: number; /** Wait before the one retry of a busy provider. */ retryMs?: number }
+export interface PlannerOptions { apiKey: string; model: string; fetch?: typeof fetch; timeoutMs?: number; /** Wait before the one retry of a busy provider. */ retryMs?: number; /** The clock, for tests. */ now?: () => number }
 
 /** The provider did no work and says to try again, so asking once more costs nothing. */
 const BUSY = new Set([429, 500, 502, 503, 529]);
@@ -97,6 +98,7 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
         return new PlannerError(late ? "timeout" : code, `Could not reach ${provider}: ${e instanceof Error ? e.message : String(e)}`);
       };
       for (let attempt = 1; ; attempt++) {
+        const sentAt = (opts.now ?? Date.now)();
         try {
           res = await doFetch(wire.url(opts.model), {
             method: "POST",
@@ -104,7 +106,7 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
             body: JSON.stringify(wire.body(opts.model, req)),
             signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
           });
-        } catch (e) { throw failed(e, "network"); }
+        } catch (e) { throw failed(e, (opts.now ?? Date.now)() - sentAt >= LATE_FAILURE_MS ? "lost" : "network"); }
         try {
           text = await res.text();
         } catch (e) {

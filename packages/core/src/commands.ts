@@ -6,7 +6,7 @@ import { reconcileCuts } from "./anchors";
 import { duplicateClip, removeTokens, restoreTokens, takenClipIds } from "./clips";
 import { DOCUMENT_LIMITS, fitsDocument } from "./document";
 import { audioSettings, restorePause, setAudioSettings, suggestCleanup, applyCleanup } from "./cleanup";
-import { acceptHook, sentencesOf, type Sentence } from "./hook";
+import { acceptHook, HOOK_MESSAGE, sentencesOf, type Sentence } from "./hook";
 import { setEmphasis } from "./emphasis";
 import { setClipFx } from "./fx";
 import { setCaptionStyle } from "./caption-style";
@@ -17,7 +17,7 @@ import { LABEL_MAX, setLabels } from "./sections";
 import { addSfx, removeSfx } from "./sfx";
 import { SPEED } from "./speed";
 import { createTimeMap } from "./timemap";
-import { reorderClip, TIMELINE_MESSAGE, rippleDeleteClip, setClipSpeed, splitClip } from "./timeline";
+import { reorderClips, TIMELINE_MESSAGE, rippleDeleteClip, setClipSpeed, splitClip } from "./timeline";
 import type { Clip, Project, Sfx, Token } from "./types";
 
 export const COMMAND_LIMITS = {
@@ -75,7 +75,7 @@ export const COMMAND_SPEC: Record<CommandName, Spec> = {
   duplicate_line: { about: "Use a line a second time: the copy goes right after it, or to position `to`.", required: { line }, optional: { to: int(1, DOCUMENT_LIMITS.maxClips) } },
   split_line: { about: "Split a line in two, so that the quoted words start the second line.", required: { line, text: phrase }, optional: {} },
   delete_line: { about: "Delete a whole line.", required: { line }, optional: {} },
-  move_line: { about: "Move a line to position `to`.", required: { line, to: line }, optional: {} },
+  move_line: { about: "Move a line so that it is at position `to` in the finished video, counting after any deleted lines. With several moves, each `to` is that line's final position.", required: { line, to: line }, optional: {} },
   start_with: { about: "Move one sentence (quote part of it) to the very start of the video.", required: { line, text: phrase }, optional: {} },
   label_line: { about: "Give a line a section label such as Hook, Setup, Proof, Payoff, CTA. Empty string removes it.", required: { line, label: { type: "text", max: LABEL_MAX, empty: true } }, optional: {} },
   restore_cuts: { about: "Bring back cut words and shortened pauses (no line = all lines).", required: {}, optional: { line } },
@@ -337,8 +337,16 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
   let cur = p;
   /** Line id -> the lines split off it by this plan. */
   const split = new Map<string, Set<string>>();
-  const order = operations.map((_, i) => i).sort((a, b) => (ORDER[operations[a]!.op] ?? 0) - (ORDER[operations[b]!.op] ?? 0) || a - b);
+  // Copies sent to given places go in from the front, so that a later one does not push an earlier one along.
+  const place = (c: Command) => (c.op === "duplicate_line" ? c.to ?? 0 : 0);
+  const order = operations.map((_, i) => i).sort((a, b) => (ORDER[operations[a]!.op] ?? 0) - (ORDER[operations[b]!.op] ?? 0) || place(operations[a]!) - place(operations[b]!) || a - b);
+  let movesDone = false;
   for (const i of order) {
+    if (operations[i]!.op === "move_line") {
+      if (!movesDone) cur = applyMoves(cur, operations, lines, outcomes);
+      movesDone = true;
+      continue;
+    }
     const before = cur;
     const r = applyOne(cur, operations[i]!, lines, split);
     cur = reconcileCuts(before, r.project);
@@ -352,6 +360,19 @@ export function applyCommands(p: Project, operations: readonly Command[]): Appli
 }
 
 const GONE = "That line was deleted by an earlier change.";
+
+/** All the moves of a plan at once: each names a place in the finished order. Fills in their outcomes. */
+function applyMoves(p: Project, operations: readonly Command[], lines: readonly LineInfo[], outcomes: CommandOutcome[]): Project {
+  const moves = operations.flatMap((command, i) => (command.op === "move_line" ? [{ i, command, clipId: lines[command.line - 1]!.clip.id, toIndex: command.to - 1 }] : []));
+  const r = reorderClips(p, moves);
+  const next = r.changed ? reconcileCuts(p, r.project) : p;
+  const at = (q: Project, id: string) => q.sequence.findIndex((c) => c.id === id);
+  for (const m of moves) {
+    const changed = at(p, m.clipId) !== at(next, m.clipId);
+    outcomes[m.i] = { command: m.command, changed, ...(changed ? {} : { why: at(p, m.clipId) < 0 ? GONE : "Already like that." }) };
+  }
+  return next;
+}
 const HIGHLIGHT_OFF = "Highlighting is off, so this will not show until it is turned on.";
 
 /** The saved style with a set_style applied. A choice that goes back to the template's own is removed, not stored. */
@@ -440,7 +461,7 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
       const r = rippleDeleteClip(p, target!.clip.id);
       return r.changed ? { project: r.project } : none(TIMELINE_MESSAGE[r.note!]);
     }
-    case "move_line": return { project: reorderClip(p, target!.clip.id, Math.min(c.to - 1, p.sequence.length - 1)).project };
+    case "move_line": return { project: p }; // done together, in applyMoves
     case "start_with": {
       const want = new Set(matched(c.text).map((t) => t.id));
       const all = sentencesOf(p);
@@ -451,7 +472,7 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
       for (const part of wholeSentence(all, at).reverse()) {
         const r = acceptHook(next, { clipId: part.clip.id, firstTokenId: part.words[0]!.id, lastTokenId: part.words[part.words.length - 1]!.id });
         if (r.changed) next = r.project;
-        else if (r.note !== "already_first") return none("That sentence cannot be moved cleanly because of a cut next to it.");
+        else if (r.note && r.note !== "already_first") return none(HOOK_MESSAGE[r.note]);
       }
       return heardOrder(next) === heardOrder(p) ? none("That sentence already opens the video.") : { project: next };
     }

@@ -1,3 +1,23 @@
+# Paid AI calls (audit of Section 5, round 3)
+
+Run `20270115000100_lost_transcriptions.sql` FIRST, then deploy the API Worker and the web app. The new Worker cannot
+start a transcription without it.
+
+Fixed:
+- Timeouts and unreadable replies gave the minutes back with nothing else limiting them. Audio lost this way (also
+  interrupted or unsaved calls) now has its own limit, 60 minutes a day.
+- Moving several lines at once could give the wrong order.
+- "Transcribe again" overwrote the earlier provider reply, and going back to an earlier language paid again.
+- A connection that broke after a long wait was sent again, with no cost record.
+- A rate limit followed by a database failure was reported as an interrupted, chargeable call.
+- "Start with" blamed a cut for every failure; spoken text could be cut mid-character.
+
+Added: unreadable replies are kept; Arabic, Urdu, Devanagari and CJK punctuation ends captions.
+
+Changed, TELL ME IF NOT WANTED: the 60-minute limit; a connection lost after 10 seconds counts as possibly billed.
+
+Not verified: any live service.
+
 # Timeline and cuts (audit of Section 9, round 4)
 
 No migration. Redeploy the media-worker image, the API Worker and the web app (core changed). Any order works.

@@ -1,5 +1,5 @@
 import {
-  TranscriberError,
+  LATE_FAILURE_MS, TranscriberError,
   type AudioEvent,
   type Transcriber,
   type TranscribeRequest,
@@ -28,6 +28,8 @@ export interface ScribeV3Options {
   timeoutMs?: number;
   /** Injected for tests and mocks. Defaults to global fetch. */
   fetch?: typeof fetch;
+  /** The clock, for tests. */
+  now?: () => number;
 }
 
 // Provider may report ISO 639-3 ("eng") or 639-1 ("en"). Compare on 639-1 where we know both.
@@ -120,6 +122,7 @@ export class ScribeV3Transcriber implements Transcriber {
   private readonly tagAudioEvents: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly now: () => number;
 
   constructor(opts: ScribeV3Options) {
     this.apiKey = opts.apiKey;
@@ -129,6 +132,7 @@ export class ScribeV3Transcriber implements Transcriber {
     // Wrapped, not stored: calling the global fetch as a method of this object throws "Illegal invocation" in Cloudflare Workers.
     this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init));
     this.timeoutMs = opts.timeoutMs ?? 8 * 60 * 1000;
+    this.now = opts.now ?? Date.now;
   }
 
   async transcribe(req: TranscribeRequest): Promise<TranscriptResult> {
@@ -159,6 +163,7 @@ export class ScribeV3Transcriber implements Transcriber {
 
     let res: Response;
     let body = "";
+    const sentAt = this.now();
     const failed = (e: unknown, code: "network" | "bad_response", what: string) => {
       const late = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
       return new TranscriberError(late ? "timeout" : code, `${what}: ${e instanceof Error ? e.message : String(e)}`);
@@ -170,7 +175,10 @@ export class ScribeV3Transcriber implements Transcriber {
         body: form,
         signal: AbortSignal.timeout(req.timeoutMs ?? this.timeoutMs),
       });
-    } catch (e) { throw failed(e, "network", "Could not reach ElevenLabs"); }
+    } catch (e) {
+      if (this.now() - sentAt >= LATE_FAILURE_MS) throw new TranscriberError("timeout", `The connection to ElevenLabs broke while waiting: ${e instanceof Error ? e.message : String(e)}`);
+      throw failed(e, "network", "Could not reach ElevenLabs");
+    }
     try {
       body = await res.text();
     } catch (e) {
@@ -182,12 +190,13 @@ export class ScribeV3Transcriber implements Transcriber {
     if (!res.ok) {
       throw new TranscriberError("http", `ElevenLabs returned ${res.status}: ${body.slice(0, 300)}`, res.status, outOfCredit(res.status, body) ? "quota" : undefined);
     }
-    let raw: unknown;
     try {
-      raw = JSON.parse(body);
-    } catch {
-      throw new TranscriberError("bad_response", "ElevenLabs response was not JSON");
+      let raw: unknown;
+      try { raw = JSON.parse(body); } catch { throw new TranscriberError("bad_response", "ElevenLabs response was not JSON"); }
+      return parseScribeResponse(raw, req, this.modelId);
+    } catch (e) {
+      if (e instanceof TranscriberError && e.code === "bad_response") e.body = body;
+      throw e;
     }
-    return parseScribeResponse(raw, req, this.modelId);
   }
 }

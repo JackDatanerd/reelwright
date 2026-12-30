@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
@@ -7,7 +7,7 @@ import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, check
 import { StorageFull, type CommandLog, type Deps, type DocumentRow, type UploadedPart, type ExportRow } from "./env";
 import { dispatch, refund, stopContainer } from "./dispatch";
 import { finishUpload, originalKey, partCount, partSize } from "./uploads";
-import { storedAnswer } from "./transcribe";
+import { mayLoseMore, storedAnswer } from "./transcribe";
 import { AuthUnavailable } from "./supabase";
 
 type Ctx = { Variables: { userId: string; token: string } };
@@ -315,6 +315,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!(await hasRoomFor(d, c.get("token"), asset.project_id, asset.id, durationMs))) return c.json({ error: "project_full" }, 409);
     // An answer already paid for is used again, so it takes nothing from the day's allowance.
     const stored = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), check.params).catch(() => null);
+    if (!stored && !(await mayLoseMore(asset.owner_id, d))) return c.json({ error: "transcribe_failing" }, 429);
     const spent = await d.db.spend(asset.owner_id, "transcribe_ms", stored ? 0 : durationMs, LIMITS.maxTranscribeMsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
     const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params, spent));
@@ -656,7 +657,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       await finishCommand(d, id, { outcome: "refused", ...costOfVoice(audioMs) });
       return c.json({ error: "voice_too_long" }, 413);
     }
-    const text = result.words.map((w) => w.text).join(" ").trim().slice(0, COMMAND_LIMITS.maxCommandChars);
+    const text = cutUnits(result.words.map((w) => w.text).join(" ").trim(), COMMAND_LIMITS.maxCommandChars);
     await finishCommand(d, id, { outcome: text ? "ok" : "refused", ...costOfVoice(audioMs) });
     return c.json({ text });
   });

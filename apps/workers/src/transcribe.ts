@@ -51,16 +51,23 @@ export async function transcribed(job: JobRow, d: Deps): Promise<boolean> {
   return has !== null && has.main_language === params.mainLanguage && [...has.secondary_languages].sort().join() === [...params.secondaryLanguages].sort().join();
 }
 
+/** The same, as part of a storage key. Language codes come from a fixed list. */
+export const choiceOf = (p: TranscribeParams): string => [p.mainLanguage ?? "auto", ...p.secondaryLanguages].join("_");
+
 /** The paid answer already in storage for this file and these languages, or null. */
 export async function storedAnswer(d: Deps, prefix: string, params: TranscribeParams): Promise<TranscriptResult | null> {
   const asked = askedFor(params);
-  const bytes = await d.storage.getBytes(keys.transcriptResult(prefix)).catch(() => { throw new Retryable("storage_failed"); });
-  if (!bytes) return null;
-  try {
-    const saved = JSON.parse(new TextDecoder().decode(bytes)) as { asked?: string; result?: TranscriptResult };
-    // An answer with no words is not used again: asking once more is the only way to a better one.
-    return saved.asked === asked && Array.isArray(saved.result?.words) && saved.result.words.length > 0 ? saved.result : null;
-  } catch { return null; }
+  // The second name is where answers were kept before each language choice had its own.
+  for (const key of [keys.transcriptResult(prefix, choiceOf(params)), keys.transcriptResult(prefix)]) {
+    const bytes = await d.storage.getBytes(key).catch(() => { throw new Retryable("storage_failed"); });
+    if (!bytes) continue;
+    try {
+      const saved = JSON.parse(new TextDecoder().decode(bytes)) as { asked?: string; result?: TranscriptResult };
+      // An answer with no words is not used again: asking once more is the only way to a better one.
+      if (saved.asked === asked && Array.isArray(saved.result?.words) && saved.result.words.length > 0) return saved.result;
+    } catch { /* unreadable: as if it were not there */ }
+  }
+  return null;
 }
 
 /** Stores part of a paid answer, riding out a short storage blip. False when it could not be stored. */
@@ -86,6 +93,19 @@ async function recordCost(d: Deps, asset: AssetRow): Promise<void> {
   catch (e) { console.error("cost record", asset.id, e instanceof Error ? e.message : "unknown"); }
 }
 
+/** A paid (or possibly paid) call that gave the person nothing: counted against its own daily limit. */
+async function recordLost(d: Deps, asset: AssetRow): Promise<void> {
+  try { await d.db.spend(asset.owner_id, "transcribe_lost_ms", asset.duration_ms ?? 0, Number.MAX_SAFE_INTEGER); }
+  catch (e) { console.error("lost record", asset.id, e instanceof Error ? e.message : "unknown"); }
+}
+
+/** Whether another paid call may be made, given what has been lost today. Asks for nothing, and keeps nothing. */
+export async function mayLoseMore(ownerId: string, d: Deps): Promise<boolean> {
+  const probe = await d.db.spend(ownerId, "transcribe_lost_ms", 0, LIMITS.maxLostTranscribeMsPerDay - 1);
+  if (probe) await d.db.unspend(probe).catch(() => { /* a row worth nothing */ });
+  return probe !== null;
+}
+
 /**
  * For the sweeper, closing a job whose last run died: true when it died during the paid call, with nothing kept from it.
  * The call is then recorded here, as no later run will do it.
@@ -97,6 +117,7 @@ export async function lostMidCall(job: JobRow, d: Deps): Promise<boolean> {
   const kept = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), paramsOf(job)).catch(() => null);
   if (kept) return false; // recorded by the run that stored it
   await recordCost(d, asset);
+  await recordLost(d, asset);
   return true;
 }
 
@@ -119,6 +140,7 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
       if (await transcribed(job, d)) return;
       // That call may be billed, so it is recorded, and sending again is the person's choice.
       await recordCost(d, asset);
+      await recordLost(d, asset);
       throw new Permanent("transcribe_interrupted");
     }
     const audioKey = keys.audio(prefix);
@@ -139,7 +161,15 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
       });
     } catch (e) {
       // An answer that cannot be read was still an answer, and one that came too late may be billed too.
-      if (e instanceof TranscriberError && (e.code === "bad_response" || e.code === "timeout")) await recordCost(d, asset);
+      if (e instanceof TranscriberError && (e.code === "bad_response" || e.code === "timeout")) {
+        await recordCost(d, asset);
+        await recordLost(d, asset);
+        if (e.body) await keep(d, keys.transcriptRejected(prefix, choiceOf(params)), e.body.slice(0, 2_000_000));
+      } else if (e instanceof TranscriberError) {
+        // The call returned, and nothing was billed. Unmarked now: if putting the job back fails, the next run must
+        // not take this for a call that was lost half way.
+        await settle("jobs", job.id, attempt, { params: { ...params } }, d).catch(() => false);
+      }
       throw e;
     }
     await recordCost(d, asset);
@@ -147,8 +177,8 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
     // Keep the provider's answer before anything else can fail: it cost money, and SPEC 9 wants it kept as received
     // (re-serialised JSON: same data, not the same bytes). Storage that will not take it is no reason to pay again:
     // the transcript is still saved from the answer in hand.
-    await keep(d, keys.transcriptRaw(prefix), JSON.stringify(result.raw));
-    answerStored = await keep(d, keys.transcriptResult(prefix), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null } }));
+    await keep(d, keys.transcriptRaw(prefix, choiceOf(params)), JSON.stringify(result.raw));
+    answerStored = await keep(d, keys.transcriptResult(prefix, choiceOf(params)), JSON.stringify({ asked: askedFor(params), result: { ...result, raw: null } }));
   }
 
   const words = result.words.map((w) => ({ ...w, text: w.text.replace(/\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "") }));
@@ -166,6 +196,7 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
     // With the answer stored, another try costs nothing. Without it, another try is another paid call.
     if (answerStored) throw e;
     if (await transcribed(job, d).catch(() => false)) return; // it was saved, and only the reply was lost
+    await recordLost(d, asset); // paid for, and neither stored nor saved
     throw new Permanent("storage_failed");
   }
 }

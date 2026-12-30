@@ -61,13 +61,13 @@ export function isPunctuationOnly(text: string): boolean {
   return !/[\p{L}\p{N}]/u.test(text);
 }
 
-const stripClosers = (text: string): string => text.replace(/["'\u201d\u2019)\]]+$/u, "");
+const stripClosers = (text: string): string => text.replace(/["'\u201d\u2019)\]\u300d\u300f\uff09\u3011\u00bb]+$/u, "");
 
-/** Ends a sentence: . ! ? (not "...", not common abbreviations, not an initial such as "J."). */
+/** Ends a sentence: . ! ?, the Arabic, Urdu, Devanagari and CJK marks (not "...", not common abbreviations, not an initial such as "J."). */
 export function isSentenceEnd(text: string, next?: string): boolean {
   const t = stripClosers(text);
   if (/(\.\.\.|\u2026)$/u.test(t)) return false;
-  if (/[!?]$/u.test(t)) return true;
+  if (/[!?\u061f\u06d4\u0964\u0965\u3002\uff01\uff1f]$/u.test(t)) return true;
   if (!t.endsWith(".")) return false;
   const base = t.slice(0, -1);
   if (/^\p{Lu}$/u.test(base)) return false;
@@ -80,9 +80,9 @@ export function isSentenceEnd(text: string, next?: string): boolean {
 export function clauseEndStrength(text: string): number {
   const t = stripClosers(text);
   if (/(\.\.\.|\u2026)$/u.test(t)) return 16;
-  if (/[;:]$/u.test(t)) return 18;
+  if (/[;:\u061b\uff1b\uff1a]$/u.test(t)) return 18;
   if (/(\u2014|\u2013|--)$/u.test(t)) return 16;
-  if (/,$/u.test(t)) return 16;
+  if (/[,\u060c\u3001\uff0c]$/u.test(t)) return 16;
   return 0;
 }
 

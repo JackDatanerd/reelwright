@@ -43,11 +43,19 @@ export interface Transcriber {
 /** "timeout": the request was sent and no answer came in time, so the provider may still bill it. */
 export type TranscriberErrorCode = "http" | "network" | "timeout" | "bad_response";
 
+/**
+ * A connection that breaks this long after a request was sent may have broken after the work was done: it is treated
+ * as possibly billed, and never sent again by itself. Sooner than this, the request is taken not to have arrived.
+ */
+export const LATE_FAILURE_MS = 10_000;
+
 export class TranscriberError extends Error {
   readonly code: TranscriberErrorCode;
   readonly status: number | undefined;
   /** "quota": the account is out of credit, whatever HTTP status said so. */
   readonly reason: "quota" | undefined;
+  /** For "bad_response": what came back, when any of it did. Never logged. */
+  body?: string;
   constructor(code: TranscriberErrorCode, message: string, status?: number, reason?: "quota") {
     super(message);
     this.reason = reason;

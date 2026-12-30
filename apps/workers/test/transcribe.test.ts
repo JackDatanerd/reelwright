@@ -27,6 +27,7 @@ async function setup(opts: { status?: "ready" | "processing"; hasAudio?: boolean
   }
   jobId = (await w.deps.db.createJobIfNone(a.id, U1, "transcribe", opts.params ?? { mainLanguage: "en", secondaryLanguages: ["sw"] }))!.id;
 }
+const CHOICE = "en_sw";
 const job = () => w.jobs.find((j) => j.id === jobId)!;
 
 beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => {}); });
@@ -39,7 +40,7 @@ describe("transcription job: success", () => {
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(w.transcribeCalls).toHaveLength(1);
     expect(w.transcribeCalls[0]).toEqual({ audio: { data: AUDIO, filename: "audio.m4a", mimeType: "audio/mp4" }, mainLanguage: "en", secondaryLanguages: ["sw"] });
-    expect(w.reads).toEqual([keys.transcriptResult(prefix), keys.audio(prefix)]); // only the audio derived from ids was read
+    expect(w.reads).toEqual([keys.transcriptResult(prefix, CHOICE), keys.transcriptResult(prefix), keys.audio(prefix)]); // only the audio derived from ids was read
   });
   it("omits the main language when the user chose auto-detect", async () => {
     await setup({ params: { mainLanguage: null, secondaryLanguages: [] } });
@@ -49,8 +50,8 @@ describe("transcription job: success", () => {
   });
   it("stores the raw provider answer under the asset prefix, with the same data", async () => {
     await handleJob({ jobId }, w.deps);
-    expect(w.writes).toEqual([keys.transcriptRaw(prefix), keys.transcriptResult(prefix)]);
-    expect(JSON.parse(new TextDecoder().decode(w.blobs.get(keys.transcriptRaw(prefix))!))).toEqual(fixture);
+    expect(w.writes).toEqual([keys.transcriptRaw(prefix, CHOICE), keys.transcriptResult(prefix, CHOICE)]);
+    expect(JSON.parse(new TextDecoder().decode(w.blobs.get(keys.transcriptRaw(prefix, CHOICE))!))).toEqual(fixture);
   });
   it("stores a transcript row with tokens, language, cost basis and warnings", async () => {
     await handleJob({ jobId }, w.deps);
@@ -145,7 +146,7 @@ describe("transcription job: nothing to transcribe", () => {
     expect(await handleJob({ jobId }, w.deps)).toBe("ack");
     expect(job()).toMatchObject({ status: "failed", error: "no_speech" });
     expect(w.transcripts).toHaveLength(0);
-    expect(w.writes).toEqual([keys.transcriptRaw(prefix), keys.transcriptResult(prefix)]);
+    expect(w.writes).toEqual([keys.transcriptRaw(prefix, CHOICE), keys.transcriptResult(prefix, CHOICE)]);
     // Asking again really asks again: a stored empty answer would make "no speech" permanent.
     jobId = (await w.deps.db.createJobIfNone(assetId, U1, "transcribe", { mainLanguage: "en", secondaryLanguages: ["sw"] }))!.id;
     await handleJob({ jobId }, w.deps);
@@ -174,7 +175,7 @@ describe("transcription job: nothing to transcribe", () => {
     await setup({ audio: LIMITS.maxTranscribeAudioBytes + 1 });
     await handleJob({ jobId }, w.deps);
     expect(job()).toMatchObject({ status: "failed", error: "audio_too_big" });
-    expect(w.reads).toEqual([keys.transcriptResult(prefix)]); // the cache is looked at, the audio is not
+    expect(w.reads).toEqual([keys.transcriptResult(prefix, CHOICE), keys.transcriptResult(prefix)]); // the cache is looked at, the audio is not
     expect(w.transcribeCalls).toHaveLength(0);
   });
   it("a deleted asset acknowledges the message", async () => {

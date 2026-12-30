@@ -69,7 +69,7 @@ export interface CommandLog {
 }
 
 export type NewAsset = { project_id: string; owner_id: string; filename: string; content_type: string; size_bytes: number; ext: string; kind?: "audio" };
-export type UsageKind = "transcribe_ms" | "faces" | "export" | "retry" | "voice_ms";
+export type UsageKind = "transcribe_ms" | "faces" | "export" | "retry" | "voice_ms" | "transcribe_lost_ms";
 
 export interface ProjectRow { id: string; owner_id: string; name: string }
 export interface AssetRow {

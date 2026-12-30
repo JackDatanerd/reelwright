@@ -11,7 +11,7 @@ describe("paid-call records (Section 5 audit)", () => {
     };
     const def = (name: string) => checks(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = '${name}'`);
     for (const v of ["timeout", "unavailable", "provider_error"]) expect(await def("command_log_outcome_check")).toContain(`'${v}'`);
-    for (const v of ["voice_ms", "transcribe_ms", "retry"]) expect(await def("usage_events_kind_check")).toContain(`'${v}'`);
+    for (const v of ["voice_ms", "transcribe_ms", "retry", "transcribe_lost_ms"]) expect(await def("usage_events_kind_check")).toContain(`'${v}'`);
     await expect(db.query(`insert into public.usage_events (owner_id, kind, amount) values ('${owner}', 'other', 1)`)).rejects.toThrow();
     await db.close();
   });

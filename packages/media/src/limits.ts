@@ -33,6 +33,11 @@ export const LIMITS = {
   runningLeaseSec: 16 * 60,
   /** Daily limits per user (rolling 24 hours) for work that costs money. */
   maxTranscribeMsPerDay: 120 * 60 * 1000,
+  /**
+   * Audio a user may lose in a day to paid calls that gave nothing back (too late, unreadable, interrupted, not
+   * stored). Those minutes are returned to the allowance above, so this is what stops the same money going round again.
+   */
+  maxLostTranscribeMsPerDay: 60 * 60 * 1000,
   maxFaceRunsPerDay: 40,
   maxExportsPerDay: 40,
   maxMediaRetriesPerDay: 20,

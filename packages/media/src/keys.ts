@@ -22,10 +22,16 @@ export const keys = {
   mediaProgress: (p: string) => `${p}progress.json`,
   /** Session 14: where faces were found over time (core's FaceTrack). Written by the container, read back by the Worker for the browser. */
   faces: (p: string) => `${p}faces.json`,
-  /** The transcription provider's response, kept as received (SPEC 9). Written by the Worker, never by the container. */
-  transcriptRaw: (p: string) => `${p}transcript.raw.json`,
-  /** The parsed answer and the languages asked for, so that a retry does not pay again. */
-  transcriptResult: (p: string) => `${p}transcript.result.json`,
+  /**
+   * The transcription provider's response, kept as received (SPEC 9). Written by the Worker, never by the container.
+   * `choice` names the languages asked for, so that asking with others does not overwrite it. Without it: the name
+   * used before there was one, still read for answers stored then.
+   */
+  transcriptRaw: (p: string, choice?: string) => `${p}transcript${choice ? `.${choice}` : ""}.raw.json`,
+  /** The parsed answer and the languages asked for, so that the same question is never paid for twice. */
+  transcriptResult: (p: string, choice?: string) => `${p}transcript${choice ? `.${choice}` : ""}.result.json`,
+  /** A reply that could not be read, kept as it came: it may have been paid for. */
+  transcriptRejected: (p: string, choice: string) => `${p}transcript.${choice}.rejected.txt`,
   /** Session 8, under an export prefix. The plan, SRT and VTT are written by the Worker; only the video by the container. */
   exportPlan: (p: string) => `${p}plan.json`,
   exportVideo: (p: string) => `${p}export.mp4`,

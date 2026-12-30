@@ -408,6 +408,26 @@ export function reorderClip(p: Project, clipId: string, toIndex: number): Timeli
   return { project: bump(p, sequence), changed: true };
 }
 
+/**
+ * Several clips moved at once: each `toIndex` is where that clip is in the RESULT, so no move shifts another. Clips
+ * not named keep their order in the places left over. Two asking for one place take it in the order listed, and none
+ * is pushed past the end. A clip listed twice goes where it was last asked to.
+ */
+export function reorderClips(p: Project, moves: readonly { clipId: string; toIndex: number }[]): TimelineResult {
+  const byId = new Map(p.sequence.map((c) => [c.id, c]));
+  const wanted = [...new Map(moves.filter((m) => byId.has(m.clipId)).map((m) => [m.clipId, m.toIndex]))].sort((a, b) => a[1] - b[1]);
+  const n = p.sequence.length;
+  const slots: number[] = [];
+  for (const [, to] of wanted) slots.push(Math.max(0, to, (slots[slots.length - 1] ?? -1) + 1));
+  for (let k = slots.length - 1; k >= 0; k--) slots[k] = Math.min(slots[k]!, n - (slots.length - k));
+  const placed = new Map(wanted.map(([id], k) => [slots[k]!, byId.get(id)!]));
+  const moved = new Set(wanted.map(([id]) => id));
+  const rest = p.sequence.filter((c) => !moved.has(c.id));
+  let next = 0;
+  const sequence = p.sequence.map((_, i) => placed.get(i) ?? rest[next++]!);
+  return sequence.every((c, i) => c === p.sequence[i]) ? same(p, "no_change") : { project: bump(p, sequence), changed: true };
+}
+
 /** Where a dragged clip lands when dropped at `timelineMs` (judged by the middles of the other clips). */
 export function dropIndex(p: Project, clipId: string, timelineMs: number, tm: TimeMap = createTimeMap(p)): number {
   let index = 0;

@@ -177,10 +177,10 @@ function Checklist({ checks, kind }: { checks: readonly Check[]; kind: string })
 }
 
 /** Where the export of one opening stands, and its files. */
-function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind; item: ExportView | undefined; queued: QueueUpdate | undefined; savedVersion: number | null }) {
+function OpeningExport({ kind, item, kept, queued, savedVersion }: { kind: OpeningKind; item: ExportView | undefined; /** The newest finished video still there. */ kept: ExportView | undefined; queued: QueueUpdate | undefined; savedVersion: number | null }) {
   const [links, setLinks] = useState<{ id: string; at: number; videoUrl: string; srtUrl: string; vttUrl: string } | null>(null);
   const [problem, setProblem] = useState("");
-  const doneId = item?.status === "done" ? item.id : null;
+  const doneId = kept?.id ?? null;
   const load = useCallback(async (id: string) => {
     try {
       const r = await api<{ videoUrl: string; srtUrl: string; vttUrl: string }>(`/api/exports/${id}/downloads`);
@@ -190,24 +190,30 @@ function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind
   useEffect(() => { if (doneId) void load(doneId); }, [doneId, load]);
   useFreshLinks(links && links.id === doneId ? links.at : null, () => { if (doneId) void load(doneId); });
   const name = OPENING_NAME[kind];
-  // What "Export all three" says about this one comes first until it is rendering: an older video must not stand in for it.
+  const files = (
+    <>
+      {kept && links?.id === kept.id && (
+        <p className="row">
+          <a href={links.videoUrl} download>Download {name} (MP4)</a>
+          <a href={links.srtUrl} download>SRT</a>
+          <a href={links.vttUrl} download>VTT</a>
+          <button className="secondary" aria-label={`Refresh the ${name} links`} onClick={() => void load(kept.id)}>Refresh links</button>
+        </p>
+      )}
+      {kept && savedVersion !== null && kept.docVersion < savedVersion && <p className="muted">Made from an earlier version of the project.</p>}
+      {problem && <p className="error" role="alert">{problem}{doneId && links?.id !== doneId && <> <button className="secondary" onClick={() => void load(doneId)}>Get the {name} links again</button></>}</p>}
+    </>
+  );
+  const earlier = kept && <><p className="muted">Your last finished video is still here.</p>{files}</>;
+  // What "Export all three" says about this one comes first until it is rendering: an older video is only shown as an older one.
   if (queued && (queued.state === "waiting" || queued.state === "not_started" || queued.state === "failed")) {
-    return <p className={queued.state === "failed" ? "error" : "muted"} role="status" data-testid={`hook-export-${kind}`}>{queued.text ?? "Waiting for its turn to export."}</p>;
+    return <><p className={queued.state === "failed" ? "error" : "muted"} role="status" data-testid={`hook-export-${kind}`}>{queued.text ?? "Waiting for its turn to export."}</p>{earlier}</>;
   }
   if (!item) return null;
   return (
     <div data-testid={`hook-export-${kind}`}>
       <p className={item.status === "failed" ? "error" : "muted"} role="status">{statusText(item)}</p>
-      {item.status === "done" && links?.id === item.id && (
-        <p className="row">
-          <a href={links.videoUrl} download>Download {name} (MP4)</a>
-          <a href={links.srtUrl} download>SRT</a>
-          <a href={links.vttUrl} download>VTT</a>
-          <button className="secondary" aria-label={`Refresh the ${name} links`} onClick={() => void load(item.id)}>Refresh links</button>
-        </p>
-      )}
-      {item.status === "done" && savedVersion !== null && item.docVersion < savedVersion && <p className="muted">Made from an earlier version of the project.</p>}
-      {problem && <p className="error" role="alert">{problem}{doneId && links?.id !== doneId && <> <button className="secondary" onClick={() => void load(doneId)}>Get the {name} links again</button></>}</p>}
+      {kept && kept !== item ? earlier : files}
     </div>
   );
 }
@@ -263,6 +269,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
     return () => { stop = true; if (t) clearInterval(t); };
   }, [fetchList, live, states, asked]);
   const latest = (kind: OpeningKind) => list.find((e) => isListed(e) && e.opening === kind && (e.ratio ?? "9:16") === ratio);
+  const kept = (kind: OpeningKind) => list.find((e) => e.status === "done" && !e.expired && e.opening === kind && (e.ratio ?? "9:16") === ratio);
   const retry = async (kind: OpeningKind, id: string) => {
     exports.forget(kind);
     try { await api(`/api/exports/${id}/retry`, { method: "POST" }); setListProblem(""); }
@@ -349,8 +356,8 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
               <button disabled={!result?.ok || !result.changed} onClick={() => result?.ok && onUse(kind, result.project)}>Use this opening</button>
               <button className="secondary" disabled={!result?.ok || !result.changed} aria-label={`Preview ${OPENING_NAME[kind]}`} onClick={() => result?.ok && onPreview(kind, result.project)}>Preview</button>
             </div>
-            <OpeningExport kind={kind} item={latest(kind)} queued={exports.ratio === ratio ? queue[kind] : undefined} savedVersion={savedVersion()} />
-            {latest(kind)?.status === "done" && <button className="secondary" aria-label={`Delete the exported ${OPENING_NAME[kind]} video`} onClick={() => void remove(latest(kind)!.id)}>Delete video</button>}
+            <OpeningExport kind={kind} item={latest(kind)} kept={kept(kind)} queued={exports.ratio === ratio ? queue[kind] : undefined} savedVersion={savedVersion()} />
+            {kept(kind) && <button className="secondary" aria-label={`Delete the exported ${OPENING_NAME[kind]} video`} onClick={() => void remove(kept(kind)!.id)}>Delete video</button>}
             {latest(kind)?.status === "failed" && !latest(kind)?.expired && !running && <button className="secondary" onClick={() => void retry(kind, latest(kind)!.id)}>Try the export again</button>}
           </section>
         ))}

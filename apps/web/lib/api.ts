@@ -107,7 +107,7 @@ export const ERROR_TEXT: Record<string, string> = {
   not_retryable: "This failure was caused by the file, so trying again will not help. Delete it and upload it again.",
   not_a_clip: "That is not a video clip.",
   cancelled: "Upload cancelled.",
-  upload_elsewhere: "This file is already being uploaded in another tab. Wait for it there.",
+  upload_elsewhere: "This file is already being uploaded in another tab or on another device. Wait for it there; if it has stopped, choose the file again in a few minutes.",
   files_removed: "That file is no longer stored.",
   unsupported_extension: "Use an MP4, MOV or WebM file.",
   unsupported_content_type: "Use an MP4, MOV or WebM file.",

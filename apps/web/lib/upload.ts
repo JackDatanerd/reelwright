@@ -45,6 +45,19 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Which unfinished upload belongs to this file on this device: same name, size and time of last change. */
 export const resumeKey = (projectId: string, f: File) => `rw-upload:${projectId}:${f.size}:${f.lastModified}:${f.name}`;
+/** How much of each end of a file goes into its fingerprint. */
+const FINGERPRINT_EDGE = 1024 * 1024;
+/**
+ * What tells two files apart without reading all of a large one: its size, start and end. The server uses it to continue
+ * an upload begun elsewhere. Null where the browser cannot work it out; the upload then starts from the beginning.
+ */
+export async function fingerprintOf(file: Blob): Promise<string | null> {
+  try {
+    const ends = new Blob([`${file.size}:`, file.slice(0, FINGERPRINT_EDGE), file.slice(Math.max(0, file.size - FINGERPRINT_EDGE))]);
+    const digest = await crypto.subtle.digest("SHA-256", await ends.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch { return null; }
+}
 const stored = {
   get(k: string) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private window: no resume after a reload */ } },
@@ -150,6 +163,23 @@ async function unfinished(key: string, file: File): Promise<{ assetId: string; s
   return null;
 }
 
+interface Begun { assetId: string; resume?: boolean; uploadUrl?: string; headers?: Record<string, string>; multipart?: { partSize: number; parts: number } }
+
+/** A record for this file: a new one, or (`earlier`) the unfinished upload of the same bytes the server already has. */
+async function begin(key: string, projectId: string, file: File, contentType: string): Promise<Begun | { earlier: { assetId: string; state: Parts } }> {
+  const ask = (fingerprint: string | null) => api<Begun>(`/api/projects/${projectId}/uploads`, {
+    method: "POST", body: { filename: file.name, contentType, size: file.size, resumable: true, ...(fingerprint ? { fingerprint } : {}) },
+  });
+  const u = await ask(await fingerprintOf(file));
+  if (!u.resume) return u;
+  // Continued as if this browser had remembered it.
+  stored.set(key, u.assetId);
+  const found = await unfinished(key, file);
+  if (found && found !== "done") return { earlier: found };
+  // It finished or went while we were asking: send it as a new file only if it went.
+  return found === "done" ? { earlier: { assetId: u.assetId, state: { partSize: file.size, parts: 1, done: [1] } } } : ask(null);
+}
+
 export class UploadStopped extends ApiError {
   /** What arrived is kept: choosing the same file again continues. */
   constructor(cause: ApiError) { super(cause.status, cause.code); }
@@ -184,19 +214,21 @@ async function send(key: string, projectId: string, file: File, contentType: str
     if (!found) {
       assetId = "";
       throwIfCancelled(hooks.signal);
-      const u = await api<{ assetId: string; uploadUrl?: string; headers?: Record<string, string>; multipart?: { partSize: number; parts: number } }>(
-        `/api/projects/${projectId}/uploads`, { method: "POST", body: { filename: file.name, contentType, size: file.size, resumable: true } });
-      assetId = u.assetId; created = true;
-      // In parts, the record is made now, to continue from. In one piece only once the file has arrived: until then
-      // another tab choosing this file must not find it, take it for a lost one and remove it.
-      if (u.multipart) stored.set(key, assetId); else stored.remove(key);
-      hooks.onAsset?.(assetId);
-      throwIfCancelled(hooks.signal);
-      if (u.multipart) found = { assetId, state: { ...u.multipart, done: [] } };
+      const u = await begin(key, projectId, file, contentType);
+      if ("earlier" in u) found = u.earlier;
       else {
-        await putFile(u.uploadUrl!, file, u.headers ?? {}, hooks.onProgress, hooks.signal);
-        stored.set(key, assetId);
+        assetId = u.assetId; created = true;
+        // In parts, the record is made now, to continue from. In one piece only once the file has arrived: until then
+        // another tab choosing this file must not find it, take it for a lost one and remove it.
+        if (u.multipart) stored.set(key, assetId); else stored.remove(key);
+        hooks.onAsset?.(assetId);
         throwIfCancelled(hooks.signal);
+        if (u.multipart) found = { assetId, state: { ...u.multipart, done: [] } };
+        else {
+          await putFile(u.uploadUrl!, file, u.headers ?? {}, hooks.onProgress, hooks.signal);
+          stored.set(key, assetId);
+          throwIfCancelled(hooks.signal);
+        }
       }
     }
     if (found) {

@@ -73,7 +73,8 @@ export function statusText(e: ExportView): string {
     case "queued": return e.attempts > 0 ? "That attempt did not work. Trying again…" : "Waiting for a free renderer…";
     case "running": return `${e.attempts > 1 ? "Rendering again…" : "Rendering your video. This can take a few minutes."}${typeof e.progress === "number" ? ` ${e.progress}% done.` : ""}`;
     case "done": return `Your video is ready${e.durationMs !== null ? ` (${(e.durationMs / 1000).toFixed(1)} s${e.videoBytes !== null ? `, ${formatBytes(e.videoBytes)}` : ""})` : ""}.`;
-    case "failed": return explainExport(e.error);
+    // Once its files are cleared there is nothing left to try again, so it must not say to.
+    case "failed": return e.expired ? "That export did not finish, and it is too old to try again. Start a new one." : explainExport(e.error);
   }
 }
 

@@ -94,7 +94,7 @@ describe("post results (Session 29)", () => {
     const posted = w.exportRows[0]!;
     for (let i = 0; i < 40; i++) w.exportRows.push({ ...posted, id: `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`, ratio: "1:1" });
     const ids = async (query: string) => ((await (await call("GET", `/api/projects/${posted.project_id}/exports${query}`, U1)).json()) as { exports: Array<{ id: string }> }).exports.map((e) => e.id);
-    expect(await ids("")).not.toContain(posted.id);
+    expect(await ids("")).toContain(posted.id); // still kept, so still listed
     expect(await ids("?postable=1")).toContain(posted.id);
   });
 });

@@ -1897,3 +1897,21 @@ Fixed, each with a test in `packages/core/test/section11-round2.test.ts`:
 Not verified: the deployed app; a real recording; the media-worker render tests `audio`, `export`, `music` and `sfx`, which ran
 past the sandbox time limit (CI runs them). Still open: any tagged sound event holds the pauses under it (check on a noisy
 recording); the Swahili filler and hook lists need real recordings (SPEC 6).
+
+# Storage access (audit of Section 3, round 4)
+
+Run `20270117000100_storage_round4.sql` FIRST, then deploy the API Worker and the web app. No media-worker change.
+
+Fixed: a finished video lost its download and Delete buttons once a newer export of its shape was queued, running,
+failed or cancelled; a cleared failed export still said "Try again"; `rippleDeleteClip` reported the wrong `removedMs`
+(a core property test failed at random because of it).
+
+Added: choosing an unfinished file on another device continues it (by a fingerprint of its size, start and end; an
+upload active in the last 3 minutes is left alone); downloads are named after the project; a failed export's video is
+removed at once; a storage removal that fails waits an hour instead of blocking the queue; the home page shows what
+each project keeps.
+
+Changed, TELL ME IF NOT WANTED: SRT and VTT now have the same name as the video (players pick captions up that way).
+
+Not verified: real R2, real Supabase, a real browser or second device, the Playwright tests, and the media-worker tests
+(that app is unchanged).

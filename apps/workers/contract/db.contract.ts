@@ -294,6 +294,17 @@ describe("every other request", () => {
     expect(await db.liveContainerIds(A)).toEqual(expect.any(Array));
     expect(await db.processingAssets(new Date().toISOString(), 5)).toEqual(expect.any(Array));
     expect(await db.storageUsed(A)).toBeGreaterThan(0);
+    expect((await db.storageByProject(A)).map((p) => p.projectId)).toContain(project);
+    expect((await db.userKeptExports(tokenA, project)).map((e) => e.id)).toContain(made.id);
+    expect(await db.userKeptExports(tokenB, project)).toEqual([]);
+    // The unfinished upload of the same bytes is found, and only by all of what names it.
+    const sent = (await db.reserveAsset({ project_id: project, owner_id: A, filename: "c.mp4", content_type: "video/mp4", size_bytes: 9, ext: "mp4" })) as { asset: { id: string } };
+    const print = { ownerId: A, projectId: project, fingerprint: "a".repeat(64), size: 9, kind: "video" as const };
+    await db.updateAsset(sent.asset.id, { upload_id: "u1", fingerprint: print.fingerprint });
+    expect((await db.findUpload(print))?.id).toBe(sent.asset.id);
+    expect(await db.findUpload({ ...print, size: 8 })).toBeNull();
+    expect(await db.findUpload({ ...print, ownerId: B })).toBeNull();
+    expect(await db.deleteAsset(sent.asset.id)).toBe("deleted");
     expect(await db.removeExport(made.id, B)).toBe(false);
     expect(await db.removeExport(made.id, A)).toBe(true);
     expect(await db.assetInLiveExport(up)).toBe(false);
@@ -334,6 +345,8 @@ describe("every other request", () => {
 
     sql(`select public.queue_storage_deletion('u/${A}/${project}/${up}/')`);
     const due = await db.dueDeletions(new Date(Date.now() + 1000).toISOString(), 5);
+    await db.deferDeletion(due[0]!.id, new Date(Date.now() + 3_600_000).toISOString());
+    expect((await db.dueDeletions(new Date(Date.now() + 1000).toISOString(), 1000)).map((x) => x.id)).not.toContain(due[0]!.id);
     await db.finishDeletion(due[0]!.id);
     const never = new Date(0).toISOString(), soon = new Date(Date.now() + 60_000).toISOString();
     expect(Array.isArray(await db.uploadingAssets(soon, 5))).toBe(true);

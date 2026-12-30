@@ -10,7 +10,7 @@ const rows = async (sql: string) => (await db.query(sql)).rows as Record<string,
 const one = async <T = any>(sql: string) => (await rows(sql))[0]!.v as T;
 let n = 0;
 async function account() {
-  const id = `5000000${++n}-0000-4000-8000-000000000000`;
+  const id = `${String(50_000_000 + ++n)}-0000-4000-8000-000000000000`;
   await db.exec(`insert into auth.users (id) values ('${id}')`);
   const project = await one<string>(`insert into projects (owner_id,name) values ('${id}','p') returning id as v`);
   return { id, project };
@@ -138,5 +138,16 @@ describe("folders nothing claims", () => {
   it("finds nothing in a database that has no files at all", async () => {
     await db.exec(`delete from assets`);
     expect(await find([`u/${gone}/${gone}/${gone}/`], false)).toEqual([]);
+  });
+});
+
+describe("storage by project", () => {
+  it("adds up to what storage_used counts, and only the service may ask", async () => {
+    const a = await account();
+    await db.exec(`insert into assets (project_id,owner_id,filename,content_type,size_bytes,ext,status,fingerprint) values ('${a.project}','${a.id}','c.mp4','video/mp4',1000,'mp4','uploading','${"a".repeat(64)}')`);
+    await done(a, "1 hour");
+    expect(await one(`select storage_by_project('${a.id}') as v`)).toEqual([{ projectId: a.project, bytes: 1260 }]);
+    expect(await used(a)).toBe(1260);
+    expect(await one(`select has_function_privilege('authenticated', 'public.storage_by_project(uuid)', 'execute') as v`)).toBe(false);
   });
 });

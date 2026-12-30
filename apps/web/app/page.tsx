@@ -161,7 +161,7 @@ function Projects({ userId, email }: { userId: string; email: string }) {
         {projects?.map((p) => (<li key={p.id}><a href={`/project?id=${p.id}`}>{p.name}</a><span className="muted">{new Date(p.created_at).toLocaleDateString()}</span><button className="secondary" aria-label={`Rename ${p.name}`} onClick={() => void rename(p)}>Rename</button><button className="secondary" aria-label={`Delete ${p.name}`} onClick={() => void remove(p)}>Delete</button></li>))}
       </ul>
       {projects?.length === 0 && <p className="muted">No projects yet.</p>}
-      <StorageUsed refresh={projects?.length ?? 0} />
+      <StorageUsed refresh={projects?.length ?? 0} projects={projects ?? []} />
       <p><button className="secondary" onClick={() => void removeAccount()}>Delete my account</button></p>
     </>
   );

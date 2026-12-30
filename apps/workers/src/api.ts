@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
-import { planFor } from "./export";
+import { dropVideo, planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import { StorageFull, type CommandLog, type Deps, type DocumentRow, type UploadedPart, type ExportRow } from "./env";
 import { dispatch, refund, stopContainer } from "./dispatch";
@@ -18,6 +18,15 @@ export interface ApiOptions {
   allow?: (address: string) => Promise<boolean>;
   /** Missing settings, by name; /health fails while there are any. */
   problems?: () => string[];
+}
+
+/** A request for links or parts this recent means the upload is still being sent. */
+const UPLOAD_ACTIVE_MS = 3 * 60 * 1000;
+
+/** A project's name as a file name: letters and numbers of any script, the rest joined by hyphens. */
+export function fileStem(name: string | null | undefined): string {
+  const stem = Array.from((name ?? "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")).slice(0, 60).join("").replace(/^-+|-+$/g, "");
+  return stem || "reelwright";
 }
 
 export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], opts: ApiOptions = {}) {
@@ -69,7 +78,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
     const raw = await readLimited(c.req.raw, 8192);
     if (raw === "too_large") return c.json({ error: "bad_request" }, 413);
-    let body: { filename?: unknown; contentType?: unknown; size?: unknown; resumable?: unknown } | null;
+    let body: { filename?: unknown; contentType?: unknown; size?: unknown; resumable?: unknown; fingerprint?: unknown } | null;
     try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
     if (typeof body?.filename !== "string" || typeof body.contentType !== "string" || typeof body.size !== "number") return c.json({ error: "bad_request" }, 400);
     const check = checkUploadRequest(body.filename, body.contentType, body.size);
@@ -78,6 +87,18 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     // Row-level security decides whether this project exists for this user: same answer for "not yours" and "missing".
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+
+    const fingerprint = body.resumable === true && typeof body.fingerprint === "string" && /^[0-9a-f]{64}$/.test(body.fingerprint) ? body.fingerprint : null;
+    // The same bytes, already part of the way into this project (sent from another device, or this browser forgot):
+    // continue that one. One that has been active just now is left to whoever is sending it.
+    if (fingerprint) {
+      const earlier = await d.db.findUpload({ ownerId: project.owner_id, projectId, fingerprint, size: body.size, kind: check.kind === "audio" ? "audio" : "video" });
+      if (earlier) {
+        const seen = Date.parse(earlier.upload_seen_at ?? earlier.created_at ?? "");
+        if (d.now() - seen < UPLOAD_ACTIVE_MS) return c.json({ error: "upload_elsewhere" }, 409);
+        return c.json({ assetId: earlier.id, resume: true }, 200);
+      }
+    }
 
     const made = await d.db.reserveAsset({ project_id: projectId, owner_id: project.owner_id, filename: cleanFilename(body.filename), content_type: check.contentType, size_bytes: body.size, ext: check.ext, ...(check.kind === "audio" ? { kind: "audio" as const } : {}) });
     if (made.code !== "ok") return c.json({ error: made.code }, 403);
@@ -88,7 +109,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     // one expects a single link).
     if (body.resumable === true) {
       try {
-        await d.db.updateAsset(asset.id, { upload_id: await d.storage.createMultipart(key, check.contentType) });
+        await d.db.updateAsset(asset.id, { upload_id: await d.storage.createMultipart(key, check.contentType), ...(fingerprint ? { fingerprint } : {}) });
       } catch (e) {
         await d.db.deleteAsset(asset.id); // nothing was sent: do not keep its space
         console.error("multipart create failed", e instanceof Error ? e.message : "unknown");
@@ -799,7 +820,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     // `postable`: every finished 9:16 video, for typing in how one did weeks later, however many renders came after it.
     const postable = c.req.query("postable") === "1";
-    const list = (await d.db.userExports(c.get("token"), projectId, postable ? 200 : 30, postable)).filter((e) => e.owner_id === c.get("userId") && e.project_id === projectId);
+    // The newest attempts, and with them every finished video still kept: one must never drop out of reach.
+    const [recent, kept] = await Promise.all([
+      d.db.userExports(c.get("token"), projectId, postable ? 200 : 30, postable),
+      postable ? [] : d.db.userKeptExports(c.get("token"), projectId),
+    ]);
+    const list = [...new Map([...recent, ...kept].map((e) => [e.id, e])).values()]
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      .filter((e) => e.owner_id === c.get("userId") && e.project_id === projectId);
     const views = await Promise.all(list.map(async (e) => ({ ...exportView(e), progress: e.status === "running" ? await progressOf(d, e) : null })));
     return c.json({ exports: views });
   });
@@ -821,6 +849,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (await d.db.updateIfUnchanged("exports", row, patch)) {
         if (neverRan(row)) await refund(d, row.spend_id);
         await stopContainer(d, exportId);
+        await dropVideo(d, row);
         return c.json({ exportId, status: "failed" }, 200);
       }
     }
@@ -874,7 +903,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
   // What the person has stored, against the allowance.
   app.get("/api/storage", async (c) => {
     const d = getDeps();
-    return c.json({ usedBytes: await d.db.storageUsed(c.get("userId")), maxBytes: LIMITS.maxUserStorageBytes });
+    const [usedBytes, projects] = await Promise.all([
+      d.db.storageUsed(c.get("userId")),
+      d.db.storageByProject(c.get("userId")).catch(() => []), // the total still shows without it
+    ]);
+    return c.json({ usedBytes, maxBytes: LIMITS.maxUserStorageBytes, projects });
   });
 
   // Short-lived signed links to the three files of a finished export.
@@ -897,10 +930,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       const parsed = row ? parseDocument(row.document) : null;
       return parsed?.ok ? renderKey(parsed.project, isRatio(e.ratio) ? e.ratio : "9:16") || null : null;
     };
+    // Named after the project, so that videos from different projects can be told apart once saved.
+    const stem = `${fileStem((await d.db.userProject(c.get("token"), e.project_id).catch(() => null))?.name)}${shape}`;
     const [videoUrl, srtUrl, vttUrl, loudBytes, key] = await Promise.all([
-      d.storage.presignGet(keys.exportVideo(prefix), ttl, `reelwright-export${shape}.mp4`),
-      d.storage.presignGet(keys.exportSrt(prefix), ttl, `reelwright-captions${shape}.srt`),
-      d.storage.presignGet(keys.exportVtt(prefix), ttl, `reelwright-captions${shape}.vtt`),
+      d.storage.presignGet(keys.exportVideo(prefix), ttl, `${stem}.mp4`),
+      d.storage.presignGet(keys.exportSrt(prefix), ttl, `${stem}.srt`),
+      d.storage.presignGet(keys.exportVtt(prefix), ttl, `${stem}.vtt`),
       d.storage.getBytes(keys.exportLoudness(prefix)).catch(() => null),
       madeFrom().catch(() => null),
     ]);

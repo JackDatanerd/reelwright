@@ -83,7 +83,7 @@ describe("export panel", () => {
     await screen.findByText("Your video is ready (12.3 s, 4.3 MB).");
     const mp4 = (await screen.findByRole("link", { name: "Download video (MP4)" })) as HTMLAnchorElement;
     expect(mp4.href).toBe("https://r2.test/v?sig");
-    expect(mp4.getAttribute("download")).toBe("reelwright-export.mp4");
+    expect(mp4.getAttribute("download")).toBe(""); // the name is the server's: a browser ignores this one across origins
     expect((screen.getByRole("link", { name: "Captions (SRT)" }) as HTMLAnchorElement).href).toBe("https://r2.test/s?sig");
     expect((screen.getByRole("link", { name: "Captions (VTT)" }) as HTMLAnchorElement).href).toBe("https://r2.test/t?sig");
     // Polling stops once it is done.
@@ -176,7 +176,7 @@ describe("export per shape (Session 17)", () => {
     serve(list);
     await panel({ ratio: "1:1" });
     const a = await screen.findByRole("link", { name: "Download video (MP4)" });
-    expect([a.getAttribute("href"), a.getAttribute("download")]).toEqual(["https://r2/sq.mp4", "reelwright-export-1x1.mp4"]);
+    expect([a.getAttribute("href"), a.getAttribute("download")]).toEqual(["https://r2/sq.mp4", ""]);
   });
   it("shows nothing for a shape never exported, and asks the Worker for that shape", async () => {
     serve(list);

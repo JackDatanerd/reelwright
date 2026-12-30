@@ -1,7 +1,7 @@
 import { lostMidCall, transcribed } from "./transcribe";
 import { LIMITS } from "@reelwright/media";
 import { MAX_ATTEMPTS, MEDIA_REFUNDED } from "./consumer";
-import { EXPORT_MAX_ATTEMPTS } from "./export";
+import { EXPORT_MAX_ATTEMPTS, dropVideo } from "./export";
 import { dispatch, refund, stopContainer } from "./dispatch";
 import { dropUpload, finishUpload } from "./uploads";
 import type { AssetRow, Deps } from "./env";
@@ -16,6 +16,8 @@ const BATCH = 20;
 const UPLOAD_BATCH = 100;
 /** Deleting a large account lists thousands of folders, and each takes one quick call. */
 const FILE_BATCH = 100;
+/** How long a removal that failed waits before it is tried again. */
+const DELETION_RETRY_SEC = 60 * 60;
 
 /** Objects looked at per run: 144,000 a day at one run every five minutes. */
 const SCAN_PAGE = 500;
@@ -84,6 +86,8 @@ export async function sweep(d: Deps): Promise<void> {
         if (row.status === "running" && row.attempts - (row.attempt_base ?? 0) >= EXPORT_MAX_ATTEMPTS) {
           if (!(await d.db.updateIfUnchanged("exports", row, { status: "failed", error: "timeout", finished_at: ago(0) }))) return;
           await stopContainer(d, row.id);
+          const gone = await d.db.getExport(row.id).catch(() => null);
+          if (gone) await dropVideo(d, gone);
           await refund(d, row.spend_id);
         } else if (await d.db.updateIfUnchanged("exports", row, { status: "queued" })) await dispatch(d, { exportId: row.id });
       }, row.id);
@@ -146,10 +150,15 @@ export async function sweep(d: Deps): Promise<void> {
 
   await step("files", async () => {
     for (const x of await d.db.dueDeletions(ago(0), FILE_BATCH)) {
-      // One bad entry stays for the next run without holding up the rest.
+      // One bad entry is put back for later: kept at the head of the queue, enough of them would stop every removal.
       await step("file", async () => {
-        if (x.upload_id && x.upload_key) await d.storage.abortMultipart(x.upload_key, x.upload_id);
-        await d.storage.deletePrefix(x.prefix);
+        try {
+          if (x.upload_id && x.upload_key) await d.storage.abortMultipart(x.upload_key, x.upload_id);
+          await d.storage.deletePrefix(x.prefix);
+        } catch (e) {
+          await d.db.deferDeletion(x.id, ago(-DELETION_RETRY_SEC));
+          throw e;
+        }
         await d.db.finishDeletion(x.id);
       });
     }

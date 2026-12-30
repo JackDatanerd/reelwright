@@ -32,6 +32,16 @@ export const EXPORT_REFUNDED = new Set<ExportError>(["plan_missing", "plan_inval
   "asset_not_ready",
 ]);
 
+/**
+ * A failed export's video can never be downloaded and is not counted against the allowance, so it goes at once. Removed
+ * directly, never queued: a queued removal could run after a retry and take the new video. (The small files stay until
+ * the retention step; a retry writes them again.)
+ */
+export async function dropVideo(d: Deps, row: { id: string; project_id: string; owner_id: string }): Promise<void> {
+  await d.storage.delete(keys.exportVideo(exportPrefix(row.owner_id, row.project_id, row.id)))
+    .catch((e: unknown) => console.error("failed export video", row.id, e instanceof Error ? e.message : "unknown"));
+}
+
 class Stop extends Error {
   constructor(readonly code: ExportError) { super(code); }
 }
@@ -177,6 +187,9 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
   }
   if (!gaveUp && !PERMANENT.has(code!) && used < EXPORT_MAX_ATTEMPTS) return (await settle("exports", row.id, attempt, { status: "queued", error: code }, d)) ? "retry" : "ack";
   if (!answered) await stopContainer(d, row.id);
-  if ((await firmly(held, EXPORT_MAX_ATTEMPTS, used, () => settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d))) && (threw || EXPORT_REFUNDED.has(code!))) await refund(d, row.spend_id);
+  if (await firmly(held, EXPORT_MAX_ATTEMPTS, used, () => settle("exports", row.id, attempt, { status: "failed", error: code, finished_at: finished }, d))) {
+    await dropVideo(d, row);
+    if (threw || EXPORT_REFUNDED.has(code!)) await refund(d, row.spend_id);
+  }
   return "ack";
 }

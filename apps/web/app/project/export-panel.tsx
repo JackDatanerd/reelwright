@@ -65,6 +65,8 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
 
   // Hook lab openings have their own place (Session 24); this panel is about the project as it is.
   const latest = list?.find((e) => isListed(e) && !e.opening && (e.ratio ?? "9:16") === ratio);
+  // The newest finished video that is still there. A later attempt that is waiting, failed or cancelled does not replace it.
+  const kept = list?.find((e) => e.status === "done" && !e.expired && !e.opening && (e.ratio ?? "9:16") === ratio);
   // One render per project at a time, whatever its shape, so the newest of all is what decides.
   const running = list?.find((e) => isLive(e));
   const live = !!running;
@@ -82,19 +84,19 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
       if (alive.current) { setLinks({ id, at: Date.now(), ...r }); setLinkProblem(""); }
     } catch (e) { if (alive.current) setLinkProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
   }, []);
-  const doneId = latest?.status === "done" ? latest.id : null;
+  const doneId = kept?.id ?? null;
   useEffect(() => { if (doneId && links?.id !== doneId) void fetchLinks(doneId); }, [doneId, links?.id, fetchLinks]);
   useFreshLinks(links && links.id === doneId ? links.at : null, () => { if (doneId) void fetchLinks(doneId); });
-  const measured = links && latest && links.id === latest.id ? parseExportLoudness(links.loudness ?? null) : null;
-  const latestVersion = latest?.docVersion;
-  useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, ratio }); }, [links, doneId, latestVersion, ratio, onMeasured]);
-  const durationMs = latest?.durationMs ?? null, videoBytes = latest?.videoBytes ?? null;
+  const measured = links && kept && links.id === kept.id ? parseExportLoudness(links.loudness ?? null) : null;
+  const keptVersion = kept?.docVersion;
+  useEffect(() => { if (links && doneId && links.id === doneId && keptVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: keptVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, ratio }); }, [links, doneId, keptVersion, ratio, onMeasured]);
+  const durationMs = kept?.durationMs ?? null, videoBytes = kept?.videoBytes ?? null;
   useEffect(() => {
     if (!onDone) return;
-    onDone(links && doneId && links.id === doneId && latestVersion !== undefined
-      ? { exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, videoUrl: links.videoUrl, durationMs, videoBytes }
+    onDone(links && doneId && links.id === doneId && keptVersion !== undefined
+      ? { exportId: links.id, docVersion: keptVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, videoUrl: links.videoUrl, durationMs, videoBytes }
       : null);
-  }, [links, doneId, latestVersion, durationMs, videoBytes, onDone]);
+  }, [links, doneId, keptVersion, durationMs, videoBytes, onDone]);
 
   async function start() {
     setBusy(true); setProblem(""); setLinks(null);
@@ -126,8 +128,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
     finally { setBusy(false); await refresh(); }
   }
 
-  const suffix = ratio === "9:16" ? "" : `-${ratio.replace(":", "x")}`;
-  const stale = latest?.status === "done" && exportIsStale({ ratio, docVersion: latest.docVersion, renderKey: links && links.id === latest.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
+  const stale = !!kept && exportIsStale({ ratio, docVersion: kept.docVersion, renderKey: links && links.id === kept.id ? links.renderKey ?? null : null }, keyNow, savedVersion());
   return (
     <section aria-label="Export" className="export">
       <h2>Export</h2>
@@ -148,21 +149,22 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
       )}
       {running && <div className="row"><button className="secondary" disabled={busy} onClick={() => void cancel(running.id)}>Cancel export</button></div>}
       {latest?.status === "failed" && !latest.expired && <div className="row"><button className="secondary" disabled={busy} onClick={() => void retry(latest.id)}>Try again</button></div>}
-      {latest?.status === "done" && (
+      {kept && latest !== kept && <p className="muted" data-testid="export-kept">Your last finished video is still here.</p>}
+      {kept && (
         <div className="row" data-testid="export-links">
-          {links && links.id === latest.id ? (
+          {links && links.id === kept.id ? (
             <>
-              <a href={links.videoUrl} download={`reelwright-export${suffix}.mp4`}>Download video (MP4)</a>
-              <a href={links.srtUrl} download={`reelwright-captions${suffix}.srt`}>Captions (SRT)</a>
-              <a href={links.vttUrl} download={`reelwright-captions${suffix}.vtt`}>Captions (VTT)</a>
-              <button className="secondary" onClick={() => void fetchLinks(latest.id)}>Refresh links</button>
-              <button className="secondary" disabled={busy} onClick={() => void remove(latest.id)}>Delete video</button>
+              <a href={links.videoUrl} download>Download video (MP4)</a>
+              <a href={links.srtUrl} download>Captions (SRT)</a>
+              <a href={links.vttUrl} download>Captions (VTT)</a>
+              <button className="secondary" onClick={() => void fetchLinks(kept.id)}>Refresh links</button>
+              <button className="secondary" disabled={busy} onClick={() => void remove(kept.id)}>Delete video</button>
             </>
           ) : <span className="muted">Getting your download links…</span>}
-          {linkProblem && <><span className="error" role="alert">{linkProblem}</span>{links?.id !== latest.id && <button className="secondary" onClick={() => { setLinkProblem(""); void fetchLinks(latest.id); }}>Get the links again</button>}</>}
+          {linkProblem && <><span className="error" role="alert">{linkProblem}</span>{links?.id !== kept.id && <button className="secondary" onClick={() => { setLinkProblem(""); void fetchLinks(kept.id); }}>Get the links again</button>}</>}
         </div>
       )}
-      {latest?.status === "done" && links && links.id === latest.id && (
+      {kept && links && links.id === kept.id && (
         <p className="muted" data-testid="export-loudness">Sound as exported: {loudnessCheck(measured).detail}</p>
       )}
       {stale && <p className="muted">This video was made from an earlier version of the project. Export again to include your latest changes.</p>}

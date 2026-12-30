@@ -47,7 +47,7 @@ export function makeWorld() {
   const stale = new Set<string>();
   /** Uploading long enough for the sweeper to look whether the file arrived. */
   const arrivals = new Set<string>();
-  const deletions: { id: number; prefix: string; upload_key?: string; upload_id?: string }[] = [];
+  const deletions: { id: number; prefix: string; upload_key?: string; upload_id?: string; not_before?: string }[] = [];
   const listed: { key: string; uploadedMs: number }[] = [];
   const claimed = new Set<string>(); // folders the database knows
   const cursors = new Map<string, string>();
@@ -107,6 +107,15 @@ export function makeWorld() {
       const live = (s: string) => s === "queued" || s === "running";
       return [...jobs.filter((j) => j.owner_id === owner && j.kind !== "transcribe" && live(j.status)), ...exportRows.filter((e) => e.owner_id === owner && live(e.status))].map((x) => x.id);
     },
+    async storageByProject(owner) {
+      const per = new Map<string, number>();
+      for (const a of assets.filter((x) => x.owner_id === owner)) per.set(a.project_id, (per.get(a.project_id) ?? 0) + a.size_bytes);
+      return [...per].map(([projectId, bytes]) => ({ projectId, bytes }));
+    },
+    async findUpload(u) {
+      return [...assets].reverse().find((a) => a.owner_id === u.ownerId && a.project_id === u.projectId && a.fingerprint === u.fingerprint && a.size_bytes === u.size && a.kind === u.kind && a.status === "uploading" && !!a.upload_id) ?? null;
+    },
+    async userKeptExports(token, pid) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u && x.status === "done" && !x.files_removed_at).slice(-50).reverse().map(statusOf); },
     async storageUsed(owner) {
       return assets.filter((a) => a.owner_id === owner && (a.status !== "failed" || (TRANSIENT_JOB_ERRORS as readonly string[]).includes(a.error ?? ""))).reduce((n, a) => n + a.size_bytes + (a.derived_bytes ?? 0), 0)
         + exportRows.filter((e) => e.owner_id === owner && e.status === "done" && !e.files_removed_at).reduce((n, e) => n + (e.video_bytes ?? 0), 0);
@@ -159,6 +168,7 @@ export function makeWorld() {
       return i >= 0;
     },
     async dueDeletions() { return deletions.map((x) => ({ ...x })); },
+    async deferDeletion(did, until) { const x = deletions.find((d) => d.id === did); if (x) x.not_before = until; },
     async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
     async deleteUsageBefore() {},
     // The rule itself is SQL (orphan_prefixes) and is tested in db-tests.

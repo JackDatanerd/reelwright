@@ -82,6 +82,6 @@ describe("uploads the page never confirmed", () => {
 describe("storage used", () => {
   it("is told to the person, with the allowance", async () => {
     await start(1000);
-    expect(await (await call("GET", "/api/storage", U1)).json()).toEqual({ usedBytes: expect.any(Number), maxBytes: LIMITS.maxUserStorageBytes });
+    expect(await (await call("GET", "/api/storage", U1)).json()).toEqual({ usedBytes: expect.any(Number), maxBytes: LIMITS.maxUserStorageBytes, projects: [{ projectId: expect.any(String), bytes: 1000 }] });
   });
 });

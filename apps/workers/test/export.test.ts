@@ -142,7 +142,7 @@ describe("GET exports, retry, downloads", () => {
     const prefix = exportPrefix(U1, P1, id);
     expect(w.signed.map((s) => s.key).sort()).toEqual([keys.exportSrt(prefix), keys.exportVideo(prefix), keys.exportVtt(prefix)].sort());
     expect(w.signed.every((s) => s.op === "get" && s.ttl === 3600)).toBe(true);
-    expect(String(b.videoUrl)).toContain("name=reelwright-export.mp4");
+    expect(String(b.videoUrl)).toContain("name=one.mp4");
   });
 });
 
@@ -169,7 +169,7 @@ describe("downloads also tell what the finished file measures (Session 16)", () 
     const b = await json(r);
     expect(r.status).toBe(200);
     expect(b.loudness).toBeNull();
-    expect(String(b.videoUrl)).toContain("name=reelwright-export.mp4");
+    expect(String(b.videoUrl)).toContain("name=one.mp4");
   });
   it.each([
     ["not JSON", "not json {"],
@@ -341,7 +341,7 @@ describe("output shapes (Session 17)", () => {
     const list = (await json(await call("GET", `/api/projects/${P1}/exports`, U1))).exports as Array<{ id: string; ratio: string }>;
     expect(list.map((e) => e.ratio)).toEqual(["4:5", "1:1"]);
     const b = await json(await call("GET", `/api/exports/${square}/downloads`, U1));
-    for (const [url, name] of [[b.videoUrl, "export-1x1.mp4"], [b.srtUrl, "captions-1x1.srt"], [b.vttUrl, "captions-1x1.vtt"]]) expect(String(url)).toContain(`name=reelwright-${name}`);
+    for (const [url, name] of [[b.videoUrl, "one-1x1.mp4"], [b.srtUrl, "one-1x1.srt"], [b.vttUrl, "one-1x1.vtt"]]) expect(String(url)).toContain(`name=${name}`);
   });
   it("refuses a shape that is not one of the three, and queues nothing", async () => {
     for (const ratio of ["16:9", "", 1, null]) expect((await start(U1, { ratio })).status).toBe(400);

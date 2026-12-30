@@ -84,6 +84,15 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       return [...jobs, ...exports].map((x) => x.id);
     },
     async storageUsed(ownerId) { return Number(await rpc<number>("storage_used", { p_owner: ownerId })); },
+    async storageByProject(ownerId) { return rpc<{ projectId: string; bytes: number }[]>("storage_by_project", { p_owner: ownerId }); },
+    async findUpload(u) {
+      return one<AssetRow>(await fetchImpl(rest(`assets?owner_id=eq.${enc(u.ownerId)}&project_id=eq.${enc(u.projectId)}&fingerprint=eq.${enc(u.fingerprint)}&size_bytes=eq.${u.size}&kind=eq.${u.kind}&status=eq.uploading&upload_id=not.is.null&select=*&order=created_at.desc&limit=1`), { headers: svc }));
+    },
+    async userKeptExports(token, projectId) {
+      const r = await fetchImpl(rest(`exports?project_id=eq.${enc(projectId)}&select=${EXPORT_STATUS_COLUMNS}&status=eq.done&files_removed_at=is.null&order=created_at.desc&limit=50`), { headers: user(token) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+      return (await r.json()) as ExportStatusRow[];
+    },
     async removeExport(id, ownerId) { return rpc<boolean>("remove_export", { p_id: id, p_owner: ownerId }); },
     async deleteUser(id) {
       const r = await fetchImpl(`${url}/auth/v1/admin/users/${enc(id)}`, { method: "DELETE", headers: svc });
@@ -118,6 +127,10 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       return ((await r.json()) as unknown[]).length > 0;
     },
     async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix,upload_key,upload_id&limit=${limit}`); },
+    async deferDeletion(id, until) {
+      const r = await fetchImpl(rest(`storage_deletions?id=eq.${id}`), { method: "PATCH", headers: svc, body: JSON.stringify({ not_before: until }) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+    },
     async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
     async pruneExports(supersededBefore, failedBefore, limit) {
       await rpc("prune_exports", { p_superseded_before: supersededBefore, p_failed_before: failedBefore, p_limit: limit });

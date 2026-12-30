@@ -90,6 +90,8 @@ export interface AssetRow {
   warning?: "cut_short" | "damaged" | null;
   /** Set when a single-piece upload link was issued: until then the file can still be written. */
   link_until?: string | null;
+  fingerprint?: string | null;
+  created_at?: string;
 }
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
@@ -174,6 +176,12 @@ export interface Db {
   liveContainerIds(ownerId: string): Promise<string[]>;
   /** Bytes that count towards the storage quota. */
   storageUsed(ownerId: string): Promise<number>;
+  /** The same count, one entry for each project that keeps anything. */
+  storageByProject(ownerId: string): Promise<{ projectId: string; bytes: number }[]>;
+  /** The unfinished multipart upload of these very bytes into this project, if there is one. */
+  findUpload(u: { ownerId: string; projectId: string; fingerprint: string; size: number; kind: "video" | "audio" }): Promise<AssetRow | null>;
+  /** The newest finished exports of a project whose files are still there, however many attempts came after them. */
+  userKeptExports(token: string, projectId: string): Promise<ExportStatusRow[]>;
   /** Removes a finished or failed export's files; the row stays. False if it is live or already removed. */
   removeExport(id: string, ownerId: string): Promise<boolean>;
   deleteUser(id: string): Promise<void>;
@@ -210,6 +218,8 @@ export interface Db {
   /** `upload_id`: an unfinished multipart upload to abort as well (its parts are not under the prefix as objects). */
   dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string; upload_key?: string | null; upload_id?: string | null }[]>;
   finishDeletion(id: number): Promise<void>;
+  /** A removal that failed waits until then, so that it cannot stay at the head of the queue. */
+  deferDeletion(id: number, until: string): Promise<void>;
   deleteUsageBefore(before: string): Promise<void>;
   /** Queues the files of superseded and long-failed exports for removal, and drops documents nothing can read again. */
   pruneExports(supersededBefore: string, failedBefore: string, limit: number): Promise<void>;

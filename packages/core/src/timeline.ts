@@ -390,10 +390,11 @@ export function rippleDeleteClip(p: Project, clipId: string): TimelineResult & {
   if (at < 0) return { ...same(p, "unknown_clip"), removedMs: 0 };
   if (p.sequence.length < 2) return { ...same(p, "last_clip"), removedMs: 0 };
   const tm = createTimeMap(p);
-  const removedMs = tm.clipEnd(clipId) - tm.clipStart(clipId);
   const sequence = p.sequence.slice();
   sequence.splice(at, 1);
-  return { project: bump(withOverlays(p, (p.overlays ?? []).filter((o) => o.clipId !== clipId)), sequence), changed: true, removedMs };
+  const project = bump(withOverlays(p, (p.overlays ?? []).filter((o) => o.clipId !== clipId)), sequence);
+  // The whole timeline is measured: the line before can lose its reach once it has a new neighbour.
+  return { project, changed: true, removedMs: tm.duration - createTimeMap(project).duration };
 }
 
 /** Move a clip to a new place in the order. Same place = no edit. */

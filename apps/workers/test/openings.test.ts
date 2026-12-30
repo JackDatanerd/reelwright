@@ -71,6 +71,6 @@ describe("exporting a Hook lab opening (Session 24)", () => {
     const real = w.deps.storage.presignGet.bind(w.deps.storage);
     w.deps.storage.presignGet = (key, ttl, name) => { names.push(name ?? ""); return real(key, ttl, name); };
     await call("GET", `/api/exports/${row.id}/downloads`, U1);
-    expect(names).toEqual(["reelwright-export-command-opening.mp4", "reelwright-captions-command-opening.srt", "reelwright-captions-command-opening.vtt"]);
+    expect(names).toEqual(["one-command-opening.mp4", "one-command-opening.srt", "one-command-opening.vtt"]);
   });
 });

@@ -131,7 +131,7 @@ function speedText(clip: Clip): string | undefined {
   return keys.every((k) => k.pct === first) ? String(first) : `${first}-${last}`;
 }
 
-const effectsOf = (clip: Clip): string[] => (["punch", "whip", "shake", "flash"] as const).filter((e) => clip.fx?.[e]);
+const effectsOf = (clip: Clip): string[] => (["punch", "whip", "shake", "flash"] as const).filter((e) => clip.fx?.[e] || (e === "punch" && clip.fx?.punchOn));
 
 function soundAt(sfx: Sfx, lines: readonly LineInfo[]): string {
   const a = sfx.anchor;
@@ -508,7 +508,8 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
     case "mark_keywords": return { project: setEmphasis(p, matched(c.text).map((t) => t.id), c.on !== false) };
     case "set_effect": {
       if (c.on && (c.effect === "shake" || c.effect === "flash") && !p.music?.triggers) return none("Shake and flash follow the music's beats. Turn them on once in the Effects panel first.");
-      const change = c.effect === "punch" || c.effect === "whip" ? { [c.effect]: c.on } : { [c.effect]: c.on ? "beat" as const : null };
+      // "Punch" off takes off a punch on the beats as well.
+      const change = c.effect === "punch" ? { punch: c.on, ...(c.on ? {} : { punchOn: null }) } : c.effect === "whip" ? { whip: c.on } : { [c.effect]: c.on ? "beat" as const : null };
       return each((q, id) => setClipFx(q, id, change));
     }
     case "set_speed": return each((q, id) => setClipSpeed(q, id, c.from, c.to ?? c.from).project);

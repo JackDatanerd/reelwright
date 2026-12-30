@@ -6,6 +6,8 @@ import type { Clip, ClipFx, Project } from "./types";
 
 export const FX = {
   punchZoom: 1.15,
+  /** A punch on a beat or hit: in at once, eased back out over this long. */
+  punchMs: 320,
   shakeMs: 240,
   /** Share of the picture's width at the start of a shake. */
   shakeShift: 0.015,
@@ -39,6 +41,9 @@ export interface FxSpan {
   start: number;
   end: number;
   punch?: true;
+  /** Triggered punch-ins. */
+  punches?: number[];
+  punchFrom?: number;
   /** Slides in at `start`, and the picture before slides out. */
   whip?: true;
   shake?: number[];
@@ -62,6 +67,11 @@ export function fxAt(spans: readonly FxSpan[], t: number): Fx {
   if (!s || t >= s.end) return NO_FX;
   const out: Fx = { ...NO_FX };
   if (s.punch) out.zoom = FX.punchZoom;
+  const punched = (s.punches ? lastAtOrBefore(s.punches, t) : null) ?? s.punchFrom ?? null;
+  if (punched !== null && !s.punch && t - punched < FX.punchMs) {
+    const left = 1 - (t - punched) / FX.punchMs;
+    out.zoom = 1 + (FX.punchZoom - 1) * left * left;
+  }
 
   const shook = (s.shake ? lastAtOrBefore(s.shake, t) : null) ?? s.shakeFrom ?? null;
   if (shook !== null && t - shook < FX.shakeMs) {
@@ -74,22 +84,23 @@ export function fxAt(spans: readonly FxSpan[], t: number): Fx {
   const lit = (s.flash ? lastAtOrBefore(s.flash, t) : null) ?? s.flashFrom ?? null;
   if (lit !== null && t - lit < FX.flashMs) out.flash = FX.flashAlpha * (1 - (t - lit) / FX.flashMs);
 
-  // Whip-pan: in at the start of this clip, out at its end when the next one whips in.
+  // Whip-pan: in at the start of this clip, out at its end when the next one whips in. A line too short for both
+  // gives each half of its time, so neither is cut off part way.
+  // A line with nothing left to play has no picture to whip to or from.
+  let n = i + 1;
+  while (n < spans.length && spans[n]!.end <= spans[n]!.start) n++;
+  const next = spans[n];
+  const whipsOut = next?.whip === true && next.start - s.end <= 1;
+  const lasts = s.whip && whipsOut ? Math.min(FX.whipMs, (s.end - s.start) / 2) : FX.whipMs;
   const whip = (from: number, side: number) => {
-    const u = from / FX.whipMs; // 0 at the cut, 1 where it has settled
+    const u = from / lasts; // 0 at the cut, 1 where it has settled
     const d = FX.whipShift * (1 - u) * (1 - u);
     out.dx += side * d;
     out.zoom *= 1 + 2 * d;
     out.blur = FX.whipBlur[Math.min(2, Math.floor(u * 3))]!;
   };
-  if (s.whip && t - s.start < FX.whipMs) whip(t - s.start, 1);
-  else {
-    // A line with nothing left to play has no picture to whip to or from.
-    let n = i + 1;
-    while (n < spans.length && spans[n]!.end <= spans[n]!.start) n++;
-    const next = spans[n];
-    if (next?.whip && next.start - s.end <= 1 && s.end - t <= FX.whipMs) whip(Math.max(0, s.end - t), -1);
-  }
+  if (s.whip && t - s.start < lasts) whip(t - s.start, 1);
+  else if (whipsOut && s.end - t <= lasts) whip(Math.max(0, s.end - t), -1);
   return out;
 }
 
@@ -107,6 +118,7 @@ export function fxSpans(p: Project, tm: TimeMap = createTimeMap(p)): FxSpan[] {
   // The flash limit holds across clips too, so it is applied once, over the whole timeline.
   let lastFlash = -Infinity;
   let lastShake = -Infinity;
+  let lastPunch = -Infinity;
   /** Where the run of lines that follow on from each other began. */
   let runStart = 0;
   const position = new Map(p.tokens.map((t, i) => [t.id, i]));
@@ -126,6 +138,12 @@ export function fxSpans(p: Project, tm: TimeMap = createTimeMap(p)): FxSpan[] {
     const carries = runsOn(c, index);
     if (!carries) runStart = start;
     if (!carries || before?.shake !== fx.shake) lastShake = -Infinity;
+    if (!carries || before?.punchOn !== fx.punchOn) lastPunch = -Infinity;
+    if (fx.punchOn && !fx.punch) {
+      if (start - lastPunch < FX.punchMs) span.punchFrom = lastPunch;
+      const at = within(times(fx.punchOn).filter((t) => t - lastPunch >= FX.punchMs), start, end, FX.punchMs);
+      if (at.length) { span.punches = at; lastPunch = at[at.length - 1]!; }
+    }
     if (fx.shake) {
       if (start - lastShake < FX.shakeMs) span.shakeFrom = lastShake;
       const at = within(times(fx.shake).filter((t) => t - lastShake >= FX.shakeMs), start, end, FX.shakeMs);
@@ -142,12 +160,13 @@ export function fxSpans(p: Project, tm: TimeMap = createTimeMap(p)): FxSpan[] {
 
 /** True when a clip wants to fire on beats or hits and the project has no saved times for that. */
 export function missingTriggers(p: Project): boolean {
-  return !p.music?.triggers && p.sequence.some((c) => c.fx?.shake !== undefined || c.fx?.flash !== undefined);
+  return !p.music?.triggers && p.sequence.some((c) => c.fx?.punchOn !== undefined || c.fx?.shake !== undefined || c.fx?.flash !== undefined);
 }
 
 const cleanFx = (fx: ClipFx): ClipFx | undefined => {
   const out: ClipFx = {};
   if (fx.punch) out.punch = true;
+  else if (fx.punchOn) out.punchOn = fx.punchOn;
   if (fx.whip) out.whip = true;
   if (fx.shake) out.shake = fx.shake;
   if (fx.flash) out.flash = fx.flash;
@@ -155,11 +174,14 @@ const cleanFx = (fx: ClipFx): ClipFx | undefined => {
 };
 
 /** Change one clip's effects; `false` or `null` turns one off. Same project back when nothing changes. */
-export function setClipFx(p: Project, clipId: string, change: { punch?: boolean; whip?: boolean; shake?: "beat" | "hit" | null; flash?: "beat" | "hit" | null }): Project {
+export function setClipFx(p: Project, clipId: string, change: { punch?: boolean; punchOn?: "beat" | "hit" | null; whip?: boolean; shake?: "beat" | "hit" | null; flash?: "beat" | "hit" | null }): Project {
   const at = p.sequence.findIndex((c) => c.id === clipId);
   const clip = p.sequence[at];
   if (!clip) return p;
   const merged = { ...clip.fx, ...change } as Record<string, unknown>;
+  // A line is punched in throughout, or on the beats: choosing one takes the other off.
+  if (change.punchOn) delete merged.punch;
+  if (change.punch) delete merged.punchOn;
   const next = cleanFx(merged as ClipFx);
   if (JSON.stringify(cleanFx(clip.fx ?? {})) === JSON.stringify(next)) return p;
   const copy: Clip = { ...clip };

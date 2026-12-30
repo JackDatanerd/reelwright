@@ -207,7 +207,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); step(c.id, "start", e.key === "ArrowLeft" ? "longer" : "shorter"); } }} />
               <span className="tl-label">{label}</span>
-              {c.fx && <span className="tl-fx" title={`Effects: ${Object.entries(c.fx).map(([k, v]) => (v === true ? k : `${k} on ${v}s`)).join(", ")}`}>FX</span>}
+              {c.fx && <span className="tl-fx" title={`Effects: ${Object.entries(c.fx).map(([k, v]) => (v === true ? k : `${k === "punchOn" ? "zoom pulse" : k} on ${v}s`)).join(", ")}`}>FX</span>}
               {c.speed && (() => { const v = clipSpeedEnds(project, c); return <span className="tl-fx" data-testid="tl-speed" title="Speed of this clip">{v.from === v.to ? speedText(v.from) : `${speedText(v.from)}→${speedText(v.to)}`}</span>; })()}
               <span className="tl-len muted">{seconds(len)}</span>
               {beats.filter((b) => b >= start && b < start + len).map((b) => <span key={`b${b}`} className="tl-beat" data-testid="tl-beat" data-ms={b} style={{ left: `${((b - start) / Math.max(len, 1)) * 100}%` }} />)}

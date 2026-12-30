@@ -5,7 +5,7 @@ import {
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
   RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
-  fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, setClipFx, setEmphasis, setMusicTriggers,
+  fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, barIndex, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
   cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, seenBroll, setMusicBar, setMusicTiming, timelineBeats, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
@@ -399,13 +399,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const loopFor = useRef<{ segments: unknown; beats: unknown } | null>(null);
   const chooseLoop = useCallback((unit: LoopUnit | null) => {
     const total = derived.timeMap?.duration ?? 0;
-    const range = unit && beats ? loopRange(beats, player.at(), unit, total, musicNow?.bar) : null;
+    const range = unit && beats ? loopRange(beats, player.at(), unit, total, musicNow?.bar, loopMs ? { startMs, loopMs } : null) : null;
     loopFor.current = range ? { segments: derived.segments, beats } : null;
     setLoopUnit(range ? unit : null);
     player.setLoop(range);
     if (unit && !range) setNote("There is no beat to loop here.");
     if (range) void player.seek(range.start).then(() => player.play());
-  }, [beats, derived.segments, derived.timeMap, player, musicNow?.bar]);
+  }, [beats, derived.segments, derived.timeMap, player, musicNow?.bar, startMs, loopMs]);
   // An edit or another track changes where the beats fall in the picture: stop looping rather than repeat the wrong stretch.
   const setPlayerLoop = player.setLoop;
   useEffect(() => {
@@ -774,7 +774,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const changeFx = useCallback((clipId: string, change: FxChange) => {
     if (!history || raw || previewing) return;
     let next = setClipFx(history.present, clipId, change);
-    if ((change.shake || change.flash) && trackTimes) next = setMusicTriggers(next, trackTimes);
+    if ((change.punchOn || change.shake || change.flash) && trackTimes) next = setMusicTriggers(next, trackTimes);
     if (next === history.present) return;
     setMsg(""); setNote("");
     // One step for both, so it gets one version number.
@@ -807,7 +807,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (!history || raw || previewing || !beats) return;
     const at = nearestBeat(beats, player.at());
     if (at === null) return;
-    const next = setMusicBar(history.present, beats.indexOf(at));
+    // On a track that repeats, a beat of a later pass marks the same beat of every pass.
+    const next = setMusicBar(history.present, ((barIndex(beats, beats.indexOf(at), loopMs ? { startMs, loopMs } : null) % 4) + 4) % 4);
     setMsg(""); setNote(next === history.present ? "That beat already starts a bar." : "Bars are now counted from that beat.");
     if (next !== history.present) setHistory(commit(history, next));
   };
@@ -1388,8 +1389,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               whyNot={raw ? "Go back to the script to export." : derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
               savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow}
               warning={history && missingTriggers(history.present) ? (history.present.music
-                ? { text: "Shake and flash have no times for this music, so the video would be made without them.", ...(trackTimes && !raw && !previewing ? { fix: { label: "Set them from this track", run: useTrackTimes } } : {}) }
-                : { text: "There is no music, so shake and flash will not be in the video." }) : null} />
+                ? { text: "Effects set to the beats or hits have no times for this music, so the video would be made without them.", ...(trackTimes && !raw && !previewing ? { fix: { label: "Set them from this track", run: useTrackTimes } } : {}) }
+                : { text: "There is no music, so effects on its beats and hits will not be in the video." }) : null} />
             <p><button className="secondary" disabled={!derived.timeMap} onClick={openPost}>Export for posting…</button> <span className="muted">TikTok, Reels or Shorts: cover, text and checks.</span></p>
           </div>
         )}

@@ -105,13 +105,19 @@ export function overlaySpans(p: Project, tm: TimeMap = createTimeMap(p)): Overla
         if (held.length) {
           firstWord = held[0]!.n;
           lastWord = held[held.length - 1]!.n;
-          start = o.fromStart && firstWord === 0 ? clipStart : at(pieces, p.tokens[words[firstWord]!]!.start);
-          end = o.toEnd && lastWord === words.length - 1 ? clipEnd : at(pieces, p.tokens[words[lastWord]!]!.end);
+          // Told to cover its pauses, a piece that starts or ends on one beside its words takes it in.
+          const lead = o.pauses === "in" || o.pauses === "both", trail = o.pauses === "out" || o.pauses === "both";
+          const from = lead && x < words[firstWord]! && p.tokens[x]!.kind === "gap" ? x : words[firstWord]!;
+          const to = trail && y > words[lastWord]! && p.tokens[y]!.kind === "gap" ? y : words[lastWord]!;
+          // The quiet under the pause threshold has no token: told to cover its pauses, it runs to the token beside.
+          const near = (i: number, on: boolean) => (on && p.tokens[i]?.assetId === clip.assetId ? p.tokens[i] : undefined);
+          start = o.fromStart && firstWord === 0 ? clipStart : at(pieces, near(from - 1, lead)?.end ?? p.tokens[from]!.start);
+          end = o.toEnd && lastWord === words.length - 1 ? clipEnd : at(pieces, near(to + 1, trail)?.start ?? p.tokens[to]!.end);
         } else {
           // B-roll on pauses only, at an edge of the line (what a split leaves): it covers the lead-in or the tail.
           const pausesOnly = onPausesOnly();
           if (pausesOnly && o.fromStart && y < words[0]!) { start = clipStart; end = at(pieces, p.tokens[words[0]!]!.start); }
-          else if (pausesOnly && o.toEnd && x > words[words.length - 1]!) { start = at(pieces, p.tokens[words[words.length - 1]!]!.end); end = clipEnd; }
+          else if ((o.pauses === "out" || o.pauses === "both" || pausesOnly) && o.toEnd && x > words[words.length - 1]!) { start = at(pieces, p.tokens[words[words.length - 1]!]!.end); end = clipEnd; }
           else continue;
         }
       }
@@ -261,6 +267,7 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
       const shows = span !== undefined && (second ? span.end > newStart + 1 : span.start < newStart - 1);
       const words = positions(from, to).filter(heard);
       let anchor: [number, number] | null = lo <= hi ? [lo, hi] : null;
+      let asTail = false;
       // A mark at the split only for a piece that showed there.
       let fromStart = second ? (span ? shows && span.start <= newStart + 1 : lo === x && o.fromStart === true) : o.fromStart === true;
       let toEnd = second ? o.toEnd === true : (span ? span.end >= newStart - 1 && (shows || span.start < newStart) : hi === y && o.toEnd === true);
@@ -275,10 +282,14 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
           const held = positions(Math.max(a, idx.get(p.firstTokenId)!), Math.min(b, idx.get(p.lastTokenId)!)).filter(heard);
           return held.length ? held[0]! <= i && held[held.length - 1]! >= i : idx.get(p.firstTokenId)! <= i && idx.get(p.lastTokenId)! >= i;
         });
-        const free = region.filter((i) => pause(i) && !taken(i));
+        let free = region.filter((i) => pause(i) && !taken(i));
+        // No pause after the last word (the quiet there is too short to be one): hang it on a cut word, marked as the tail.
+        const marked = !free.length && tail && words.length > 0;
+        if (marked) free = region.filter((i) => !taken(i));
         const at = free.find((i) => i >= lo && i <= hi) ?? free[0];
         if (at !== undefined) {
           anchor = [at, at];
+          if (marked) asTail = true;
           onPause.add(at);
           fromStart = span.start <= (second ? newStart : tm.clipStart(id)) + 1;
           toEnd = span.end >= (second ? tm.clipEnd(id) : newStart) - 1;
@@ -308,6 +319,7 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
         srcStartMs: second ? startWithin(o.srcStartMs + later) : o.srcStartMs,
         ...(fromStart ? { fromStart: true as const } : {}),
         ...(toEnd ? { toEnd: true as const } : {}),
+        ...(asTail ? { pauses: "out" as const } : {}),
       };
       if (!span) unshown.add(piece);
       out.push(piece);
@@ -321,7 +333,7 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
       const p = out[n]!;
       const from = idx.get(p.firstTokenId)!, to = idx.get(p.lastTokenId)!;
       if (p === own || p.clipId !== own.clipId || from > at || to < at || from === to) continue;
-      const rest = positions(from, at - 1).some(heard) ? { ...p, lastTokenId: before.tokens[at - 1]!.id } : { ...p, firstTokenId: before.tokens[at + 1]!.id };
+      const rest = positions(from, at - 1).some(heard) || to === at ? { ...p, lastTokenId: before.tokens[at - 1]!.id } : { ...p, firstTokenId: before.tokens[at + 1]!.id };
       if (unshown.delete(p)) unshown.add(rest);
       out[n] = rest;
     }

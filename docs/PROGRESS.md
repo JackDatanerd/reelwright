@@ -1,3 +1,29 @@
+# Sound and effects (audit of Section 12, round 3)
+
+No migration. Redeploy the API Worker with the media-worker image, then the web app, in one go: documents may now hold
+`fx.punchOn` and `overlays[].pauses`, which older code refuses to open.
+
+Fixed:
+- Auto-cut could suggest nothing although one move helps, and (since the Section 9 round 4 change to nudging) its
+  preview could promise a cut position that did not happen.
+- "Loop 4 beats" ran across the first marked bar, and did not count again when a repeating track started over. "A bar
+  starts here" follows the same count.
+- A whip-pan jumped on a line too short for the whip in and the whip out.
+- Joining spread B-roll over a line with no words left, or took it off the first line's closing pause; splitting at a
+  closing pause lost the short quiet before it.
+- Splitting a line with B-roll up to its closing pause could crash, or make a project that does not load.
+- "Use this line again" on a silent line did not copy the sound on its cut.
+(Sounds lost after cutting or restoring words were already fixed by Section 9 round 4; checked, not changed.)
+
+Added (SPEC 13.7): "Zoom pulse", a punch-in that fires on the music's beats or hits. The whole-clip "Punch in" stays.
+Choosing one takes the other off. Whip-pan is still a per-clip switch.
+
+Known limits: joining can still add about 0.2 s of B-roll at the old line edge in rare cases (2 of 3,000 random edit
+runs). A zoom pulse on every beat of a long clip renders slowly: 529 pulses over 3 minutes took 152 s in FFmpeg at
+270x480 (shake on the same stretch took 87 s).
+
+Not verified: a real browser, real footage, a full export job with a zoom pulse, Supabase, Cloudflare.
+
 # Web saving and data (audit of Section 15, round 4)
 
 No migration. Deploy the web app.

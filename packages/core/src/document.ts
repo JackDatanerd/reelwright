@@ -118,8 +118,8 @@ export function parseClip(raw: unknown, i: number): Clip | string {
     const x = raw.fx;
     const when = (v: unknown): v is "beat" | "hit" | undefined => v === undefined || v === "beat" || v === "hit";
     const flag = (v: unknown) => v === undefined || typeof v === "boolean";
-    if (!isRecord(x) || !flag(x.punch) || !flag(x.whip) || !when(x.shake) || !when(x.flash)) return `sequence[${i}].fx is invalid`;
-    const fx = { ...(x.punch ? { punch: true } : {}), ...(x.whip ? { whip: true } : {}), ...(x.shake ? { shake: x.shake as "beat" | "hit" } : {}), ...(x.flash ? { flash: x.flash as "beat" | "hit" } : {}) };
+    if (!isRecord(x) || !flag(x.punch) || !when(x.punchOn) || !flag(x.whip) || !when(x.shake) || !when(x.flash)) return `sequence[${i}].fx is invalid`;
+    const fx = { ...(x.punch ? { punch: true } : {}), ...(x.punchOn && !x.punch ? { punchOn: x.punchOn as "beat" | "hit" } : {}), ...(x.whip ? { whip: true } : {}), ...(x.shake ? { shake: x.shake as "beat" | "hit" } : {}), ...(x.flash ? { flash: x.flash as "beat" | "hit" } : {}) };
     if (Object.keys(fx).length) clip.fx = fx;
   }
   if (raw.cutAt !== undefined) {
@@ -161,11 +161,11 @@ export function parseClip(raw: unknown, i: number): Clip | string {
 
 export function parseOverlay(raw: unknown, i: number): Overlay | string {
   if (!isRecord(raw)) return `overlays[${i}] is not an object`;
-  const { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, fit, fromStart, toEnd } = raw;
+  const { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, fit, fromStart, toEnd, pauses } = raw;
   if (!isId(id) || !isId(clipId) || !isId(firstTokenId) || !isId(lastTokenId) || !isId(assetId)) return `overlays[${i}] has an invalid id`;
   const flag = (v: unknown) => v === undefined || typeof v === "boolean";
-  if (!isMs(srcStartMs) || !flag(fit) || !flag(fromStart) || !flag(toEnd)) return `overlays[${i}] is invalid`;
-  return { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}), ...(fit ? { fit: true as const } : {}) };
+  if (!isMs(srcStartMs) || !flag(fit) || !flag(fromStart) || !flag(toEnd) || !(pauses === undefined || pauses === "in" || pauses === "out" || pauses === "both")) return `overlays[${i}] is invalid`;
+  return { id, clipId, firstTokenId, lastTokenId, assetId, srcStartMs, ...(fromStart ? { fromStart: true as const } : {}), ...(toEnd ? { toEnd: true as const } : {}), ...(pauses ? { pauses: pauses as "in" | "out" | "both" } : {}), ...(fit ? { fit: true as const } : {}) };
 }
 
 /** Session 23. Ranges are checked by validateProject; here the shape, so that nothing unknown is stored. */
@@ -288,7 +288,7 @@ const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: tr
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
 const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, speed: true, fx: true };
-const FX_KEYS: Keys<ClipFx> = { punch: true, whip: true, shake: true, flash: true };
+const FX_KEYS: Keys<ClipFx> = { punch: true, punchOn: true, whip: true, shake: true, flash: true };
 const SPEED_KEYS: Keys<SpeedKey> = { t: true, pct: true };
 const REFRAME_KEYS: Keys<NonNullable<Clip["reframe"]>> = { keys: true };
 const REFRAME_KEY_KEYS: Keys<ReframeKey> = { t: true, x: true, y: true };
@@ -296,7 +296,7 @@ const MUSIC_KEYS: Keys<MusicSettings> = { assetId: true, gainDb: true, duck: tru
 const DUCK_KEYS: Keys<MusicSettings["duck"]> = { on: true, amountDb: true };
 const TRIGGER_KEYS: Keys<NonNullable<MusicSettings["triggers"]>> = { beats: true, hits: true };
 const AUDIO_KEYS: Keys<Part<"audio">> = { loudness: true, denoise: true };
-const OVERLAY_KEYS: Keys<Overlay> = { id: true, clipId: true, firstTokenId: true, lastTokenId: true, assetId: true, srcStartMs: true, fromStart: true, toEnd: true, fit: true };
+const OVERLAY_KEYS: Keys<Overlay> = { id: true, clipId: true, firstTokenId: true, lastTokenId: true, assetId: true, srcStartMs: true, fromStart: true, toEnd: true, pauses: true, fit: true };
 const SFX_KEYS: Keys<Sfx> = { id: true, builtin: true, assetId: true, licence: true, hitMs: true, anchor: true, gainDb: true };
 // Every field of every kind of anchor.
 const ANCHOR_KEYS = { on: true, clipId: true, wordId: true, atMs: true };
@@ -343,6 +343,7 @@ export function unknownFields(raw: unknown): string[] {
     const fx = look(c.fx, FX_KEYS, "sequence.fx.");
     // A word where there is only "on" or "off" today, or a named framing, is a choice this code does not have yet.
     choice(fx.punch, [], "sequence.fx.punch");
+    choice(fx.punchOn, ["beat", "hit"], "sequence.fx.punchOn");
     choice(fx.whip, [], "sequence.fx.whip");
     choice(c.reframe, [], "sequence.reframe");
     choice(fx.shake, ["beat", "hit"], "sequence.fx.shake");

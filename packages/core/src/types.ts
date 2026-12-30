@@ -115,6 +115,8 @@ export interface MusicSettings {
 export interface ClipFx {
   /** Zoomed in for the whole clip. */
   punch?: boolean;
+  /** Punch in on each beat or hit and ease back out (instead of the whole clip). */
+  punchOn?: "beat" | "hit";
   /** Whip-pan from the clip before into this one. */
   whip?: boolean;
   shake?: "beat" | "hit";
@@ -174,6 +176,11 @@ export interface Overlay {
   /** Reaches back to the line's start / on to its end, not just to the word (while no other word is in the way). */
   fromStart?: true;
   toEnd?: true;
+  /**
+   * Set by split and join only: at this end (or both) it also covers the quiet that no word holds: a pause it names
+   * there, or the short silence beside its word.
+   */
+  pauses?: "in" | "out" | "both";
   /** The whole picture with black bars. Absent = fill the frame. */
   fit?: true;
 }

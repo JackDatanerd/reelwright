@@ -572,6 +572,12 @@ function joinPaths(a: readonly ReframeKey[], b: readonly ReframeKey[], first: [n
   return null;
 }
 
+/** A piece that covers the quiet at one end is now told to at another too. */
+const addPause = (was: Overlay["pauses"], end: "in" | "out"): "in" | "out" | "both" => (was === undefined || was === end ? end : "both");
+
+/** How much more or less B-roll time a join may show: the silence between two lines with no token of its own. */
+const JOIN_SLACK_MS = 250;
+
 /** For each word of these lines that has B-roll: the video it shows and the moment of it. */
 function brollByWord(p: Project, tm: TimeMap, clipIds: readonly string[]): Map<string, { assetId: string; ms: number }> {
   const spans = overlaySpans(p, tm);
@@ -628,7 +634,7 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
   const last = p.tokens.findIndex((t) => t.id === x.lastTokenId);
   if (y.assetId !== x.assetId || p.tokens[last + 1]?.id !== y.firstTokenId) return same(p, "not_continuous");
   if (!sameSpeed(x.speed, y.speed)) return same(p, "different_speed");
-  const effects = (c: Clip) => JSON.stringify([c.fx?.punch === true, c.fx?.shake ?? null, c.fx?.flash ?? null]);
+  const effects = (c: Clip) => JSON.stringify([c.fx?.punch === true, c.fx?.punchOn ?? null, c.fx?.shake ?? null, c.fx?.flash ?? null]);
   if (effects(x) !== effects(y)) return same(p, "different_effects");
 
   const next: Clip = withoutKeys({ ...x, lastTokenId: y.lastTokenId, removed: [...x.removed, ...y.removed] }, ["spanEnd", "tightened", "cutAt", "reframe", "reframeAt"]);
@@ -678,7 +684,7 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
       overlays = overlays.filter((o) => o.id !== right.id).map((o) => {
         if (o.id !== left.id) return o;
         const { toEnd: _t, ...rest } = o;
-        return { ...rest, lastTokenId: right.lastTokenId, ...(right.toEnd ? { toEnd: true as const } : {}) };
+        return { ...rest, lastTokenId: right.lastTokenId, ...(right.toEnd ? { toEnd: true as const } : {}), ...(right.pauses === "out" || right.pauses === "both" ? { pauses: addPause(rest.pauses, "out") } : {}) };
       });
     }
   }
@@ -695,20 +701,47 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
   // B-roll marked as reaching the end of the first line, or the start of the second, would now reach the far end of the
   // joined one. Where that moves it, the mark at the old line edge is taken off and the piece holds to its own words.
   const was = brollByWord(p, tm, [x.id, y.id]);
+  const shown = (project: Project, map: TimeMap, ids: readonly string[]) => overlaySpans(project, map).reduce((sum, s) => sum + (ids.includes(s.clipId) ? s.end - s.start : 0), 0);
+  const covered = shown(p, tm, [x.id, y.id]);
+  // The pauses at the old line edge: a piece that showed over one keeps it by being anchored to it.
+  const free = (id: string, from: number, to: number) => !overlays.some((o) => o.id !== id && o.clipId === x.id && index.get(o.firstTokenId)! <= to && index.get(o.lastTokenId)! >= from);
   const inner = overlays.map((o) => {
     const own = list.find((l) => l.id === o.id);
-    if (own?.clipId === x.id && o.lastTokenId === own.lastTokenId && o.toEnd) { const { toEnd: _t, ...rest } = o; return rest; }
-    if (own?.clipId === y.id && o.fromStart) { const { fromStart: _f, ...rest } = o; return rest; }
+    const span = spans.find((s) => s.id === o.id);
+    if (own?.clipId === x.id && o.lastTokenId === own.lastTokenId && o.toEnd) {
+      const { toEnd: _t, ...rest } = o;
+      const from = index.get(o.lastTokenId)! + 1;
+      const closing = (from > last || silent(from, last + 1, x)) && span?.end === tm.clipEnd(x.id) && free(o.id, from, last);
+      return closing ? { ...rest, lastTokenId: x.lastTokenId, pauses: addPause(rest.pauses, "out") } : rest;
+    }
+    if (own?.clipId === y.id && o.fromStart) {
+      const { fromStart: _f, ...rest } = o;
+      const to = index.get(o.firstTokenId)! - 1;
+      const leading = (to <= last || silent(last + 1, to + 1, y)) && span?.start === tm.clipStart(y.id) && free(o.id, last + 1, to);
+      return leading ? { ...rest, firstTokenId: y.firstTokenId, pauses: addPause(rest.pauses, "in") } : rest;
+    }
     return o;
   });
-  for (const attempt of [overlays, inner]) {
+  // The same without the new marks, for when there was nothing at the line edge for them to cover.
+  const plain = inner.map((o, i) => (o === overlays[i] ? o : (({ pauses: _p, ...rest }) => ({ ...rest, firstTokenId: overlays[i]!.firstTokenId, lastTokenId: overlays[i]!.lastTokenId, ...(overlays[i]!.pauses ? { pauses: overlays[i]!.pauses } : {}) }))(o)));
+  // Of these, the one that shows nearest to as long as before; losing B-roll counts double.
+  let best: { project: Project; cost: number } | null = null;
+  for (const attempt of [overlays, inner, plain]) {
     const project = withOverlays(joined, attempt);
-    const is = brollByWord(project, createTimeMap(project), [x.id]);
+    const map = createTimeMap(project);
+    const is = brollByWord(project, map, [x.id]);
     // A frame or so of difference comes from padding, not from another picture.
     const moved = was.size !== is.size || [...was].some(([id, w]) => { const n = is.get(id); return !n || n.assetId !== w.assetId || Math.abs(n.ms - w.ms) > 40; });
-    if (moved) continue;
-    assertValidProject(project);
-    return { project, changed: true };
+    // Nor may it spread over, or drop off, a stretch with no words in it. Joining itself brings back up to a short
+    // silence between the two lines.
+    const more = shown(project, map, [x.id]) - covered;
+    if (moved || Math.abs(more) > JOIN_SLACK_MS) continue;
+    const cost = more < 0 ? -2 * more : more;
+    if (!best || cost < best.cost) best = { project, cost };
+  }
+  if (best) {
+    assertValidProject(best.project);
+    return { project: best.project, changed: true };
   }
   return same(p, "broll_would_change");
 }

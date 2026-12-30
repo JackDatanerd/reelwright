@@ -4,7 +4,7 @@
 import { FX, type Clip, type FxSpan, type Project } from "@reelwright/core";
 import type { BeatState } from "../../lib/beats";
 
-export interface FxChange { punch?: boolean; whip?: boolean; shake?: "beat" | "hit" | null; flash?: "beat" | "hit" | null }
+export interface FxChange { punch?: boolean; punchOn?: "beat" | "hit" | null; whip?: boolean; shake?: "beat" | "hit" | null; flash?: "beat" | "hit" | null }
 
 export interface EffectsPanelProps {
   project: Project;
@@ -25,9 +25,9 @@ export function EffectsPanel({ project, clip, label, span, beats, missing, disab
   if (!clip) return <p className="muted">Select a clip on the timeline.</p>;
   const first = atStart ?? project.sequence[0]?.id === clip.id;
   const answered = beats.kind === "ready" || beats.kind === "none";
-  const when = (kind: "shake" | "flash", name: string) => {
+  const when = (kind: "punchOn" | "shake" | "flash", name: string) => {
     const value = clip.fx?.[kind] ?? "";
-    const fires = span?.[kind]?.length ?? 0;
+    const fires = span?.[kind === "punchOn" ? "punches" : kind]?.length ?? 0;
     return (
       <div className="field">
         <label htmlFor={`fx-${kind}`}>{name}</label>
@@ -46,6 +46,7 @@ export function EffectsPanel({ project, clip, label, span, beats, missing, disab
       <label className="check"><input type="checkbox" checked={clip.fx?.punch === true} disabled={disabled} onChange={(e) => change(clip.id, { punch: e.currentTarget.checked })} /> Punch in ({Math.round((FX.punchZoom - 1) * 100)}% closer)</label>
       <label className="check"><input type="checkbox" checked={clip.fx?.whip === true && !first} disabled={disabled || first} onChange={(e) => change(clip.id, { whip: e.currentTarget.checked })} /> Whip-pan into this clip</label>
       {first && <p className="muted">The first clip has nothing to whip from.</p>}
+      {when("punchOn", "Zoom pulse")}
       {when("shake", "Shake")}
       {when("flash", "Glow flash")}
       {!project.music && <p className="muted">Add music to fire effects on its beats or hits.</p>}
@@ -53,7 +54,7 @@ export function EffectsPanel({ project, clip, label, span, beats, missing, disab
       {project.music && beats.kind === "error" && <p className="muted">The track could not be read, so it has no beats or hits.</p>}
       {project.music && missing && (
         <>
-          <p className="warn" role="status">The music changed, so shake and flash have no times yet.</p>
+          <p className="warn" role="status">The music changed, so effects on its beats and hits have no times yet.</p>
           <button className="secondary" disabled={disabled || !answered} onClick={useTrackTimes}>Use this track's beats and hits</button>
         </>
       )}

@@ -304,13 +304,13 @@ function parsePlanFx(raw: unknown, total: number): FxSpan[] | string {
     const span: FxSpan = { start: s.start, end: s.end };
     if (s.punch === true) span.punch = true;
     if (s.whip === true) span.whip = true;
-    for (const key of ["shake", "flash"] as const) {
+    for (const key of ["punches", "shake", "flash"] as const) {
       const v = s[key];
       if (v === undefined) continue;
-      if (!Array.isArray(v) || (triggers += v.length) > 2 * TRIGGER_LIMIT || !v.every((t, k) => isMs(t) && t >= (s.start as number) && t < (s.end as number) && (k === 0 || t > (v[k - 1] as number)))) return `fx[${i}].${key} is invalid`;
+      if (!Array.isArray(v) || (triggers += v.length) > 3 * TRIGGER_LIMIT || !v.every((t, k) => isMs(t) && t >= (s.start as number) && t < (s.end as number) && (k === 0 || t > (v[k - 1] as number)))) return `fx[${i}].${key} is invalid`;
       span[key] = [...(v as number[])];
     }
-    for (const [key, lasts] of [["shakeFrom", FX.shakeMs], ["flashFrom", FX.flashMs]] as const) {
+    for (const [key, lasts] of [["punchFrom", FX.punchMs], ["shakeFrom", FX.shakeMs], ["flashFrom", FX.flashMs]] as const) {
       const v = s[key];
       if (v === undefined) continue;
       if (!isMs(v) || v >= (s.start as number) || (s.start as number) - v >= lasts) return `fx[${i}].${key} is invalid`;

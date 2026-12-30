@@ -123,6 +123,11 @@ function nudgeables(p: Project): Nudgeable[] {
   const clips = new Map(p.sequence.map((c) => [c.id, c]));
   const out: Nudgeable[] = [];
   const name = cutNames(p);
+  /** The furthest the piece could be nudged to. */
+  const hiOf = (clipId: string, from: number, to: number): number | null => {
+    const mark = cutMark(p, clipId, from, to);
+    return mark ? cutBounds(p, mark).hi : null;
+  };
   for (let i = 0; i + 1 < tm.segments.length; i++) {
     const a = tm.segments[i]!, b = tm.segments[i + 1]!;
     if (a.assetId === b.assetId && a.srcEnd === b.srcStart) continue;
@@ -137,7 +142,8 @@ function nudgeables(p: Project): Nudgeable[] {
       ...(within ? { nextStart: b.srcStart } : {}),
       // As cutsOf counts: source that runs straight on is no cut, whatever the speeds either side.
       ...(a.assetId === b.assetId ? { joinsAt: b.srcStart } : {}),
-      reaches: !within && (clips.get(a.clipId)!.spanEnd !== undefined || clips.get(b.clipId)!.spanStart !== undefined),
+      // A nudge may also run into the next line's own start, and then the time map ends this one there.
+      reaches: !within && (clips.get(a.clipId)!.spanEnd !== undefined || clips.get(b.clipId)!.spanStart !== undefined || (a.assetId === b.assetId && b.srcStart >= a.srcEnd && b.srcStart < (hiOf(a.clipId, a.srcStart, a.srcEnd) ?? 0))),
     });
   }
   return out;
@@ -238,7 +244,8 @@ export function suggestBeatCuts(p: Project, beats: readonly number[], skip: Read
   const before = projectBeatSync(p, beats);
   const cuts = nudgeables(p);
   const words = wordsOf(p);
-  const run = (skipped: ReadonlySet<string>): BeatPlan => {
+  // `onlyGains`: leave a cut alone unless moving it puts more cuts on a beat than before the move.
+  const run = (skipped: ReadonlySet<string>, onlyGains: boolean): BeatPlan => {
     let cur = p;
     // The cuts of `cur`: a nudge lengthens or shortens one piece, so every later cut moves by that much.
     let now = cuts.map((c) => ({ ...c }));
@@ -250,8 +257,14 @@ export function suggestBeatCuts(p: Project, beats: readonly number[], skip: Read
       if ("note" in v) continue;
       const id = `${c.clipId}:${c.wordId}`;
       const chosen = !skipped.has(id);
+      const next = withNudge(cur, c.clipId, c.wordId, v.end);
+      if (onlyGains) {
+        const count = (times: readonly number[]) => times.filter((t) => onBeat(beats, t)).length;
+        const delta = v.beat - c.at;
+        const then = c.reaches ? nudgeables(next).map((x) => x.at) : now.map((x, j) => (j >= k ? x.at + delta : x.at));
+        if (count(then) <= count(now.map((x) => x.at))) continue;
+      }
       if (chosen) {
-        const next = withNudge(cur, c.clipId, c.wordId, v.end);
         if (c.reaches) {
           // The neighbour is re-fitted, so read the cuts again (judge has checked this one lands).
           cur = next; now = nudgeables(next);
@@ -269,28 +282,60 @@ export function suggestBeatCuts(p: Project, beats: readonly number[], skip: Read
     const project = cur === p ? p : { ...cur, version: p.version + 1 };
     return { suggestions, project, before, after: cur === p ? before : projectBeatSync(project, beats) };
   };
-  const all = run(new Set());
+  // Moving every cut in turn is usually best, but one move can push later cuts off their beats; then moving only the
+  // cuts that gain does better.
+  const every = run(new Set(), false), gains = run(new Set(), true);
+  const onlyGains = gains.after.onBeat > every.after.onBeat;
+  const all = onlyGains ? gains : every;
   if (all.after.onBeat <= before.onBeat) return { suggestions: [], project: p, before, after: before };
-  return skip.size === 0 ? all : run(skip);
+  return skip.size === 0 ? all : run(skip, onlyGains);
 }
 
 export type LoopUnit = "beat" | "four";
 
+/** A track that repeats under the video: where in it the video starts, and how long one pass is. */
+export interface Repeat { startMs: number; loopMs: number }
+
+/** The first and last beat of the pass of the track that beat `i` is in. */
+function passOf(beats: readonly number[], i: number, repeat: Repeat | null): [number, number] {
+  if (!repeat || repeat.loopMs < 1000) return [0, beats.length - 1];
+  const of = (t: number) => Math.floor((t + repeat.startMs) / repeat.loopMs);
+  let first = i, last = i;
+  while (first > 0 && of(beats[first - 1]!) === of(beats[i]!)) first--;
+  while (last + 1 < beats.length && of(beats[last + 1]!) === of(beats[i]!)) last++;
+  return [first, last];
+}
+
+/**
+ * The number beat `i` has for counting bars. On a track that repeats, the count starts over with the music: a beat has
+ * the number of the same beat of the first pass, found from the end of its pass (the first may begin part way in).
+ */
+export function barIndex(beats: readonly number[], i: number, repeat: Repeat | null = null): number {
+  const [first, last] = passOf(beats, i, repeat);
+  return first === 0 ? i : passOf(beats, 0, repeat)[1] - (last - i);
+}
+
 /**
  * The stretch Loop beat repeats around `ms`: the beat, or the bar of four. `bar` is the index (0 to 3) of the first beat
- * that starts a bar. The last beat of the track is included, lasting as long as the one before it.
+ * that starts a bar. The beats before it, and those left over where a repeating track starts again, are a short bar of
+ * their own. The last beat of the track is included, lasting as long as the one before it.
  */
-export function loopRange(beats: readonly number[], ms: number, unit: LoopUnit, durationMs: number, bar = 0): { start: number; end: number } | null {
+export function loopRange(beats: readonly number[], ms: number, unit: LoopUnit, durationMs: number, bar = 0, repeat: Repeat | null = null): { start: number; end: number } | null {
   if (beats.length < 2) return null;
   let i = 0;
   while (i + 1 < beats.length && beats[i + 1]! <= ms) i++;
-  const size = unit === "beat" ? 1 : 4;
-  const shift = unit === "beat" ? 0 : ((bar % 4) + 4) % 4;
-  const from = Math.max(0, Math.floor((i - shift) / size) * size + shift);
+  let from = i, to = i + 1;
+  if (unit === "four") {
+    const [first, last] = passOf(beats, i, repeat);
+    const v = barIndex(beats, i, repeat);
+    const shift = ((bar % 4) + 4) % 4;
+    const down = i - (v - (Math.floor((v - shift) / 4) * 4 + shift));
+    from = Math.max(first, down);
+    to = Math.min(last + 1, down + 4);
+  }
   const start = beats[from]!;
   // The last beat of the track has no beat after it: it lasts as long as the one before.
-  const last = beats.length - 1;
-  const end = Math.min(durationMs, beats[from + size] ?? beats[last]! * 2 - beats[last - 1]!);
+  const end = Math.min(durationMs, beats[to] ?? beats[beats.length - 1]! * 2 - beats[beats.length - 2]!);
   return end - start >= 100 ? { start, end } : null;
 }
 

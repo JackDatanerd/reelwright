@@ -31,6 +31,12 @@ describe("effects panel", () => {
     expect((screen.getByLabelText("Shake") as HTMLSelectElement).disabled).toBe(true);
     screen.getByText("Add music to fire effects on its beats or hits.");
   });
+  it("offers a zoom pulse on the music's beats or hits", () => {
+    const withMusic = { ...project, music: { assetId: "m", gainDb: -12, duck: { on: true, amountDb: 9 } } };
+    const props = panel({ project: withMusic, beats: { kind: "none", hits: [100] } });
+    fireEvent.change(screen.getByLabelText("Zoom pulse"), { target: { value: "hit" } });
+    expect(props.change).toHaveBeenLastCalledWith("c2", { punchOn: "hit" });
+  });
   it("cannot whip into the first clip", () => {
     panel({ clip: project.sequence[0] as Clip });
     expect((screen.getByLabelText("Whip-pan into this clip") as HTMLInputElement).disabled).toBe(true);

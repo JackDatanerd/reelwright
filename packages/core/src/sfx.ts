@@ -299,21 +299,34 @@ export function splitSfx(before: Project, after: Project, clip: Clip, k: number,
   });
 }
 
-/** "Use this line again": the copy's cuts get the same sounds, as far as the project has room. */
-export function copySfx(p: Project, clipId: string, newId: string): Project {
-  const list = p.sfx ?? [];
+/**
+ * "Use this line again": the copy's cuts get the same sounds, as far as the project has room. `after` already holds the
+ * copy. A sound on a line with no word of its own is named by a word of the line before, so it is matched by where the
+ * cut falls in the source, and named by the copy's own cut.
+ */
+export function copySfx(before: Project, after: Project, clipId: string, newId: string): Project {
+  const list = before.sfx ?? [];
+  if (!list.some((s) => s.anchor.on === "cut" && s.anchor.clipId === clipId)) return after;
   const used = new Set(list.map((s) => s.id));
-  const clip = p.sequence.find((c) => c.id === clipId);
-  const index = new Map(p.tokens.map((t, i) => [t.id, i]));
+  const was = cutsOf(createTimeMap(before), before);
+  const is = cutsOf(createTimeMap(after), after);
+  const clip = before.sequence.find((c) => c.id === clipId);
+  const index = new Map(before.tokens.map((t, i) => [t.id, i]));
   const own = (word: string) => clip !== undefined && index.get(word)! >= index.get(clip.firstTokenId)! && index.get(word)! <= index.get(clip.lastTokenId)!;
   const copies: Sfx[] = [];
   for (const s of list) {
-    if (s.anchor.on !== "cut" || s.anchor.clipId !== clipId || !own(s.anchor.wordId) || list.length + copies.length >= MAX_SFX) continue;
+    if (s.anchor.on !== "cut" || s.anchor.clipId !== clipId || list.length + copies.length >= MAX_SFX) continue;
+    let wordId: string | null = s.anchor.wordId;
+    if (!own(wordId)) {
+      const old = was.find((c) => c.clipId === clipId && c.anchor === wordId);
+      wordId = (old && is.find((c) => c.clipId === newId && c.srcEnd === old.srcEnd)?.anchor) ?? null;
+    }
+    if (wordId === null) continue;
     const id = freeId(used);
     used.add(id);
-    copies.push({ ...s, id, anchor: { ...s.anchor, clipId: newId } });
+    copies.push({ ...s, id, anchor: { ...s.anchor, clipId: newId, wordId } });
   }
-  return copies.length ? withSfx(p, [...list, ...copies]) : p;
+  return copies.length ? withSfx(after, [...list, ...copies]) : after;
 }
 
 /** What is wrong with the sound effects of a project. A mark that is gone is not wrong: the sound is just not played. */

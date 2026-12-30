@@ -104,6 +104,17 @@ describe("edits this browser kept", () => {
     expect(lastPut!.document.project.tokens).toEqual([]);
   });
 
+  it("keeps a copy that could only be restored in part, since its download cannot be confirmed", async () => {
+    const d = mine();
+    localStorage.setItem("rw-recovery:p", JSON.stringify({ base: null, at: Date.now(), document: { ...d, project: { ...d.project, brand: { colors: { text: "red" } } } } }));
+    URL.createObjectURL = () => "blob:x";
+    URL.revokeObjectURL = () => {};
+    await editor();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore them" }));
+    await waitFor(() => expect(lastPut?.document.project.captionStyle).toMatchObject({ templateId: "kinetic-pop" }), { timeout: 4000 });
+    expect(localStorage.getItem("rw-recovery:p")).not.toBeNull();
+  });
+
   it("keeps the offer's copy while other saves succeed, and drops it on Discard", async () => {
     keep();
     await editor();

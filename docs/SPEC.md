@@ -173,7 +173,7 @@ publish"). Reelwright is a personal tool: it prepares a post and the owner posts
 YouTube. It never posts, uploads or schedules, and holds no platform account or token. The screen has: a
 TikTok / Reels / Shorts switch; the 9:16 export, the same file for all three; a cover frame taken from the
 finished video, with an optional title, downloaded as JPG; title, caption and hashtags with copy buttons;
-checks before posting for the chosen app (its safe zone, length and text limits); download, and the device's
+checks before posting for the chosen app (its safe zone, length and text limits, and late cuts); download, and the device's
 share sheet where the browser can share a video. The post details are saved in Project.publish, are shared
 by the three apps and never change the video. TikTok and Reels copy the first five hashtags and say which
 are left out. Shorts copies the title and the description separately.

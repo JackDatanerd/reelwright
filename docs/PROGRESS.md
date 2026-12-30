@@ -1,3 +1,21 @@
+# Web saving and data (audit of Section 15, round 4)
+
+No migration. Deploy the web app.
+
+Fixed: signing out or deleting the account did not stick when another tab had unsaved edits (it wrote its browser copy
+back); a 403 or similar from a firewall or proxy stopped autosave for good; a long cover title could be split inside an
+emoji or between a letter and its vowel sign; large browser copies stayed unreachable until reload once the browser
+dropped its database.
+
+Changed, TELL ME IF NOT WANTED: "Before you post" now checks late cuts; a copy that could only be restored in part stays
+in the browser until it is discarded, so it is offered again next time.
+
+Run here: type checks of every package, web and renderer unit tests, web build.
+
+Not verified: browser tests, any live service, a real iPhone.
+
+This was round 4 of Section 15. Round 5 is the last before the section is frozen.
+
 # Background jobs (audit of Section 4, round 4)
 
 Run `20270116000100_background_jobs_round4.sql` FIRST, then deploy the API Worker and the web app. No media-worker change.

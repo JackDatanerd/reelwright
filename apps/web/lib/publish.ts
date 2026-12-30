@@ -1,8 +1,9 @@
 // Session 26 and 26b: what the "Export for posting" screen works out. No React, so it can be tested alone.
 import {brandedStyle, blankEndCardMs, endCardMs, 
-  PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, suggestCleanup,
+  PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, lateCuts, suggestCleanup,
   type Check, type ExportLoudness, type Ratio, type PostPlatform, type Project, type Publish,
 } from "@reelwright/core";
+import { graphemes } from "@reelwright/renderer";
 import { fontList, captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { projectMissingLetters } from "./letters";
@@ -40,10 +41,12 @@ export function postProjectChecks(project: Project, platform: PostPlatform): Che
   const captions = deriveCaptions(project, captionOptionsOf(template));
   const worst = worstBlock(makeMeasure(template), captions, { width: 1080, height: 1920 }, template);
   const left = suggestCleanup(project);
+  const timeMap = createTimeMap(project);
   return preflight({
     fillersLeft: left.filter((x) => x.kind === "filler").length,
     pausesLeft: left.filter((x) => x.kind === "pause").length,
-    durationMs: createTimeMap(project).duration + endCardMs(project),
+    durationMs: timeMap.duration + endCardMs(project),
+    lateCuts: lateCuts(project, timeMap),
     blankEndCardMs: blankEndCardMs(project.brand),
     platforms: [{ id: zone.id, label: zone.label, maxSeconds: zone.maxSeconds ?? null, captionsTouch: worst ? touchesZone(zone, ownBox(template), worst, template) : null }],
     captionsCut: worst?.broken === true,
@@ -108,7 +111,7 @@ export function breakWords(measure: (s: string) => number, title: string, maxWid
   return title.trim().split(/\s+/).filter(Boolean).map((word) => {
     if (measure(word) <= maxWidth) return word;
     const pieces: string[] = [""];
-    for (const ch of word) {
+    for (const ch of graphemes(word)) { // never a letter from its vowel signs, or an emoji apart
       const last = pieces[pieces.length - 1]!;
       if (last && measure(last + ch) > maxWidth) pieces.push(ch); else pieces[pieces.length - 1] = last + ch;
     }
@@ -140,7 +143,7 @@ export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, fam
   // Too long even at the smallest size: say that there is more, rather than stopping mid-sentence.
   if (lines.length > COVER.maxLines) {
     let last = lines[COVER.maxLines - 1]!;
-    while (last && ctx.measureText(`${last}…`).width > COVER.width) last = [...last].slice(0, -1).join("");
+    while (last && ctx.measureText(`${last}…`).width > COVER.width) last = graphemes(last).slice(0, -1).join("");
     lines = [...lines.slice(0, COVER.maxLines - 1), `${last.trimEnd()}…`];
   }
   lines.forEach((l, i) => {

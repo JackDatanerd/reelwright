@@ -18,7 +18,8 @@ import {
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, goneText, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
-import { dropRecovery, keepRecovery, readRecoveries, type Recovery } from "../../lib/recovery";
+import { dropRecovery, hasLeft, keepRecovery, readRecoveries, type Recovery } from "../../lib/recovery";
+import { supabase } from "../../lib/supabase";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { PostScreen } from "./post-screen";
 import { exportIsStale } from "../../lib/publish";
@@ -191,6 +192,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // The clip picked on the timeline (Delete removes it).
   const [clipPick, setClipPick] = useState<string | null>(null);
   const saver = useRef<ReturnType<typeof createSaver> | null>(null);
+  const owner = useRef<string | null>(null); // who is editing: no browser copy is written once they have signed out
+  useEffect(() => { void Promise.resolve().then(() => supabase().auth.getSession()).then((r) => { owner.current = r.data.session?.user.id ?? null; }).catch(() => {}); }, []);
   const path = `/api/projects/${projectId}/document`;
 
   // Edits this browser kept because the server never got them, offered one at a time until restored or discarded.
@@ -219,7 +222,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         setLoadError("");
         setRecoveries(found);
         saver.current = createSaver(d.saved, (body) => api(path, { method: "PUT", body, timeoutMs: SAVE_TIMEOUT_MS, sized: true }), setSave, undefined, undefined,
-          (unsaved, base) => void keepRecovery(projectId, slot.current, unsaved, base).then((kept) => setNoCopy(!kept)));
+          (unsaved, base) => void keepRecovery(projectId, slot.current, unsaved, base, Date.now(), owner.current).then((kept) => setNoCopy(!kept)));
         setHistory(createHistory(d.project));
       } catch (e) {
         if (!live) return;
@@ -554,13 +557,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const h = histRef.current;
     if (!h) return;
     const { project, removed } = withoutMissingAssets(offer.project!, new Set(existing));
-    // The repair leaves something out, and the copy it came from is about to go: the person gets the whole of it.
+    // The repair leaves something out: the person gets the whole of it. A page cannot tell whether a download was
+    // saved, so the browser's copy stays too, until it is discarded.
     if (offer.lost.length) downloadRecovery(offer);
     if (removed) setNote(`Restored. ${removed === 1 ? "A file it used has" : `${removed} files it used have`} been deleted since, so what used ${removed === 1 ? "it" : "them"} was left out.`);
     setRecoveries((list) => list.filter((x) => x.key !== offer.key)); setPick(null); setClipPick(null); setMsg("");
     // The old copy goes only once these edits are held under this editor's own name, or the tab could close between.
-    // One too large to save stays: an Undo here would otherwise write over the only copy, and Redo could not return it.
-    void keepRecovery(projectId, slot.current, project, offer.base).then((kept) => { if (kept && !offer.tooLarge) void dropRecovery(offer.key); });
+    // One too large to save stays as well: an Undo here would otherwise write over the only copy, and Redo could not
+    // return it.
+    void keepRecovery(projectId, slot.current, project, offer.base, Date.now(), owner.current).then((kept) => { if (kept && !offer.tooLarge && !offer.lost.length) void dropRecovery(offer.key); });
     commitNext(h, project);
     setTranscriptTry((n) => n + 1); // a transcript newer than the copy joins it again
   };
@@ -1548,14 +1553,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             {!recovery.project ? <> They cannot be opened here. <button onClick={() => downloadRecovery(recovery)}>Download them</button></>
               : <>
                 {recovery.tooLarge && " They are more than a project can hold: after restoring, remove a video's script so they can be saved."}
-                {recovery.lost.length > 0 && ` They can only be restored in part. Left out: ${recovery.lost.join(", ")}. The whole copy is downloaded when you restore.`}
+                {recovery.lost.length > 0 && ` They can only be restored in part. Left out: ${recovery.lost.join(", ")}. The whole copy is downloaded when you restore, and stays in this browser until you discard it.`}
                 {recovery.base !== (saver.current?.version() ?? null) && " The project has been changed since; restoring replaces those changes (Undo brings them back)."}
                 {" "}<button onClick={() => void restoreRecovery()}>Restore them</button>
                 {recovery.lost.length > 0 && <>{" "}<button className="secondary" onClick={() => downloadRecovery(recovery)}>Download them</button></>}
               </>}
             {" "}<button className="secondary" onClick={() => settle(recovery)}>Discard</button>
           </p>}
-          {noCopy && save !== "saved" && <p className="error status-line" role="alert">This browser has no room for a copy of your unsaved edits. Keep this tab open until they are saved.</p>}
+          {noCopy && save !== "saved" && <p className="error status-line" role="alert">{hasLeft(owner.current) ? "You signed out, so this browser keeps no copy of your unsaved edits. Keep this tab open and sign in again to save them." : "This browser has no room for a copy of your unsaved edits. Keep this tab open until they are saved."}</p>}
           {transcriptProblem && <p className="error status-line" role="alert">A transcript could not be loaded. {transcriptProblem} <button className="secondary" onClick={() => { setTranscriptProblem(""); setTranscriptTry((n) => n + 1); }}>Load it again</button></p>}
           {shown && <p className="error status-line" role="alert">{shown}{shown === FONT_TEXT && <> <button className="secondary" onClick={font.retry}>Try the font again</button></>}</p>}
           {note && <p className="muted status-line" role="status">{note}</p>}

@@ -37,7 +37,7 @@ export default function Home() {
   return (
     <main className="page">
       <div className="row"><h1>Reelwright</h1><span style={{ flex: 1 }} /><ThemeSwitch /></div>
-      {session ? <Projects email={session.user.email ?? ""} />
+      {session ? <Projects userId={session.user.id} email={session.user.email ?? ""} />
         : unreachable ? <p className="error" role="alert">Sign-in cannot be reached. Check your connection; this page tries again when it returns.</p>
         : <SignIn linkProblem={linkProblem} answered={() => setLinkProblem("")} />}
     </main>
@@ -99,7 +99,7 @@ function SignIn({ linkProblem, answered }: { linkProblem: string; answered: () =
   );
 }
 
-function Projects({ email }: { email: string }) {
+function Projects({ userId, email }: { userId: string; email: string }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [name, setName] = useState("");
   const [err, setErr] = useState("");
@@ -130,8 +130,9 @@ function Projects({ email }: { email: string }) {
     if (!window.confirm("Delete your account with every project, clip and export? This cannot be undone.")) return;
     try {
       await api("/api/account", { method: "DELETE", body: { confirm: "delete" } });
-      await clearRecoveries();
+      // Signed out first: a tab that still saw the session would take the mark away again.
       await supabase().auth.signOut({ scope: "local" });
+      await clearRecoveries(userId);
     } catch (e) { setErr(explain(e instanceof ApiError ? e.code : "network")); }
   }
   async function signOut() {
@@ -145,7 +146,7 @@ function Projects({ email }: { email: string }) {
     const left = await auth.getSession().then((r) => !!r.data.session || !!r.error, () => true);
     // Nothing is deleted while the person is still signed in.
     if (left) { setLeaving(false); setErr("Could not sign out. Check your connection and try again."); return; }
-    await clearRecoveries();
+    await clearRecoveries(userId);
   }
   return (
     <>

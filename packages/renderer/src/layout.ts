@@ -124,7 +124,8 @@ function cutToFit(measure: Measure, text: string, px: number, max: number): stri
   if (piece !== "") out.push(piece);
   return out;
 }
-function graphemes(text: string): string[] {
+/** A string as the characters a reader sees. */
+export function graphemes(text: string): string[] {
   return Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (s) => s.segment);
 }
 

@@ -88,13 +88,16 @@ export function createSaver(saved: number | null, put: Put, onState: (s: SaveSta
     } catch (e) {
       failing = true;
       const status = (e as { status?: number }).status ?? 0;
-      if (REFUSED.has(status)) {
+      // "error" is what api.ts says when a refusal carries no code of our server's: a firewall or a proxy said it, and
+      // that is no verdict on the document. (413 means too large whoever says it.)
+      const foreign = (e as { code?: string }).code === "error" && status >= 400 && status < 500 && status !== 413;
+      if (!foreign && REFUSED.has(status)) {
         unconfirmed = null;
         refused = project;
         refusal = (e as { code?: string }).code ?? "invalid_document";
         set("rejected");
         if (latest !== project) arm(delayMs);
-      } else if (status === 409 || (status >= 400 && status < 500 && !TRY_AGAIN.has(status))) {
+      } else if (!foreign && (status === 409 || (status >= 400 && status < 500 && !TRY_AGAIN.has(status)))) {
         stopped = true;
         set(status === 409 ? "conflict" : "rejected");
       } else {

@@ -261,7 +261,7 @@ describe("the helpers", () => {
     const loud = { v: 1 as const, silent: false as const, integratedLufs: -14, truePeakDb: -2, lra: 4, targetLufs: -14, targetPeakDb: -1.5 };
     const p = base();
     const by = (video: "current" | "stale") => new Map(postChecks({ platform: "tiktok", fromProject: postProjectChecks(p, "tiktok"), publish: { title: "", caption: "x".repeat(2199), hashtags: ["ab"] }, video, loudness: loud }).map((c) => [c.id, c.status]));
-    expect([...by("current").keys()]).toEqual(["video", "text", "fillers", "pauses", "zone-tiktok", "length-tiktok", "loudness"]);
+    expect([...by("current").keys()]).toEqual(["video", "text", "fillers", "pauses", "late-cuts", "zone-tiktok", "length-tiktok", "loudness"]);
     expect(by("current").get("loudness")).toBe("pass");
     expect(by("stale").get("loudness")).toBe("unknown");
     expect(by("current").get("text")).toBe("fail"); // caption + hashtags are over together

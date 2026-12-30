@@ -7,6 +7,16 @@
 import { parseDocument, salvageDocument, serializeDocument, unknownFields, type Project } from "@reelwright/core";
 
 const PREFIX = "rw-recovery:";
+// Set when a person signs out here or deletes their account, until they sign in again. An editor still open in another
+// tab holds their work in memory and would otherwise write the copy straight back. A sign-in that merely expired sets
+// nothing: those edits must be kept.
+const LEFT = "rw-left:";
+export function hasLeft(owner: string | null | undefined): boolean {
+  try { return !!owner && localStorage.getItem(LEFT + owner) !== null; } catch { return false; }
+}
+export function signedIn(owner: string): void {
+  try { localStorage.removeItem(LEFT + owner); } catch { /* no storage */ }
+}
 
 export interface Recovery {
   /** Where it is stored: hand it to `dropRecovery` once it has been dealt with. */
@@ -35,18 +45,24 @@ function indexedStore(): BigStore | null {
     const r = indexedDB.open("reelwright", 1);
     const slow = setTimeout(() => reject(new Error("idb_slow")), 3000); // never hold up opening the editor
     r.onupgradeneeded = () => r.result.createObjectStore("recovery");
-    r.onsuccess = () => { clearTimeout(slow); r.result.onversionchange = () => r.result.close(); resolve(r.result); };
+    r.onsuccess = () => {
+      clearTimeout(slow);
+      r.result.onversionchange = () => { opened = null; r.result.close(); };
+      r.result.onclose = () => { opened = null; }; // the browser dropped it
+      resolve(r.result);
+    };
     r.onerror = () => { clearTimeout(slow); reject(r.error); };
   }).catch((e: unknown) => { opened = null; throw e; });
   const run = async <T>(mode: IDBTransactionMode, ask: (s: IDBObjectStore) => () => T): Promise<T> => {
-    const db = await open();
+    const begin = async () => (await open()).transaction("recovery", mode);
+    // A connection the browser has lost without saying so fails here: open it again, once.
+    const tx = await begin().catch(() => { opened = null; return begin(); });
     return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction("recovery", mode);
       const result = ask(tx.objectStore("recovery"));
       // A browser store that never answers must not leave the editor, or signing out, waiting for ever.
       const slow = setTimeout(() => { reject(new Error("idb_slow")); try { tx.abort(); } catch { /* already over */ } }, 10_000);
       tx.oncomplete = () => { clearTimeout(slow); resolve(result()); };
-      tx.onerror = tx.onabort = () => { clearTimeout(slow); reject(tx.error); };
+      tx.onerror = tx.onabort = () => { clearTimeout(slow); opened = null; reject(tx.error); }; // the next one starts afresh
     });
   };
   return {
@@ -89,9 +105,12 @@ export function dropRecovery(key: string): Promise<void> {
  * Keep this editor's copy (null removes it). Resolves to false when this browser could not keep it, so the person can
  * be told. The localStorage write happens before this returns.
  */
-export function keepRecovery(projectId: string, slot: string, project: Project | null, base: number | null, now = Date.now()): Promise<boolean> {
+export function keepRecovery(projectId: string, slot: string, project: Project | null, base: number | null, now = Date.now(),
+  /** Whose work it is: nothing is kept for someone who has signed out of this browser. */
+  owner: string | null = null): Promise<boolean> {
   const key = recoveryKey(projectId, slot);
   if (!project) return dropRecovery(key).then(() => true);
+  if (hasLeft(owner)) return Promise.resolve(false);
   const value = JSON.stringify({ base, at: now, document: serializeDocument(project) });
   try {
     localStorage.setItem(key, value);
@@ -101,8 +120,13 @@ export function keepRecovery(projectId: string, slot: string, project: Project |
     localRemove(key);
     return inTurn(async () => {
       const store = bigStore();
-      if (!store) return false;
-      try { await store.put(key, value); return true; } catch { await store.delete(key).catch(() => {}); return false; }
+      if (!store || hasLeft(owner)) return false;
+      try {
+        await store.put(key, value);
+        if (!hasLeft(owner)) return true;
+        await store.delete(key); // signed out, in another tab, while it was being written
+        return false;
+      } catch { await store.delete(key).catch(() => {}); return false; }
     }).catch(() => false);
   }
 }
@@ -177,7 +201,9 @@ async function dropAll(wanted: (key: string) => boolean): Promise<void> {
 export const dropProjectRecoveries = (projectId: string): Promise<void> => dropAll(ofProject(projectId));
 
 /** Signing out, or deleting the account: nothing of the person's stays behind. */
-export async function clearRecoveries(): Promise<void> {
+export async function clearRecoveries(owner: string | null = null): Promise<void> {
+  // Marked first, so nothing can be written back between the removal and the mark.
+  if (owner) { try { localStorage.setItem(LEFT + owner, "1"); } catch { /* no storage */ } }
   for (const k of localKeys()) if (anyCopy(k) || k.startsWith("rw-upload:")) localRemove(k);
   await dropAll(anyCopy);
 }

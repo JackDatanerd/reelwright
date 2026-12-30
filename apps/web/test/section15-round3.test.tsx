@@ -52,6 +52,7 @@ describe("signing out", () => {
       await waitFor(() => expect(localStorage.getItem("rw-upload:P:1:2:a.mp4")).toBeNull(), { timeout: 40_000 });
       expect(localStorage.getItem(key)).toBeNull();
       expect(await recovery.hasRecoveries()).toBe(false);
+      expect(recovery.hasLeft("u1")).toBe(true); // so a tab still open writes nothing back
     }, 60_000);
 
   it("deletes nothing if it could not sign out", async () => {

@@ -1,5 +1,5 @@
 import { LIMITS } from "@reelwright/media";
-import { StorageFull, type AssetRow, type Db, type DocumentBackupRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
+import { StorageFull, type AssetRow, type Db, type DocumentBackupRow, SetAsideRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
 
 /** What create_export and requeue_export answer. */
 const exportOutcome = (r: unknown): ExportRow | null => {
@@ -158,6 +158,13 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     },
     async userDocumentBackup(token, projectId) {
       return one<DocumentBackupRow>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=previous_document,previous_saved_at`), { headers: user(token) }));
+    },
+    async userSetAsideAt(token, projectId) {
+      const row = await one<{ set_aside_at: string | null }>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=set_aside_at`), { headers: user(token) }));
+      return row?.set_aside_at ?? null;
+    },
+    async userSetAside(token, projectId) {
+      return one<SetAsideRow>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=set_aside_document,set_aside_at,set_aside_previous_document,set_aside_previous_saved_at`), { headers: user(token) }));
     },
     async hasTranscript(assetId) {
       const r = await fetchImpl(rest(`transcripts?asset_id=eq.${enc(assetId)}&select=id&limit=1`), { headers: svc });

@@ -38,7 +38,7 @@ export function createHistory(initial: Project, limit = 200): History {
 }
 
 /**
- * Record a new state. Committing the same object (a no-op edit) changes nothing. Clears redo. What hangs on a cut
+ * Record a new state. Committing the same object, or one that says the same (a no-op edit), changes nothing. Clears redo. What hangs on a cut
  * (nudges, cut sounds) is brought into line with the edit on the way (anchors.ts).
  */
 export function commit(h: History, next: Project, merge?: HistoryMerge): History {
@@ -51,6 +51,8 @@ export function commit(h: History, next: Project, merge?: HistoryMerge): History
     if (sameContent(h.past[h.past.length - 1], present)) return { past: h.past.slice(0, -1), present, future: [], limit: h.limit };
     return { past: h.past, present, future: [], limit: h.limit, ...tag };
   }
+  // Changes that cancel each other out: a step that would undo nothing is not made.
+  if (sameContent(h.present, present)) return h;
   const past = [...h.past, h.present];
   return { past: past.length > h.limit ? past.slice(past.length - h.limit) : past, present, future: [], limit: h.limit, ...tag };
 }

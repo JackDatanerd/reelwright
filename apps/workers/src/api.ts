@@ -431,6 +431,27 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     });
   });
 
+  // The files put aside when an unreadable project was restored or repaired: whether there are any, and on request the
+  // files themselves. Nothing here writes: putting the earlier copy back is an ordinary edit in the editor, so Undo works.
+  app.get("/api/projects/:projectId/document/set-aside", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    return c.json({ at: await d.db.userSetAsideAt(c.get("token"), projectId) });
+  });
+  app.get("/api/projects/:projectId/document/set-aside/files", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const row = await d.db.userSetAside(c.get("token"), projectId);
+    if (!row?.set_aside_at) return c.json({ error: "not_found" }, 404);
+    return c.json({ at: row.set_aside_at, document: row.set_aside_document, previous: row.set_aside_previous_document ?? null, previousSavedAt: row.set_aside_previous_saved_at });
+  });
+
   /**
    * Put something readable where the saved project cannot be read: a working one is never replaced this way. The file as
    * it was is set aside in the same write, so it is still there for a later version that can read it.

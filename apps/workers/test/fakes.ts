@@ -25,6 +25,8 @@ export function makeWorld() {
   /** The earlier copies the database trigger keeps, by project. A test fills them in. */
   const backups = new Map<string, DocumentBackupRow>();
   const setAside = new Map<string, unknown>();
+  /** The rest of what a set-aside keeps: when, and the earlier copy of that time (the database trigger). */
+  const setAsideInfo = new Map<string, { at: string; previous: unknown; previousSavedAt: string | null }>();
   const exportRows: ExportRow[] = [];
   const deleted: string[] = [];
   const costs: { owner_id: string; project_id: string; duration_ms: number }[] = [];
@@ -183,6 +185,13 @@ export function makeWorld() {
     // Stand-ins for row-level security: the user token decides which rows exist.
     async userTranscript(token, aid) { const u = uidOf(token); return transcripts.find((t) => t.asset_id === aid && t.owner_id === u) ?? null; },
     async userDocumentBackup(token, pid) { const u = uidOf(token); const d = documents.find((x) => x.project_id === pid && x.owner_id === u); return d ? backups.get(pid) ?? { previous_document: null, previous_saved_at: null } : null; },
+    async userSetAsideAt(token, pid) { const u = uidOf(token); return documents.some((x) => x.project_id === pid && x.owner_id === u) ? setAsideInfo.get(pid)?.at ?? null : null; },
+    async userSetAside(token, pid) {
+      const u = uidOf(token);
+      if (!documents.some((x) => x.project_id === pid && x.owner_id === u)) return null;
+      const info = setAsideInfo.get(pid);
+      return { set_aside_document: setAside.get(pid) ?? null, set_aside_at: info?.at ?? null, set_aside_previous_document: info?.previous ?? null, set_aside_previous_saved_at: info?.previousSavedAt ?? null };
+    },
     async userDocument(token, pid) { const u = uidOf(token); return documents.find((x) => x.project_id === pid && x.owner_id === u) ?? null; },
     async hasTranscript(aid) { return transcripts.some((t) => t.asset_id === aid); },
     async transcriptLanguages(where) {
@@ -235,7 +244,11 @@ export function makeWorld() {
       if (!row || row.owner_id !== a.ownerId || row.version !== a.expectedVersion) return "conflict";
       if (a.version <= row.version) throw new Error("document version must increase");
       row.version = a.version; row.document = a.document;
-      if (a.setAside !== undefined) setAside.set(a.projectId, a.setAside);
+      if (a.setAside !== undefined) {
+        setAside.set(a.projectId, a.setAside);
+        const kept = backups.get(a.projectId), before = setAsideInfo.get(a.projectId);
+        setAsideInfo.set(a.projectId, { at: new Date().toISOString(), previous: kept?.previous_document ?? before?.previous ?? null, previousSavedAt: kept?.previous_saved_at ?? before?.previousSavedAt ?? null });
+      }
       return "saved";
     },
   };

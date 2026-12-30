@@ -150,6 +150,9 @@ export interface DocumentRow { project_id: string; owner_id: string; version: nu
 /** An earlier copy of a saved project, kept by the database (20270102000100_document_backup.sql). */
 export interface DocumentBackupRow { previous_document: unknown; previous_saved_at: string | null }
 
+/** A file that could not be read, and the earlier copy of that time (20270109000100, 20270112000100). */
+export interface SetAsideRow { set_aside_document: unknown; set_aside_at: string | null; set_aside_previous_document: unknown; set_aside_previous_saved_at: string | null }
+
 export interface Db {
   /** Reads with the USER's token, so row-level security decides what exists. */
   userProject(token: string, projectId: string): Promise<ProjectRow | null>;
@@ -246,6 +249,9 @@ export interface Db {
   userDocument(token: string, projectId: string): Promise<DocumentRow | null>;
   /** Read with the USER's token too. Both fields are null until a second save. */
   userDocumentBackup(token: string, projectId: string): Promise<DocumentBackupRow | null>;
+  /** When a file was last set aside; null = never. */
+  userSetAsideAt(token: string, projectId: string): Promise<string | null>;
+  userSetAside(token: string, projectId: string): Promise<SetAsideRow | null>;
   /** Service role. */
   hasTranscript(assetId: string): Promise<boolean>;
   /** "exists" when a transcript for the asset was already stored (a duplicate delivery), which is fine. */

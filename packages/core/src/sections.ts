@@ -1,11 +1,12 @@
 // Session 18: section labels on script lines. A line is one clip; the label lives on the clip, so it moves with it.
-import { cutUnits } from "./text";
+import { cleanString, cutUnits } from "./text";
 import type { Project } from "./types";
 
 export const SECTION_LABELS = ["Hook", "Setup", "Proof", "Payoff", "CTA"] as const;
 export const LABEL_MAX = 30;
 
-export const cleanLabel = (text: string): string => cutUnits(text.replace(/\s+/g, " ").trim(), LABEL_MAX).trim();
+// What cannot be stored comes out first: taken out after, it could leave two spaces where the next load sees one.
+export const cleanLabel = (text: string): string => cutUnits(cleanString(text).replace(/\s+/g, " ").trim(), LABEL_MAX).trim();
 
 /** Set or clear ("") the labels of some clips. One new version, or the same project when nothing differs. */
 export function setLabels(p: Project, labels: Readonly<Record<string, string>>): { project: Project; changed: boolean } {

@@ -22,6 +22,8 @@ import type { AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, Mus
 // Bump DOCUMENT_SCHEMA_VERSION when a saved document's shape changes and add the step to DOCUMENT_UPGRADES. A rule that
 // gets stricter needs a step too (one that puts old documents right, here or in `settle`), or projects saved before it can
 // no longer be read.
+// A limit or a range that gets WIDER needs a new version too (with a step that changes nothing). Code still on the old limit
+// would otherwise call the file unreadable, not newer, and offer a repair that strips what it does not allow.
 
 export const DOCUMENT_SCHEMA_VERSION = 1;
 
@@ -299,7 +301,8 @@ const AUDIO_KEYS: Keys<Part<"audio">> = { loudness: true, denoise: true };
 const OVERLAY_KEYS: Keys<Overlay> = { id: true, clipId: true, firstTokenId: true, lastTokenId: true, assetId: true, srcStartMs: true, fromStart: true, toEnd: true, pauses: true, fit: true };
 const SFX_KEYS: Keys<Sfx> = { id: true, builtin: true, assetId: true, licence: true, hitMs: true, anchor: true, gainDb: true };
 // Every field of every kind of anchor.
-const ANCHOR_KEYS = { on: true, clipId: true, wordId: true, atMs: true };
+type EachKey<T> = T extends unknown ? keyof T : never;
+const ANCHOR_KEYS: Record<EachKey<Sfx["anchor"]>, true> = { on: true, clipId: true, wordId: true, atMs: true };
 const PUBLISH_KEYS: Keys<Publish> = { title: true, caption: true, hashtags: true, cover: true, coverTitle: true };
 const COVER_KEYS: Keys<PublishCover> = { clipId: true, assetId: true, srcMs: true, card: true };
 const BRAND_KEYS: Keys<Brand> = { colors: true, font: true, logo: true, endCard: true };

@@ -21,6 +21,7 @@ import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, goneText, mergeTrans
 import { dropRecovery, hasLeft, keepRecovery, readRecoveries, type Recovery } from "../../lib/recovery";
 import { supabase } from "../../lib/supabase";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
+import { SetAside } from "./set-aside";
 import { PostScreen } from "./post-screen";
 import { exportIsStale } from "../../lib/publish";
 import { CommandBar } from "./command-bar";
@@ -571,6 +572,25 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   };
   const downloadRecovery = (r: Recovery) => download(r.document, "reelwright-unsaved-edits.json");
 
+  /** The earlier copy set aside with an unreadable file becomes one ordinary edit: Undo takes it back, autosave sends it. */
+  const putBackSetAside = async (copy: unknown): Promise<string> => {
+    let kept: Project;
+    try { kept = readDocument({ version: 0, document: copy }).project; }
+    catch (e) { if (e instanceof LoadProblem) return "The earlier copy cannot be read by this version. Download it to keep it."; throw e; }
+    // As with a browser copy: a file it names may be gone, and no save naming one is accepted.
+    const { ids } = await api<{ ids?: unknown }>(`/api/projects/${projectId}/assets`);
+    if (!Array.isArray(ids)) throw new Error("bad_response");
+    const h = histRef.current;
+    if (!h) return "";
+    const { project, removed } = withoutMissingAssets(kept, new Set(ids as string[]));
+    const next = commit(h, { ...project, version: h.present.version + 1 });
+    if (next === h) return "That copy is what the project already holds.";
+    setPick(null); setClipPick(null); setMsg(""); setHistory(next);
+    setTranscriptTry((n) => n + 1);
+    if (next.present === h.present) return EDIT_TOO_BIG;
+    return `The earlier copy is back.${removed ? ` ${removed === 1 ? "A file it used has" : `${removed} files it used have`} been deleted since, so what used ${removed === 1 ? "it" : "them"} was left out.` : ""}`;
+  };
+
   const optionsRef = useRef<typeof options>(undefined as never);
   optionsRef.current = options;
   const capKey = useCallback((which: "split" | "merge", word?: ScriptItem) => {
@@ -1112,7 +1132,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     draftDone.current = draft.n;
     setMeasureAgain((n) => n + 1);
     const r = applyDraft(history.present, draft.assetId, draft.faces);
-    const next = r.changed ? commit(history, r.project) : null;
+    const committed = r.changed ? commit(history, r.project) : history;
+    const next = committed === history ? null : committed;
     if (next) setHistory(next);
     // What was committed, not what the draft returned: a commit may tidy what hangs on a cut.
     setDraftInfo({ report: r.report, note: draft.note, result: next?.present ?? null, rejected: new Set(), problem: null });
@@ -1184,8 +1205,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const applyCommand = (next: Project, count: number) => {
     if (!history) return;
     player.pause(); setPreview(null); setCommandOpen(false); setMsg("");
-    setNote(`Applied ${count} ${count === 1 ? "change" : "changes"}. Undo takes ${count === 1 ? "it" : "them all"} back.`);
-    setHistory(commit(history, { ...next, version: history.present.version + 1 }));
+    const after = commit(history, { ...next, version: history.present.version + 1 });
+    // Changes that undo one another leave no step behind, so Undo must not be offered for them.
+    setNote(after === history ? "Those changes cancel each other out, so nothing changed." : `Applied ${count} ${count === 1 ? "change" : "changes"}. Undo takes ${count === 1 ? "it" : "them all"} back.`);
+    setHistory(after);
   };
   const previewKind = previewing?.id.startsWith("opening:") ? (previewing.id.slice(8) as OpeningKind) : null;
 
@@ -1435,6 +1458,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <p><button className="secondary" onClick={() => download(unreadable.document, "reelwright-unreadable-project.json")}>Download the file as it is</button></p>
             </div>}
             {raw && <p className="muted">Previewing one clip without captions. Click a word below to go back to the script.</p>}
+            <SetAside path={path} disabled={!history || !!raw || !!previewing} download={download} putBack={putBackSetAside} />
             {history && <ScriptVideos project={history.present} videos={videos} transcribed={transcribed} fullPercent={fullPercent} disabled={!!raw || !!previewing} remove={removeScript} add={(id) => void addScript(id)} />}
             {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}
             {history && items.length > 0 && (

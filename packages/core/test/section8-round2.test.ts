@@ -22,7 +22,7 @@ describe("repairing a project that cannot be read", () => {
     d.project.overlays = [{ id: "o", clipId: "nope", firstTokenId: "a-w0", lastTokenId: "a-w0", assetId: "v", srcStartMs: 0 }];
     expect(C.parseDocument(d).ok).toBe(false);
     const out = C.salvageDocument(d)!;
-    expect(out.lost).toEqual(["settings on 1 line", "B-roll (1)", "the title and post text", "part of the brand"]);
+    expect(out.lost).toEqual(["settings on 1 line", "B-roll (1)", "the end of the title", "part of the brand"]);
     expect(out.project.tokens).toEqual(p.tokens);
     expect(out.project.sequence[0]!.fx).toEqual({ punch: true });
     expect(out.project.sequence[0]!.label).toBeUndefined();

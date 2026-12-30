@@ -1,15 +1,17 @@
 // A saved project that cannot be read, because one value in it is not allowed, still holds all the rest. This takes out
 // what is wrong and keeps everything else. It is never done unasked: the person is told what would be lost first, and
 // the file as it was is set aside (the API).
-import { parseBrand } from "./brand";
+import { BRAND_COLOR_KEYS, BRAND_LIMITS, parseBrand } from "./brand";
 import { MAX_OVERLAYS, overlayProblems } from "./broll";
 import {
   DOCUMENT_LIMITS, DOCUMENT_SCHEMA_VERSION, parseClip, parseDocument, parseMusic, parseOverlay, parsePublish, parseSfx,
   parseToken, scrub, serializeDocument, unknownFields, upgradeDocument,
 } from "./document";
+import { PUBLISH_LIMITS } from "./publish";
 import { MAX_SFX, sfxProblems } from "./sfx";
-import type { Brand, Clip, Overlay, Project, Sfx, Token } from "./types";
-import { validateProject } from "./validate";
+import { cutUnits } from "./text";
+import type { Brand, Clip, Overlay, Project, Publish, Sfx, Token } from "./types";
+import { clipProblems } from "./validate";
 
 export interface Salvage {
   project: Project;
@@ -21,7 +23,15 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const isId = (v: unknown): v is string => typeof v === "string" && v.length >= 1 && v.length <= DOCUMENT_LIMITS.maxIdChars;
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
-const CLIP_EXTRAS = ["label", "tightened", "cutAt", "speed", "fx", "spanStart", "spanEnd", "reframe", "wholePicture", "reframeAt"] as const;
+// Every setting a word or a line may carry. Typed, so that a new field cannot be left off and dropped by a repair.
+const WORD_EXTRAS = Object.keys({
+  conf: true, pin: true, break: true, captionHidden: true, hold: true, estimated: true, emphasis: true, joined: true,
+} satisfies Record<Exclude<keyof Token, "id" | "assetId" | "kind" | "start" | "end" | "text">, true>);
+const CLIP_EXTRAS = Object.keys({
+  label: true, tightened: true, cutAt: true, speed: true, fx: true, spanStart: true, spanEnd: true, reframe: true, wholePicture: true, reframeAt: true,
+} satisfies Record<Exclude<keyof Clip, "id" | "assetId" | "firstTokenId" | "lastTokenId" | "removed">, true>);
+/** Settings made of separate choices: each choice is kept or left out on its own. */
+const IN_PARTS = new Set(["fx", "reframeAt"]);
 
 /**
  * The most words and pauses of one video that can stay, in the order they stand, with none starting before the one kept
@@ -67,6 +77,69 @@ function shortenLineIds(p: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** The post details, field by field: one value that is too long costs only what does not fit. */
+function salvagePublish(raw: unknown, lost: string[]): Publish | undefined {
+  if (!isRecord(raw)) { lost.push("the title and post text"); return undefined; }
+  const text = (v: unknown, limit: number, name: string) => {
+    if (typeof v !== "string") { if (v != null) lost.push(`the ${name}`); return ""; }
+    if (v.length > limit) lost.push(`the end of the ${name}`);
+    return cutUnits(v, limit);
+  };
+  const title = text(raw.title, PUBLISH_LIMITS.titleChars, "title");
+  const caption = text(raw.caption, PUBLISH_LIMITS.postChars, "caption");
+  let hashtags: string[] = [];
+  if (Array.isArray(raw.hashtags)) {
+    hashtags = raw.hashtags.filter((t): t is string => typeof t === "string" && t.length <= PUBLISH_LIMITS.hashtagChars).slice(0, PUBLISH_LIMITS.hashtags);
+    if (hashtags.length < raw.hashtags.length) lost.push(many(raw.hashtags.length - hashtags.length, "hashtag"));
+  } else if (raw.hashtags != null) lost.push("the hashtags");
+  const base = { title, caption, hashtags };
+  let cover: unknown;
+  if (raw.cover !== undefined) {
+    if (typeof parsePublish({ ...base, cover: raw.cover }) === "string") lost.push("the cover");
+    else cover = raw.cover;
+  }
+  if (raw.coverTitle != null && typeof raw.coverTitle !== "boolean") lost.push("the cover title setting");
+  const out = parsePublish({ ...base, ...(cover === undefined ? {} : { cover }), ...(raw.coverTitle === true ? { coverTitle: true } : {}) });
+  return typeof out === "string" ? undefined : out;
+}
+
+/** The brand, value by value: one bad colour or a line too long does not take the rest with it. */
+function salvageBrand(raw: unknown, lost: string[]): Brand | undefined {
+  if (!isRecord(raw)) { lost.push("part of the brand"); return undefined; }
+  let bad = false;
+  const fits = (part: object) => typeof parseBrand(part) !== "string";
+  const good: Record<string, unknown> = {};
+  if (raw.colors !== undefined) {
+    if (isRecord(raw.colors)) {
+      const colors: Record<string, unknown> = {};
+      for (const k of BRAND_COLOR_KEYS) {
+        const v = raw.colors[k];
+        if (v === undefined) continue;
+        if (fits({ colors: { [k]: v } })) colors[k] = v;
+        else bad = true;
+      }
+      good.colors = colors;
+    } else bad = true;
+  }
+  for (const k of ["font", "logo"] as const) {
+    if (raw[k] === undefined) continue;
+    if (fits({ [k]: raw[k] })) good[k] = raw[k];
+    else bad = true;
+  }
+  if (raw.endCard !== undefined) {
+    if (isRecord(raw.endCard)) {
+      const { lines, ms } = raw.endCard;
+      const kept = (Array.isArray(lines) ? lines : []).filter((l): l is string => typeof l === "string").slice(0, BRAND_LIMITS.lines).map((l) => cutUnits(l, BRAND_LIMITS.lineChars));
+      const time = typeof ms === "number" && Number.isFinite(ms) ? Math.min(BRAND_LIMITS.maxMs, Math.max(BRAND_LIMITS.minMs, Math.round(ms))) : BRAND_LIMITS.defaultMs;
+      if (!Array.isArray(lines) || lines.length !== kept.length || kept.some((l, i) => l !== lines[i]) || time !== ms) bad = true;
+      good.endCard = { lines: kept, ms: time };
+    } else bad = true;
+  }
+  if (bad) lost.push("part of the brand");
+  const out = parseBrand(good);
+  return typeof out === "string" || !Object.keys(out).length ? undefined : out;
+}
+
 /**
  * null = nothing can be made of it, or it is from a newer version of the app (which must not be cut down to what this
  * one knows). Never throws.
@@ -92,8 +165,13 @@ function salvage(raw: unknown): Salvage | null {
     let t = parseToken(value, i);
     if (typeof t === "string" && isRecord(value)) {
       const { id, assetId, kind, start, end, text } = value;
-      t = parseToken({ id, assetId, kind, start, end, text }, i);
-      if (typeof t !== "string") plainWords++;
+      const good: Record<string, unknown> = { id, assetId, kind, start, end, text };
+      t = parseToken(good, i);
+      if (typeof t !== "string") {
+        plainWords++;
+        for (const k of WORD_EXTRAS) if (value[k] !== undefined && typeof parseToken({ ...good, [k]: value[k] }, i) !== "string") good[k] = value[k];
+        t = parseToken(good, i);
+      }
     }
     const mine = typeof t === "string" ? undefined : byAsset.get(t.assetId) ?? [];
     if (typeof t === "string" || !mine || rawAt.get(t.id) !== i || t.end < t.start) { badWords++; return; }
@@ -115,39 +193,65 @@ function salvage(raw: unknown): Salvage | null {
   // Lines: first what a line cannot do without, then each setting that is allowed.
   const sequence: Clip[] = [];
   const clipIds = new Set<string>();
-  let badLines = 0, plainLines = 0;
+  let badLines = 0, plainLines = 0, cutLines = 0, tightLines = 0;
+  // Each video's words with their places, worked out once for all its lines.
+  const videos = new Map([...byAsset].map(([assetId, mine]) => [assetId, {
+    at: mine.map((t) => rawAt.get(t.id)!), // rising
+    index: new Map(mine.map((t, i) => [t.id, i])),
+  }]));
+  const firstAtLeast = (list: readonly number[], n: number) => {
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (list[m]! < n) lo = m + 1; else hi = m; }
+    return lo;
+  };
+  // An entry that names nothing in the file stood for a cut that cannot now be made.
+  const unnamed = (v: unknown) => v != null && (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !rawAt.has(x)));
   for (const value of p.sequence) {
     if (!isRecord(value) || !isId(value.id) || !isId(value.assetId) || clipIds.has(value.id) || sequence.length >= DOCUMENT_LIMITS.maxClips) { badLines++; continue; }
     const assetId = value.assetId;
     const mine = byAsset.get(assetId) ?? [];
     const from = typeof value.firstTokenId === "string" ? rawAt.get(value.firstTokenId) : undefined;
     const to = typeof value.lastTokenId === "string" ? rawAt.get(value.lastTokenId) : undefined;
-    const inRange = from === undefined || to === undefined ? [] : mine.filter((t) => rawAt.get(t.id)! >= from && rawAt.get(t.id)! <= to);
-    if (inRange.length === 0) { badLines++; continue; }
-    const ids = new Set(inRange.map((t) => t.id));
-    const gaps = new Set(inRange.filter((t) => t.kind === "gap").map((t) => t.id));
-    const only = (v: unknown, allowed: ReadonlySet<string>) => [...new Set(list(v).filter((x): x is string => typeof x === "string" && allowed.has(x)))];
-    const base = { id: value.id, assetId, firstTokenId: inRange[0]!.id, lastTokenId: inRange[inRange.length - 1]!.id, removed: only(value.removed, ids) };
+    const video = videos.get(assetId);
+    const first = from === undefined || !video ? 0 : firstAtLeast(video.at, from);
+    const past = to === undefined || !video ? 0 : firstAtLeast(video.at, to + 1);
+    if (from === undefined || to === undefined || past <= first) { badLines++; continue; }
+    const inLine = (id: string) => { const i = video!.index.get(id); return i !== undefined && i >= first && i < past; };
+    const gap = (id: string) => inLine(id) && mine[video!.index.get(id)!]!.kind === "gap";
+    const only = (v: unknown, allowed: (id: string) => boolean) => [...new Set(list(v).filter((x): x is string => typeof x === "string" && allowed(x)))];
+    const base = { id: value.id, assetId, firstTokenId: mine[first]!.id, lastTokenId: mine[past - 1]!.id, removed: only(value.removed, inLine) };
     const check = (candidate: object): Clip | null => {
       const clip = parseClip(candidate, 0);
       if (typeof clip === "string") return null;
-      return validateProject({ tokens: mine, sequence: [clip], music: null, captionStyle: {}, version: 0 }).length ? null : clip;
+      return clipProblems(mine, video!.index, clip).length ? null : clip;
     };
     const extras: Record<string, unknown> = {};
-    for (const k of CLIP_EXTRAS) if (value[k] !== undefined) extras[k] = k === "tightened" ? only(value[k], gaps) : value[k];
+    for (const k of CLIP_EXTRAS) if (value[k] !== undefined) extras[k] = k === "tightened" ? only(value[k], gap) : value[k];
     let clip = check({ ...base, ...extras });
     if (!clip) {
       plainLines++;
       const good: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(extras)) if (check({ ...base, ...good, [k]: v })) good[k] = v;
+      for (const [k, v] of Object.entries(extras)) {
+        if (check({ ...base, ...good, [k]: v })) good[k] = v;
+        else if (IN_PARTS.has(k) && isRecord(v)) {
+          for (const [part, choice] of Object.entries(v)) {
+            const parts = { ...(good[k] as object | undefined), [part]: choice };
+            if (check({ ...base, ...good, [k]: parts })) good[k] = parts;
+          }
+        }
+      }
       clip = check({ ...base, ...good });
     }
     if (!clip) { badLines++; continue; }
     clipIds.add(clip.id);
     sequence.push(clip);
+    if (value.removed === null || value.removed === undefined || unnamed(value.removed)) cutLines++;
+    if (unnamed(value.tightened)) tightLines++;
   }
   if (badLines) lost.push(many(badLines, "line"));
   if (plainLines) lost.push(`settings on ${many(plainLines, "line")}`);
+  if (cutLines) lost.push(`cuts on ${many(cutLines, "line")}`);
+  if (tightLines) lost.push(`shortened pauses on ${many(tightLines, "line")}`);
 
   let captionStyle: Record<string, unknown> = {};
   if (isRecord(p.captionStyle) && JSON.stringify(p.captionStyle).length <= DOCUMENT_LIMITS.maxCaptionStyleChars) captionStyle = p.captionStyle;
@@ -164,6 +268,7 @@ function salvage(raw: unknown): Salvage | null {
   });
   if (overlays.length) project.overlays = overlays;
   if (badOverlays) lost.push(`B-roll (${badOverlays})`);
+  else if (p.overlays != null && !Array.isArray(p.overlays)) lost.push("the B-roll");
 
   const sfx: Sfx[] = [];
   let badSounds = 0;
@@ -174,6 +279,7 @@ function salvage(raw: unknown): Salvage | null {
   });
   if (sfx.length) project.sfx = sfx;
   if (badSounds) lost.push(`sound effects (${badSounds})`);
+  else if (p.sfx != null && !Array.isArray(p.sfx)) lost.push("the sound effects");
 
   let music = parseMusic(p.music);
   if (typeof music === "string") {
@@ -185,34 +291,23 @@ function salvage(raw: unknown): Salvage | null {
   project.music = music;
 
   if (p.publish !== undefined) {
-    let publish = parsePublish(p.publish);
-    if (typeof publish === "string" && isRecord(p.publish)) {
-      const { cover: _c, ...rest } = p.publish;
-      publish = parsePublish(rest);
-      if (typeof publish !== "string") lost.push("the cover");
-    }
-    if (typeof publish === "string") lost.push("the title and post text");
-    else project.publish = publish;
+    const publish = salvagePublish(p.publish, lost);
+    if (publish) project.publish = publish;
   }
 
   if (p.brand !== undefined) {
-    const brand: Record<string, unknown> = {};
-    let bad = !isRecord(p.brand);
-    for (const [k, v] of Object.entries(isRecord(p.brand) ? p.brand : {})) {
-      if (typeof parseBrand({ [k]: v }) === "string") bad = true;
-      else brand[k] = v;
-    }
-    const parsed = parseBrand(brand) as Brand;
-    if (Object.keys(parsed).length) project.brand = parsed;
-    if (bad) lost.push("part of the brand");
+    const brand = salvageBrand(p.brand, lost);
+    if (brand) project.brand = brand;
   }
 
   if (p.audio !== undefined) {
     if (isRecord(p.audio) && typeof p.audio.loudness === "boolean" && typeof p.audio.denoise === "boolean") project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };
     else lost.push("the sound settings");
   }
-  const excluded = [...new Set(list(p.excluded).filter(isId))].slice(-DOCUMENT_LIMITS.maxExcluded);
+  const named = [...new Set(list(p.excluded).filter(isId))];
+  const excluded = named.slice(-DOCUMENT_LIMITS.maxExcluded);
   if (excluded.length) project.excluded = excluded;
+  if (p.excluded != null && (!Array.isArray(p.excluded) || !p.excluded.every(isId) || named.length > excluded.length)) lost.push("part of the list of videos left out of the script");
 
   const parsed = parseDocument(serializeDocument(project));
   return parsed.ok ? { project: parsed.project, lost } : null;

@@ -1,3 +1,28 @@
+# Saved documents (audit of Section 8, round 4)
+
+No migration. Deploy the API before the web app (new: GET /document/set-aside and /set-aside/files). They read the
+set-aside columns, so 20270109000100 and 20270112000100 must be applied; if they are not, the editor simply shows nothing.
+
+Fixed:
+- Repair dropped cuts, shortened pauses, B-roll, sound effects and left-out videos without saying so when the list was
+  not a list, or named nothing in the file. Each is now reported before the person chooses Repair.
+- A line label with an unstorable character between two spaces read back differently after a save.
+- Two changes that cancel out (command bar) made an Undo step that did nothing, and said "Applied 2 changes".
+
+Added:
+- The files set aside by a restore or repair can be downloaded, and the earlier copy put back as one edit (Undo works).
+- Repair works field by field: a word's or a line's other settings, the other post fields and the other brand values stay.
+- Repair of a long video is much faster (each line is checked against one shared word index: clipProblems).
+- Rule written in document.ts: a limit that gets WIDER needs a new schema version.
+
+Changed, TELL ME IF NOT WANTED:
+- A title or caption that is too long is now cut to the limit and reported, instead of all the post text being left out.
+- An end card time out of range is moved to the nearest allowed time, and an over-long end card line is cut.
+
+Run here: typecheck and the unit tests of every package; 6,000 damaged files repaired by the old and new code kept the
+same words and lines.
+Not verified: the database contract test (needs a real Supabase), and the new panel in a real browser.
+
 # Sound and effects (audit of Section 12, round 3)
 
 No migration. Redeploy the API Worker with the media-worker image, then the web app, in one go: documents may now hold

@@ -1681,3 +1681,26 @@ Changed: the estimate is fitted on every counted post; the pass test itself is a
 
 Not verified: a real browser, real footage, FFmpeg 5.1, Supabase. In `apps/media-worker` (not touched) only part of the
 tests was run.
+
+## Storage access (audit of Section 3)
+
+Run `20270114000100_storage_audit.sql` FIRST, then deploy the API Worker and the web app. No media-worker change.
+
+Fixed: deleting your newest video of a shape also removed the one before it; an upload link could put back a file
+after it was deleted, uncounted; cancelling in a second tab removed what the first tab was uploading; joining and
+splitting a caption could move an earlier pin (core).
+
+Added: unfinished multipart uploads are aborted when their record goes (also with a project or account); a scan for
+files no record claims; storage is set aside for a clip still being processed (a quarter of its size) and for an export
+being made; download links replace themselves before they expire; the file as it was sent can be downloaded again;
+staging checks for uploads in parts, original downloads and export downloads.
+
+Changed, TELL ME IF NOT WANTED: an upload needs 1.25 times its size free; an export is refused when its estimated size
+(1 MB a second at 9:16) does not fit; "used" storage includes what is set aside.
+
+The bucket scan only LOGS until `ORPHAN_CLEANUP` is set to `delete`.
+
+Known limits: the estimates can be exceeded, so the limit can still be passed by a little; a single-piece upload that
+starts inside its 15 minutes and finishes after them is only caught by the +24 h sweep.
+
+Not verified: real R2 (the new staging checks have not been run), real Supabase.

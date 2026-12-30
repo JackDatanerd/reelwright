@@ -52,7 +52,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   not_failed: "That export is not in a failed state.",
   not_ready: "That export is not finished yet.",
   files_removed: "The files of this video were removed.",
-  storage_quota: "You have used all your storage. Delete finished videos, clips or projects to make room.",
+  storage_quota: "There is not enough storage left for this. Delete finished videos, clips or projects to make room.",
   still_running: "That export is still running. Cancel it first.",
   rate_limited: "Too many requests. Wait a minute and try again.",
   export_expired: "That export is too old to try again. Start a new one.",

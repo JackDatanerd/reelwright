@@ -132,8 +132,8 @@ describe("deleting an export", () => {
   it("is what a full account needs before another export", async () => {
     const row = await exportRow({ status: "done", video_bytes: LIMITS.maxUserStorageBytes });
     Object.assign(row, { status: "failed" });
-    const full = createApi(() => ({ ...w.deps, db: { ...w.deps.db, storageUsed: async () => LIMITS.maxUserStorageBytes } }), () => []);
-    const r = await full.request(`/api/exports/${row.id}/retry`, { method: "POST", headers: auth(U1) });
+    clip({ size_bytes: LIMITS.maxUserStorageBytes });
+    const r = await call("POST", `/api/exports/${row.id}/retry`);
     expect(await r.json()).toEqual({ error: "storage_quota" });
     expect(w.spends).toHaveLength(0);
   });

@@ -155,9 +155,26 @@ export class UploadStopped extends ApiError {
   constructor(cause: ApiError) { super(cause.status, cause.code); }
 }
 
+/**
+ * One tab at a time sends a given file: a second one would share the first one's record, and cancelling there would
+ * remove what the first is sending. (A browser without locks goes ahead as before.)
+ */
+function alone<T>(name: string, run: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks) return run();
+  return locks.request(name, { ifAvailable: true }, (lock) => {
+    if (!lock) throw new ApiError(409, "upload_elsewhere");
+    return run();
+  }) as Promise<T>;
+}
+
 /** Upload one file into a project and hand it to processing. Throws ApiError. */
-export async function uploadFile(projectId: string, file: File, contentType: string, hooks: UploadHooks): Promise<void> {
+export function uploadFile(projectId: string, file: File, contentType: string, hooks: UploadHooks): Promise<void> {
   const key = resumeKey(projectId, file);
+  return alone(key, () => send(key, projectId, file, contentType, hooks));
+}
+
+async function send(key: string, projectId: string, file: File, contentType: string, hooks: UploadHooks): Promise<void> {
   let assetId = stored.get(key) ?? "";
   let inParts = false, created = false;
   const giveUp = async () => { if (assetId) await discard(assetId); stored.remove(key); };

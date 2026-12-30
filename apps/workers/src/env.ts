@@ -10,6 +10,8 @@ export interface Env {
   SUPABASE_SERVICE_ROLE_KEY: string; // secret
   R2_ACCOUNT_ID: string;
   R2_BUCKET_NAME: string;
+  /** "delete": files no record claims are removed. Anything else: they are only logged. */
+  ORPHAN_CLEANUP?: string;
   R2_ACCESS_KEY_ID: string; // secret
   R2_SECRET_ACCESS_KEY: string; // secret
   ALLOWED_ORIGINS: string; // comma separated, exact origins
@@ -32,7 +34,14 @@ export function configProblems(env: Partial<Env>): string[] {
 }
 
 /** Everything the API and queue consumer need from the outside world; faked in tests. */
+/** There is no room in the person's storage for what is about to be made. */
+export class StorageFull extends Error {
+  constructor() { super("storage_quota"); }
+}
+
 export interface Deps {
+  /** The bucket scan removes what it finds. Off, it only reports. */
+  removeOrphans?: boolean;
   now: () => number;
   /** Returns the user id for a valid access token, else null. */
   verifyUser(token: string): Promise<string | null>;
@@ -79,6 +88,8 @@ export interface AssetRow {
   derived_bytes?: number;
   /** Set when part of the file could not be read; the clip is usable. */
   warning?: "cut_short" | "damaged" | null;
+  /** Set when a single-piece upload link was issued: until then the file can still be written. */
+  link_until?: string | null;
 }
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
@@ -193,7 +204,8 @@ export interface Db {
   abandonedUploads(idleBefore: string, limit: number): Promise<AssetRow[]>;
   /** Only if it is still "uploading" and still idle; false when it was left. */
   deleteAbandonedUpload(id: string, idleBefore: string): Promise<boolean>;
-  dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string }[]>;
+  /** `upload_id`: an unfinished multipart upload to abort as well (its parts are not under the prefix as objects). */
+  dueDeletions(now: string, limit: number): Promise<{ id: number; prefix: string; upload_key?: string | null; upload_id?: string | null }[]>;
   finishDeletion(id: number): Promise<void>;
   deleteUsageBefore(before: string): Promise<void>;
   /** Queues the files of superseded and long-failed exports for removal, and drops documents nothing can read again. */
@@ -247,15 +259,23 @@ export interface Db {
    * Otherwise update only where version = expectedVersion. "conflict" means nothing was written.
    */
   // Session 8. Service role unless it says "user".
-  /** null when the project already has a live export (the database refuses a second one). */
-  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string; opening?: string; spendId?: string }): Promise<ExportRow | null>;
+  /**
+   * null when the project already has a live export (the database refuses a second one). `reserveBytes` is set aside
+   * from the person's storage while it is made; throws StorageFull when there is no room for that.
+   */
+  createExportIfNone(a: { projectId: string; ownerId: string; docVersion: number; document: unknown; ratio: string; opening?: string; spendId?: string; reserveBytes?: number }): Promise<ExportRow | null>;
   getExport(id: string): Promise<ExportRow | null>;
   updateExport(id: string, patch: Record<string, unknown>): Promise<void>;
   /** Reads with the USER's token (row-level security decides what exists). */
   userExport(token: string, id: string): Promise<ExportStatusRow | null>;
   userExports(token: string, projectId: string, limit: number, postable?: boolean): Promise<ExportStatusRow[]>;
   /** Failed -> queued with a fresh budget (`attempts` is the row's, and stays). null if it moved or the project has another live export. */
-  requeueFailedExport(id: string, attempts: number, spendId?: string): Promise<ExportRow | null>;
+  requeueFailedExport(id: string, attempts: number, spendId?: string, reserveBytes?: number): Promise<ExportRow | null>;
+  /** Which of these storage folders no record claims; with `remove` they are queued for deletion. */
+  orphanPrefixes(prefixes: string[], remove: boolean): Promise<string[]>;
+  /** Where the bucket scan got to. */
+  sweepCursor(name: string): Promise<string>;
+  setSweepCursor(name: string, cursor: string): Promise<void>;
   saveDocument(a: { projectId: string; ownerId: string; expectedVersion: number | null; version: number; document: unknown;
     /** An unreadable file this save replaces: kept beside it. Only with an `expectedVersion`. */
     setAside?: unknown }): Promise<"saved" | "conflict" | "refused" | "unknown_asset">;
@@ -267,6 +287,8 @@ export interface ObjectStore {
   head(key: string): Promise<{ size: number; etag?: string } | null>;
   /** Removes every object under a prefix. */
   deletePrefix(prefix: string): Promise<void>;
+  /** A page of the users' objects in key order, after `startAfter` ("" = from the beginning). */
+  list(startAfter: string, limit: number): Promise<{ objects: { key: string; uploadedMs: number }[]; more: boolean }>;
   delete(key: string): Promise<void>;
   presignPut(key: string, contentType: string, size: number, ttlSec: number): Promise<string>;
   /** An upload sent in parts, so that a failed one can be continued. Returns its id. */

@@ -43,7 +43,7 @@ const deps = {
   stopTask: async () => {},
   storage: {
     head: async () => ({ size: 10, etag: "e" }), getBytes: async (key: string) => (key.endsWith(".m4a") ? new Uint8Array(4) : null),
-    putBytes: async () => {}, delete: async () => {}, deletePrefix: async () => {}, list: async () => [], presignGet: async () => "", presignPut: async () => "",
+    putBytes: async () => {}, delete: async () => {}, deletePrefix: async () => {}, list: async () => ({ objects: [], more: false }), presignGet: async () => "", presignPut: async () => "",
   },
   runMedia: async () => replies.shift(), runExport: async () => replies.shift(), runFaces: async () => replies.shift(),
   transcriber: { transcribe: async () => ({ provider: "p", model: "m", language: "en", words, audioEvents: [], warnings: [], raw: {} }) },
@@ -380,6 +380,27 @@ describe("every other request", () => {
     expect((await web(tokenB, aside)).body).toEqual([]);
     // The ordinary read does not carry the copy along.
     expect(await db.userDocument(tokenA, project)).not.toHaveProperty("previous_document");
+  });
+
+  it("sets room aside for exports, and finds folders nothing claims", async () => {
+    const owned = (await web(tokenA, "projects", "POST", { name: "room" })).body as { id: string }[];
+    const made = await db.createExportIfNone({ projectId: owned[0]!.id, ownerId: A, docVersion: 1, document: { schemaVersion: 1 }, ratio: "9:16", reserveBytes: 1000 });
+    expect(made).toMatchObject({ status: "queued", reserved_bytes: 1000 });
+    const full = { projectId: project, ownerId: A, docVersion: 1, document: { schemaVersion: 1 }, ratio: "9:16", reserveBytes: LIMITS.maxUserStorageBytes + 1 };
+    await expect(db.createExportIfNone(full)).rejects.toThrow("storage_quota");
+    await db.updateExport(made!.id, { status: "failed" });
+    await expect(db.requeueFailedExport(made!.id, 0, undefined, LIMITS.maxUserStorageBytes + 1)).rejects.toThrow("storage_quota");
+
+    const gone = "99999999-9999-4999-8999-999999999999";
+    const orphan = `u/${A}/${gone}/${gone}/`, live = `u/${A}/${project}/${asset}/`;
+    expect(await db.orphanPrefixes([orphan, live], false)).toEqual([orphan]);
+    expect(await db.orphanPrefixes([orphan], true)).toEqual([orphan]);
+    expect((await db.dueDeletions(new Date(Date.now() + 60_000).toISOString(), 1000)).map((x) => x.prefix)).toContain(orphan);
+
+    expect(await db.sweepCursor("orphans-test")).toBe("");
+    await db.setSweepCursor("orphans-test", "u/a");
+    await db.setSweepCursor("orphans-test", "u/b");
+    expect(await db.sweepCursor("orphans-test")).toBe("u/b");
   });
 
   it("has tried every method of the database client", () => {

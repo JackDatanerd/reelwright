@@ -65,6 +65,8 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
   // The player is opened so that the canvas may read it; if storage does not allow that, it is opened again plainly.
   const video = useRef<HTMLVideoElement>(null);
   const picture = useRef<HTMLCanvasElement>(null);
+  // Where the player is in this video. Its links are replaced before they expire, which loads the player afresh.
+  const place = useRef({ of: "", seconds: 0 });
   const [frameAt, setFrameAt] = useState<number | null>(null); // the second the canvas holds
   const [coverProblem, setCoverProblem] = useState("");
   const url = done?.videoUrl ?? "";
@@ -183,9 +185,13 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
           <h2>1. Video</h2>
           <ExportPanel ratio="9:16" projectId={projectId} ready={ready} whyNot={whyNot} savedVersion={savedVersion} keyNow={keyNow} onMeasured={onMeasured} onDone={setDone} />
           {done && (
-            <video key={`${done.videoUrl} ${readable}`} ref={video} className="post-video" controls playsInline preload="metadata" src={done.videoUrl}
+            <video key={`${done.exportId} ${readable}`} ref={video} className="post-video" controls playsInline preload="metadata" src={done.videoUrl}
               {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => (readable ? setUnreadable(url) : setPlain({ url, plays: false }))}
-              onLoadedMetadata={() => { if (!readable) setPlain({ url, plays: true }); }} aria-label="Finished video" />
+              onTimeUpdate={(e) => { const v = e.currentTarget; if (v.readyState >= 1) place.current = { of: done.exportId, seconds: v.currentTime }; }}
+              onLoadedMetadata={(e) => {
+                if (place.current.of === done.exportId) e.currentTarget.currentTime = place.current.seconds;
+                if (!readable) setPlain({ url, plays: true });
+              }} aria-label="Finished video" />
           )}
           {done?.durationMs != null && <p className="muted">{at(done.durationMs)}{done.videoBytes != null ? ` · ${formatBytes(done.videoBytes)}` : ""} · 1080 × 1920 MP4</p>}
           {shareable && done && (

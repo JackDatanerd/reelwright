@@ -1,6 +1,17 @@
 import { AwsClient } from "aws4fetch";
 import type { ObjectStore, UploadedPart } from "./env";
 
+/**
+ * "Save this as". A person's own file name may hold anything, so the plain form keeps only safe characters and the
+ * full name is sent percent-encoded beside it (RFC 6266).
+ */
+function disposition(name: string): string {
+  const plain = name.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (plain === name) return `attachment; filename="${plain}"`;
+  const full = encodeURIComponent(name.replace(/\p{Surrogate}/gu, "_")).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${plain}"; filename*=UTF-8''${full}`;
+}
+
 export function createStore(opts: { accountId: string; bucketName: string; accessKeyId: string; secretAccessKey: string; bucket: R2Bucket }): ObjectStore {
   const aws = new AwsClient({ accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey, service: "s3", region: "auto" });
   const base = `https://${opts.accountId}.r2.cloudflarestorage.com/${opts.bucketName}`;
@@ -76,6 +87,10 @@ export function createStore(opts: { accountId: string; bucketName: string; acces
         cursor = page.truncated ? page.cursor : undefined;
       } while (cursor);
     },
+    async list(startAfter, limit) {
+      const page = await opts.bucket.list({ prefix: "u/", limit, ...(startAfter ? { startAfter } : {}) });
+      return { objects: page.objects.map((o) => ({ key: o.key, uploadedMs: o.uploaded.getTime() })), more: page.truncated };
+    },
     async getBytes(key) {
       const o = await opts.bucket.get(key);
       return o ? new Uint8Array(await o.arrayBuffer()) : null;
@@ -91,10 +106,10 @@ export function createStore(opts: { accountId: string; bucketName: string; acces
     },
     async presignGet(key, ttl, downloadName) {
       const u = url(key, ttl);
-      // Only fixed names from the Worker reach here (never user text), but strip anything unusual anyway.
-      if (downloadName !== undefined) u.searchParams.set("response-content-disposition", `attachment; filename="${downloadName.replace(/[^A-Za-z0-9._-]/g, "_")}"`);
+      if (downloadName !== undefined) u.searchParams.set("response-content-disposition", disposition(downloadName));
       const s = await aws.sign(new Request(u, { method: "GET" }), { aws: { signQuery: true } });
-      return s.url;
+      // A space is signed as %20 but written into the address as "+", which storage may take literally.
+      return s.url.replace(/\+/g, "%20");
     },
   };
 }

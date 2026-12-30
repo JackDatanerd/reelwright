@@ -24,6 +24,7 @@ function depsFor(env: Env): Deps {
     runMedia: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).run(req),
     runExport: (req) => env.MEDIA_CONTAINER.getByName(req.exportId).runExport(req),
     runFaces: (req) => env.MEDIA_CONTAINER.getByName(req.jobId).runFaces(req),
+    removeOrphans: env.ORPHAN_CLEANUP === "delete",
     transcriber: new ScribeV3Transcriber({ apiKey: env.ELEVENLABS_API_KEY }),
     planner: plannerFor(env),
   };

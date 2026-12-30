@@ -120,6 +120,21 @@ describe("video", () => {
       g.IS_REACT_ACT_ENVIRONMENT = before;
     }
   });
+  it("keeps the player's place when the links are replaced", async () => {
+    world.exports = [done];
+    open();
+    const player = (await screen.findByLabelText("Finished video")) as HTMLVideoElement;
+    let now = 7;
+    Object.defineProperty(player, "currentTime", { configurable: true, get: () => now, set: (v: number) => { now = v; } });
+    Object.defineProperty(player, "readyState", { configurable: true, value: 4 });
+    fireEvent.timeUpdate(player);
+    Object.defineProperty(player, "readyState", { configurable: true, value: 0 }); // a new address is loading
+    now = 0;
+    fireEvent.timeUpdate(player);
+    fireEvent.loadedMetadata(player);
+    expect(screen.getByLabelText("Finished video")).toBe(player);
+    expect(now).toBe(7);
+  });
   it("opens the player plainly, without a cover, when the storage will not let the picture be read", async () => {
     world.exports = [done];
     open();

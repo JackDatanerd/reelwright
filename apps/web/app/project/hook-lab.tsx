@@ -9,6 +9,7 @@ import { endCardSpec, firstVoiceMs,brandedStyle,
 } from "@reelwright/core";
 import { drawCaption, type Ctx2D } from "@reelwright/renderer";
 import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById, type Template } from "@reelwright/templates";
+import { useFreshLinks } from "../../lib/use-fresh-links";
 import { api, ApiError } from "../../lib/api";
 import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
 import { storageChanged } from "../storage-used";
@@ -177,16 +178,17 @@ function Checklist({ checks, kind }: { checks: readonly Check[]; kind: string })
 
 /** Where the export of one opening stands, and its files. */
 function OpeningExport({ kind, item, queued, savedVersion }: { kind: OpeningKind; item: ExportView | undefined; queued: QueueUpdate | undefined; savedVersion: number | null }) {
-  const [links, setLinks] = useState<{ id: string; videoUrl: string; srtUrl: string; vttUrl: string } | null>(null);
+  const [links, setLinks] = useState<{ id: string; at: number; videoUrl: string; srtUrl: string; vttUrl: string } | null>(null);
   const [problem, setProblem] = useState("");
   const doneId = item?.status === "done" ? item.id : null;
   const load = useCallback(async (id: string) => {
     try {
       const r = await api<{ videoUrl: string; srtUrl: string; vttUrl: string }>(`/api/exports/${id}/downloads`);
-      setLinks({ id, ...r }); setProblem("");
+      setLinks({ id, at: Date.now(), ...r }); setProblem("");
     } catch (e) { setProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
   }, []);
   useEffect(() => { if (doneId) void load(doneId); }, [doneId, load]);
+  useFreshLinks(links && links.id === doneId ? links.at : null, () => { if (doneId) void load(doneId); });
   const name = OPENING_NAME[kind];
   // What "Export all three" says about this one comes first until it is rendering: an older video must not stand in for it.
   if (queued && (queued.state === "waiting" || queued.state === "not_started" || queued.state === "failed")) {

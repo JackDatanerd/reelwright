@@ -1,10 +1,10 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
 import { planFor } from "./export";
 import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
-import type { CommandLog, Deps, DocumentRow, UploadedPart } from "./env";
+import { StorageFull, type CommandLog, type Deps, type DocumentRow, type UploadedPart, type ExportRow } from "./env";
 import { dispatch, refund, stopContainer } from "./dispatch";
 import { finishUpload, originalKey, partCount, partSize } from "./uploads";
 import { storedAnswer } from "./transcribe";
@@ -96,6 +96,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       }
       return c.json({ assetId: asset.id, multipart: { partSize: LIMITS.uploadPartBytes, parts: partCount(body.size) } }, 201);
     }
+    // The link stays good after a delete, so the record says until when.
+    const linkUntil = new Date(d.now() + LIMITS.presignTtlSec * 1000).toISOString();
+    await d.db.updateAsset(asset.id, { link_until: linkUntil });
     const uploadUrl = await d.storage.presignPut(key, check.contentType, body.size, LIMITS.presignTtlSec);
     return c.json({ assetId: asset.id, uploadUrl, headers: { "content-type": check.contentType }, expiresIn: LIMITS.presignTtlSec }, 201);
   });
@@ -192,6 +195,20 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "process_media", undefined, spent));
     if (job) await dispatch(d, { jobId: job.id }); // none: a job is already live, or the sweeper will make one
     return c.json({ status: "uploaded", jobId: job?.id ?? null }, 202);
+  });
+
+  // The file as it was sent, to save on this device again.
+  app.get("/api/assets/:assetId/original", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status === "uploading") return c.json({ error: "not_ready" }, 409);
+    const key = originalKey(asset);
+    // A file refused for its own fault has been removed.
+    if (!(await d.storage.head(key))) return c.json({ error: "files_removed" }, 410);
+    return c.json({ url: await d.storage.presignGet(key, LIMITS.playbackTtlSec, asset.filename), expiresInSec: LIMITS.playbackTtlSec });
   });
 
   // Delete one clip or sound. Its files go through the sweeper (a database trigger lists them).
@@ -735,10 +752,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_FILE_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
-    if ((await d.db.storageUsed(project.owner_id)) >= LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
+    const reserveBytes = exportReserve(built.plan.durationMs, ratio);
     const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}), spendId: spent }));
+    let created: ExportRow | null;
+    try { created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}), spendId: spent, reserveBytes })); } catch (e) {
+      if (e instanceof StorageFull) return c.json({ error: "storage_quota" }, 403);
+      throw e;
+    }
     if (!created) {
       await d.db.unspend(spent);
       return c.json({ error: "already_running" }, 409);
@@ -792,10 +813,18 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!e || e.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (e.status !== "failed") return c.json({ error: "not_failed" }, 409);
     if (e.files_removed_at) return c.json({ error: "export_expired" }, 410);
-    if ((await d.db.storageUsed(e.owner_id)) >= LIMITS.maxUserStorageBytes) return c.json({ error: "storage_quota" }, 403);
+    const snapshot = await d.db.getExport(exportId);
+    const parsed = snapshot ? parseDocument(snapshot.document) : null;
+    const made = parsed?.ok ? planFor(parsed.project, isRatio(e.ratio) ? e.ratio : "9:16") : null;
+    // A snapshot that no longer plans fails again in the consumer, with its own words: a full account still says so.
+    const reserveBytes = made?.ok ? exportReserve(made.plan.durationMs, e.ratio) : 1;
     const spent = await d.db.spend(e.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const row = await refundOnError(d, spent, () => d.db.requeueFailedExport(exportId, e.attempts, spent));
+    let row: ExportRow | null;
+    try { row = await refundOnError(d, spent, () => d.db.requeueFailedExport(exportId, e.attempts, spent, reserveBytes)); } catch (e) {
+      if (e instanceof StorageFull) return c.json({ error: "storage_quota" }, 403);
+      throw e;
+    }
     if (!row) {
       await d.db.unspend(spent);
       return c.json({ error: "already_running" }, 409);
@@ -970,6 +999,13 @@ const TRANSCRIPT_BYTES_PER_MINUTE = 35_000;
  * Whether the project can still be saved with this clip's words in it. Transcripts that are on the way, or not yet in
  * the saved project, take their room too.
  */
+/** Storage to set aside for a video while it is made: by its length and the size of its shape. */
+export function exportReserve(durationMs: number, ratio: string): number {
+  const size = RATIO_SIZE[isRatio(ratio) ? ratio : "9:16"];
+  const share = (size.width * size.height) / (RATIO_SIZE["9:16"].width * RATIO_SIZE["9:16"].height);
+  return Math.ceil((durationMs / 1000) * LIMITS.exportBytesPerSec * share);
+}
+
 async function hasRoomFor(d: Deps, token: string, projectId: string, assetId: string, durationMs: number): Promise<boolean> {
   const saved = await d.db.userDocument(token, projectId);
   const parsed = saved ? parseDocument(saved.document) : null;

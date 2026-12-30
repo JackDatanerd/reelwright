@@ -98,7 +98,7 @@ function keepStarts(p: Project, clipId: string, ids: readonly string[], want: Re
     const starts = startsOf(out, clipId, options);
     const wrong = (id: string) => starts.has(id) !== want.has(id);
     // The other words first: pinning them usually settles the changed one as well.
-    const off = ids.find((id) => id !== changed && wrong(id)) ?? (wrong(changed) ? changed : undefined);
+    const off = ids.find((id) => id !== changed && wrong(id) && want.has(id)) ?? ids.find((id) => id !== changed && wrong(id)) ?? (wrong(changed) ? changed : undefined);
     if (off === undefined) break;
     const flag = want.has(off) ? "force" : "forbid";
     out = setToken(out, off, (t) => withBreak(t, flag, { joined: true, ...(off === changed ? {} : { pin: changed }) }));

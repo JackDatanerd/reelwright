@@ -493,7 +493,9 @@ describe("API hardening", () => {
     expect(a.code).toBe("ok");
     await db.exec(`update assets set derived_bytes=30 where id='${a.asset.id}'`);
     expect((await reserve(21)).code).toBe("storage_quota");
-    expect((await reserve(20)).code).toBe("ok");
+    // 80 used; a new file also needs a quarter of its size for what will be made from it.
+    expect((await reserve(17)).code).toBe("storage_quota");
+    expect((await reserve(16)).code).toBe("ok");
   });
   it("stops at 100 projects, and an update moves touched_at", async () => {
     const D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -624,7 +626,7 @@ describe("API audit: deleting an export, and what counts as used", () => {
   it("removing an export frees its quota and queues its files; only its owner's, only when it has ended", async () => {
     await db.exec(`insert into auth.users (id) values ('${F}')`);
     const project = (await one(`insert into public.projects (owner_id, name) values ('${F}', 'f') returning id`)).id;
-    await db.exec(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext) values ('${project}','${F}','c.mp4','video/mp4',100,'mp4')`);
+    await db.exec(`insert into public.assets (project_id, owner_id, filename, content_type, size_bytes, ext, status) values ('${project}','${F}','c.mp4','video/mp4',100,'mp4','ready')`);
     const e = (await one(`insert into public.exports (project_id, owner_id, doc_version, document) values ('${project}','${F}',1,'{"schemaVersion":1}') returning id`)).id;
     const gone = async (owner: string) => (await one(`select public.remove_export('${e}','${owner}') as ok`)).ok;
     const used = async () => Number((await one(`select public.storage_used('${F}') as n`)).n);

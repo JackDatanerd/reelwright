@@ -17,6 +17,29 @@ const UPLOAD_BATCH = 100;
 /** Deleting a large account lists thousands of folders, and each takes one quick call. */
 const FILE_BATCH = 100;
 
+/** Objects looked at per run: 144,000 a day at one run every five minutes. */
+const SCAN_PAGE = 500;
+/** Younger files may belong to work that is still being set up, or are already queued for a second look. */
+const ORPHAN_AGE_MS = 48 * 60 * 60 * 1000;
+const FOLDER = /^u\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/(exports\/)?[0-9a-f-]{36}\//;
+
+/** Compares one page of the bucket with the database, for files that every other way of removing them missed. */
+async function scanForOrphans(d: Deps): Promise<void> {
+  const page = await d.storage.list(await d.db.sweepCursor("orphans"), SCAN_PAGE);
+  const youngest = new Map<string, number>();
+  for (const o of page.objects) {
+    const folder = FOLDER.exec(o.key)?.[0];
+    if (folder) youngest.set(folder, Math.max(youngest.get(folder) ?? 0, o.uploadedMs));
+  }
+  const old = [...youngest].filter(([, at]) => at < d.now() - ORPHAN_AGE_MS).map(([folder]) => folder);
+  if (old.length) {
+    const found = await d.db.orphanPrefixes(old, d.removeOrphans === true);
+    if (found.length) console.warn("sweep orphans", d.removeOrphans ? "queued" : "found (ORPHAN_CLEANUP is not \"delete\")", found.length, found.slice(0, 10).join(" "));
+  }
+  // Only after the page has been dealt with, so a failure looks at it again.
+  await d.db.setSweepCursor("orphans", page.more ? page.objects.at(-1)!.key : "");
+}
+
 /**
  * Runs on a schedule. Each part stands alone, so one failure does not stop the others, and everything it does is safe
  * to do twice.
@@ -116,10 +139,17 @@ export async function sweep(d: Deps): Promise<void> {
   // Before "files", so what is found now is removed in the same run. A download link lives an hour.
   await step("retention", () => d.db.pruneExports(ago(LIMITS.playbackTtlSec), ago(FAILED_EXPORT_KEEP_SEC), BATCH));
 
+  // Before "files", so what is found now is removed in the same run.
+  await step("orphans", () => scanForOrphans(d));
+
   await step("files", async () => {
     for (const x of await d.db.dueDeletions(ago(0), FILE_BATCH)) {
       // One bad entry stays for the next run without holding up the rest.
-      await step("file", async () => { await d.storage.deletePrefix(x.prefix); await d.db.finishDeletion(x.id); });
+      await step("file", async () => {
+        if (x.upload_id && x.upload_key) await d.storage.abortMultipart(x.upload_key, x.upload_id);
+        await d.storage.deletePrefix(x.prefix);
+        await d.db.finishDeletion(x.id);
+      });
     }
   });
 }

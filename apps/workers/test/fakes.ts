@@ -1,3 +1,4 @@
+import { StorageFull } from "../src/env";
 import type { AssetRow, NewAsset, CommandLog, Db, Deps, DocumentBackupRow, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, Pending } from "@reelwright/media";
 import { LIMITS, TRANSIENT_JOB_ERRORS } from "@reelwright/media";
@@ -44,7 +45,10 @@ export function makeWorld() {
   const stale = new Set<string>();
   /** Uploading long enough for the sweeper to look whether the file arrived. */
   const arrivals = new Set<string>();
-  const deletions: { id: number; prefix: string }[] = [];
+  const deletions: { id: number; prefix: string; upload_key?: string; upload_id?: string }[] = [];
+  const listed: { key: string; uploadedMs: number }[] = [];
+  const claimed = new Set<string>(); // folders the database knows
+  const cursors = new Map<string, string>();
   const deletedUsers: string[] = [];
   const prunes: { superseded: string; failed: string; limit: number }[] = [];
   const stopped: string[] = [];
@@ -155,6 +159,14 @@ export function makeWorld() {
     async dueDeletions() { return deletions.map((x) => ({ ...x })); },
     async finishDeletion(did) { const i = deletions.findIndex((x) => x.id === did); if (i >= 0) deletions.splice(i, 1); },
     async deleteUsageBefore() {},
+    // The rule itself is SQL (orphan_prefixes) and is tested in db-tests.
+    async orphanPrefixes(prefixes, remove) {
+      const found = prefixes.filter((p) => !claimed.has(p));
+      if (remove) for (const prefix of found) deletions.push({ id: deletions.length + 1000, prefix });
+      return found;
+    },
+    async sweepCursor(name) { return cursors.get(name) ?? ""; },
+    async setSweepCursor(name, c) { cursors.set(name, c); },
     // The rule itself is SQL (prune_exports) and is tested in db-tests.
     async pruneExports(superseded, failed, limit) { prunes.push({ superseded, failed, limit }); },
     async getAsset(aid) { return assets.find((a) => a.id === aid) ?? null; },
@@ -193,6 +205,8 @@ export function makeWorld() {
     async assetIdsInProject(pid) { return assets.filter((a) => a.project_id === pid).map((a) => a.id); },
     // Session 8. The unique index "one live export per project" is mirrored here.
     async createExportIfNone(a) {
+      // Stand-in for create_export: room is checked before the row is made.
+      if ((await db.storageUsed(a.ownerId)) + (a.reserveBytes ?? 0) > LIMITS.maxUserStorageBytes) throw new StorageFull();
       if (exportRows.some((e) => e.project_id === a.projectId && (e.status === "queued" || e.status === "running"))) return null;
       const row: ExportRow = { id: id(), project_id: a.projectId, owner_id: a.ownerId, status: "queued", attempts: 0, error: null, doc_version: a.docVersion, ratio: a.ratio, opening: a.opening ?? null, document: a.document, duration_ms: null, video_bytes: null, created_at: "2026-12-14T08:00:00Z", started_at: null, finished_at: null, ...(a.spendId ? { spend_id: a.spendId } : {}) };
       exportRows.push(row); return { ...row };
@@ -201,7 +215,9 @@ export function makeWorld() {
     async updateExport(eid, patch) { Object.assign(exportRows.find((x) => x.id === eid)!, patch); },
     async userExport(token, eid) { const u = uidOf(token); const e = exportRows.find((x) => x.id === eid && x.owner_id === u); return e ? statusOf(e) : null; },
     async userExports(token, pid, limit, postable) { const u = uidOf(token); return exportRows.filter((x) => x.project_id === pid && x.owner_id === u && (!postable || (x.status === "done" && x.ratio === "9:16"))).slice(-limit).reverse().map(statusOf); },
-    async requeueFailedExport(eid, attempts, spendId) {
+    async requeueFailedExport(eid, attempts, spendId, reserveBytes) {
+      const owner = exportRows.find((x) => x.id === eid)?.owner_id;
+      if (owner && (await db.storageUsed(owner)) + (reserveBytes ?? 0) > LIMITS.maxUserStorageBytes) throw new StorageFull();
       const e = exportRows.find((x) => x.id === eid);
       if (!e || e.status !== "failed" || e.attempts !== attempts || e.files_removed_at) return null;
       if (exportRows.some((x) => x.project_id === e.project_id && (x.status === "queued" || x.status === "running"))) return null;
@@ -226,6 +242,10 @@ export function makeWorld() {
   const etags = new Map<string, string>();
   const multiparts = new Map<string, { key: string; parts: Map<number, number> }>();
   const storage: ObjectStore = {
+    async list(startAfter, limit) {
+      const all = listed.filter((o) => o.key > startAfter).sort((a, b) => (a.key < b.key ? -1 : 1));
+      return { objects: all.slice(0, limit), more: all.length > limit };
+    },
     async head(key) { const s = objects.get(key); return s === undefined ? null : { size: s, etag: etags.get(key) ?? `etag-${s}` }; },
     async deletePrefix(prefix) { for (const k of [...objects.keys()]) if (k.startsWith(prefix)) { objects.delete(k); blobs.delete(k); deleted.push(k); } },
     async delete(key) { objects.delete(key); blobs.delete(key); deleted.push(key); },
@@ -274,7 +294,7 @@ export function makeWorld() {
   };
   return {
     consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, setAside, reads, writes, transcribeCalls,
-    costs, arrivals, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, deletedUsers, prunes, etags, stopped,
+    costs, arrivals, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, listed, claimed, cursors, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },
     setExportRunner: (f: typeof exportRunner) => { exportRunner = f; },

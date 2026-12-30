@@ -9,6 +9,8 @@ export const LIMITS = {
   uploadPartBytes: 8 * 1024 * 1024, // every part but the last (R2 needs at least 5 MiB, all the same size)
   maxPartsPerRequest: 16, // signed part links handed out at a time
   playbackTtlSec: 60 * 60, // playback URL lifetime
+  /** Storage set aside for each second of a 1080 x 1920 export while it is being made (8 Mbit/s, above what CRF 18 gives speech video). */
+  exportBytesPerSec: 1_000_000,
   maxWidth: 4096,
   maxHeight: 4096,
   /** One FFmpeg run (one whole export) in the container. It may outlast a queue delivery: see jobWaitSec. */

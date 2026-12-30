@@ -5,8 +5,9 @@ import { RATIO_SIZE, loudnessCheck, parseExportLoudness, type ExportLoudness, ty
 import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
 import { exportIsStale, type FinishedExport } from "../../lib/publish";
 import { storageChanged } from "../storage-used";
+import { useFreshLinks } from "../../lib/use-fresh-links";
 
-interface Links { id: string; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }
+interface Links { id: string; at: number; videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }
 
 /** What the newest finished export measures, for the Checks panel. loudness null = that export has no report. */
 export interface ExportMeasured { exportId: string; docVersion: number; loudness: ExportLoudness | null; renderKey: string | null; ratio?: Ratio }
@@ -78,11 +79,12 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
   const fetchLinks = useCallback(async (id: string) => {
     try {
       const r = await api<{ videoUrl: string; srtUrl: string; vttUrl: string; loudness?: unknown; renderKey?: string | null }>(`/api/exports/${id}/downloads`);
-      if (alive.current) { setLinks({ id, ...r }); setLinkProblem(""); }
+      if (alive.current) { setLinks({ id, at: Date.now(), ...r }); setLinkProblem(""); }
     } catch (e) { if (alive.current) setLinkProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
   }, []);
   const doneId = latest?.status === "done" ? latest.id : null;
   useEffect(() => { if (doneId && links?.id !== doneId) void fetchLinks(doneId); }, [doneId, links?.id, fetchLinks]);
+  useFreshLinks(links && links.id === doneId ? links.at : null, () => { if (doneId) void fetchLinks(doneId); });
   const measured = links && latest && links.id === latest.id ? parseExportLoudness(links.loudness ?? null) : null;
   const latestVersion = latest?.docVersion;
   useEffect(() => { if (links && doneId && links.id === doneId && latestVersion !== undefined) onMeasured?.({ exportId: links.id, docVersion: latestVersion, loudness: parseExportLoudness(links.loudness ?? null), renderKey: links.renderKey ?? null, ratio }); }, [links, doneId, latestVersion, ratio, onMeasured]);

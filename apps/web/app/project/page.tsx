@@ -148,6 +148,20 @@ function Inner() {
     catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
   }
   const retryButton = (a: Asset) => RETRYABLE.has(a.error ?? "") && <> <button className="secondary" aria-label={`Try ${a.filename} again`} onClick={() => void retry(a)}>Try again</button></>;
+  // The link is made when it is asked for; storage sends it as an attachment, so the page stays where it is.
+  async function download(a: Asset) {
+    setMsg("");
+    try {
+      const { url } = await api<{ url: string }>(`/api/assets/${a.id}/original`);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = a.filename;
+      link.click();
+    } catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
+  }
+  // Not one that is still arriving, nor one that was refused for its own fault (its file is gone).
+  const downloadButton = (a: Asset) => a.status !== "uploading" && (a.status !== "failed" || RETRYABLE.has(a.error ?? ""))
+    && <><button className="secondary" aria-label={`Download ${a.filename}`} onClick={() => void download(a)}>Download</button> </>;
   const deleteButton = (a: Asset) => <button className="secondary" aria-label={`Delete ${a.filename}`} onClick={() => void remove(a)}>Delete</button>;
 
   async function makeDraft(a: Asset) {
@@ -235,7 +249,7 @@ function Inner() {
             <span>{a.filename}</span>
             <span>{a.status === "ready" ? <span className="muted">Ready. Choose it under Music in the inspector.</span>
               : a.status === "failed" ? <><span className="error">{explainMusic(a.error ?? "", explain)}</span>{retryButton(a)}</>
-              : <span className="muted">{waiting(a)}</span>} {deleteButton(a)}</span>
+              : <span className="muted">{waiting(a)}</span>} {downloadButton(a)}{deleteButton(a)}</span>
           </li>
         ))}
       </ul>
@@ -256,7 +270,7 @@ function Inner() {
                 <button onClick={() => play(a.id)}>Play</button></span>
                 : a.status === "failed" ? <><span className="error">{explain(a.error ?? "")}</span>{retryButton(a)}</>
                 : <span className="muted">{waiting(a)}</span>}
-              {" "}{deleteButton(a)}
+              {" "}{downloadButton(a)}{deleteButton(a)}
             </span>
           </li>
         ))}

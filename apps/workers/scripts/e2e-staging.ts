@@ -12,6 +12,7 @@
  * A check that the later ones depend on ends the run when it fails, so the first cause is the last thing printed.
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -235,6 +236,83 @@ try {
     expectStatus(await api(doc, B.token), 404);
     expectStatus(await api(doc, B.token, { method: "PUT", body }), 404);
     expectStatus(await api(`/api/assets/${assetId}/transcript`, B.token), 404);
+  });
+
+  // ---- Storage against the real bucket (storage audit) ----
+  await check("A downloads the file that was sent, as an attachment; B cannot", async () => {
+    expectStatus(await api(`/api/assets/${assetId}/original`, B.token), 404);
+    const r = await api(`/api/assets/${assetId}/original`, A.token);
+    expectStatus(r, 200);
+    const file = await fetch(((await r.json()) as { url: string }).url);
+    expectStatus(file, 200);
+    const as = file.headers.get("content-disposition") ?? "";
+    if (!as.startsWith("attachment; filename=")) throw new Error(`not served as an attachment: ${as}`);
+    if ((await file.arrayBuffer()).byteLength !== size) throw new Error("not the size that was uploaded");
+  });
+  await check("an upload in parts can be continued, put together, and keeps an unusual name", async () => {
+    // Two parts. Random bytes: it is refused by processing later, which does not matter here.
+    const data = randomBytes(9 * 1024 * 1024);
+    const name = "Siku ya 1 – pwani (mwisho).mp4";
+    const r = await api(`/api/projects/${projectId}/uploads`, A.token, { method: "POST", body: JSON.stringify({ filename: name, contentType: "video/mp4", size: data.length, resumable: true }) });
+    expectStatus(r, 201);
+    const u = (await r.json()) as { assetId: string; multipart: { partSize: number; parts: number } };
+    const send = async (n: number) => {
+      const links = await api(`/api/assets/${u.assetId}/parts`, A.token, { method: "POST", body: JSON.stringify({ numbers: [n] }) });
+      expectStatus(links, 200);
+      const url = ((await links.json()) as { urls: Record<string, string> }).urls[n]!;
+      expectStatus(await fetch(url, { method: "PUT", body: data.subarray((n - 1) * u.multipart.partSize, n * u.multipart.partSize) }), 200);
+    };
+    await send(1);
+    const state = await api(`/api/assets/${u.assetId}/upload`, A.token);
+    expectStatus(state, 200);
+    const done = ((await state.json()) as { done: number[] }).done;
+    if (done.join() !== "1") throw new Error(`storage lists parts [${done.join()}] after sending part 1`);
+    expectStatus(await api(`/api/assets/${u.assetId}/complete`, A.token, { method: "POST" }), 409);
+    await send(2);
+    expectStatus(await api(`/api/assets/${u.assetId}/complete`, A.token, { method: "POST" }), 202);
+    const link = await api(`/api/assets/${u.assetId}/original`, A.token);
+    expectStatus(link, 200);
+    const file = await fetch(((await link.json()) as { url: string }).url);
+    const as = file.headers.get("content-disposition") ?? "";
+    if (!as.includes(`filename*=UTF-8''${encodeURIComponent(name).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))}`)) throw new Error(`name not kept: ${as}`);
+    if (!Buffer.from(await file.arrayBuffer()).equals(data)) throw new Error("the parts were not put together as sent");
+  });
+  await check("an unfinished upload in parts is deleted cleanly", async () => {
+    const r = await api(`/api/projects/${projectId}/uploads`, A.token, { method: "POST", body: JSON.stringify({ filename: "left.mp4", contentType: "video/mp4", size: 9 * 1024 * 1024, resumable: true }) });
+    const { assetId: left } = (await r.json()) as { assetId: string };
+    expectStatus(await api(`/api/assets/${left}`, A.token, { method: "DELETE" }), 200);
+    expectStatus(await api(`/api/assets/${left}/upload`, A.token), 404);
+  });
+  await check("an export renders, and its three files download as attachments (poll up to 15 min)", async () => {
+    const script = {
+      tokens: [{ id: "w0", assetId, kind: "word", start: 0, end: 500, text: "hello" }, { id: "w1", assetId, kind: "word", start: 500, end: 1000, text: "there" }],
+      sequence: [{ id: "c1", assetId, firstTokenId: "w0", lastTokenId: "w1", removed: [] }],
+      music: null, captionStyle: {}, version: 2,
+    };
+    expectStatus(await api(doc, A.token, { method: "PUT", body: JSON.stringify({ expectedVersion: 1, document: { schemaVersion: 1, project: script } }) }), 200);
+    const started = await api(`/api/projects/${projectId}/exports`, A.token, { method: "POST", body: "{}" });
+    expectStatus(started, 202);
+    const { exportId } = (await started.json()) as { exportId: string };
+    const deadline = Date.now() + 15 * 60_000;
+    for (;;) {
+      const list = (await (await api(`/api/projects/${projectId}/exports`, A.token)).json()) as { exports: { id: string; status: string; error: string | null }[] };
+      const row = list.exports.find((e) => e.id === exportId);
+      if (row?.status === "done") break;
+      if (row?.status === "failed") throw new Error(`export failed: ${row.error}`);
+      if (Date.now() > deadline) throw new Error(`timed out, last status: ${row?.status}`);
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    expectStatus(await api(`/api/exports/${exportId}/downloads`, B.token), 404);
+    const r = await api(`/api/exports/${exportId}/downloads`, A.token);
+    expectStatus(r, 200);
+    const links = (await r.json()) as { videoUrl: string; srtUrl: string; vttUrl: string };
+    for (const [url, name] of [[links.videoUrl, "reelwright-export.mp4"], [links.srtUrl, "reelwright-captions.srt"], [links.vttUrl, "reelwright-captions.vtt"]] as const) {
+      const file = await fetch(url);
+      expectStatus(file, 200);
+      const as = file.headers.get("content-disposition") ?? "";
+      if (as !== `attachment; filename="${name}"`) throw new Error(`${name} served as: ${as}`);
+      if ((await file.arrayBuffer()).byteLength === 0) throw new Error(`${name} is empty`);
+    }
   });
 } catch (e) {
   if (!(e instanceof Stop)) throw e;

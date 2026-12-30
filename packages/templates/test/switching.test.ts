@@ -199,3 +199,15 @@ describe("template switching (property)", () => {
 function normalizedStyle(raw: unknown): CaptionStyleSetting {
   return withTemplate(raw, resolveTemplate(raw).id);
 }
+
+describe("split and join round trip (found by the property above)", () => {
+  // A later split at word 49 had left word 47's pin in place; joining and splitting word 45 pinned word 46 instead.
+  it("puts an earlier split's pin back where it was", () => {
+    let p = setCaptionStyle(project(), { templateId: "impact-stack" });
+    for (const j of [45, 49]) p = splitCaption(p, "c1", words(p)[j]!.id, optionsOf(p)).project;
+    const tok = words(p)[45]!.id;
+    const back = splitCaption(mergeCaption(p, "c1", tok, optionsOf(p)).project, "c1", tok, optionsOf(p)).project;
+    const flags = (q: Project) => q.tokens.filter((t) => t.break !== undefined).map((t) => [t.id, t.break, t.pin ?? null]);
+    expect(flags(back)).toEqual(flags(p));
+  });
+});

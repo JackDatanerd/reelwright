@@ -1,5 +1,12 @@
 import { LIMITS } from "@reelwright/media";
-import type { AssetRow, Db, DocumentBackupRow, DocumentRow, ExportRow, ExportStatusRow, JobRow, PostResultRow, ProjectRow, TranscriptRow } from "./env";
+import { StorageFull, type AssetRow, type Db, type DocumentBackupRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
+
+/** What create_export and requeue_export answer. */
+const exportOutcome = (r: unknown): ExportRow | null => {
+  const o = r as { code: string; export?: ExportRow };
+  if (o.code === "storage_quota") throw new StorageFull();
+  return o.code === "ok" ? o.export! : null;
+};
 
 /** The columns of `exports` the browser may select (not `document`). */
 const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at,files_removed_at,attempt_base";
@@ -110,7 +117,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = await ok(await fetchImpl(rest(`assets?id=eq.${enc(id)}&${abandoned(before)}`), { method: "DELETE", headers: { ...svc, prefer: "return=representation" } }));
       return ((await r.json()) as unknown[]).length > 0;
     },
-    async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix&limit=${limit}`); },
+    async dueDeletions(now, limit) { return list(`storage_deletions?not_before=lte.${enc(now)}&order=not_before&select=id,prefix,upload_key,upload_id&limit=${limit}`); },
     async finishDeletion(id) { await remove(`storage_deletions?id=eq.${id}`); },
     async pruneExports(supersededBefore, failedBefore, limit) {
       await rpc("prune_exports", { p_superseded_before: supersededBefore, p_failed_before: failedBefore, p_limit: limit });
@@ -189,12 +196,10 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     },
     // ---- Session 8 ----
     async createExportIfNone(a) {
-      const r = await fetchImpl(rest("exports"), {
-        method: "POST", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ project_id: a.projectId, owner_id: a.ownerId, doc_version: a.docVersion, document: a.document, ratio: a.ratio, ...(a.opening ? { opening: a.opening } : {}), ...(a.spendId ? { spend_id: a.spendId } : {}) }),
-      });
-      if (r.status === 409) return null; // unique index: this project already has a live export
-      return one<ExportRow>(r);
+      return exportOutcome(await rpc("create_export", {
+        p_project: a.projectId, p_owner: a.ownerId, p_doc_version: a.docVersion, p_document: a.document, p_ratio: a.ratio,
+        p_opening: a.opening ?? null, p_spend: a.spendId ?? null, p_bytes: a.reserveBytes ?? 0, p_max_bytes: LIMITS.maxUserStorageBytes,
+      }));
     },
     async getExport(id) {
       return one<ExportRow>(await fetchImpl(rest(`exports?id=eq.${enc(id)}&select=*`), { headers: svc }));
@@ -211,14 +216,19 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       if (!r.ok) throw new Error(`db_${r.status}`);
       return (await r.json()) as ExportStatusRow[];
     },
-    async requeueFailedExport(id, attempts, spendId) {
-      // One statement: only a row that is still failed changes. The unique index refuses it if another export of the project is live (409).
-      const r = await fetchImpl(rest(`exports?id=eq.${enc(id)}&status=eq.failed&attempts=eq.${attempts}&files_removed_at=is.null`), {
-        method: "PATCH", headers: { ...svc, prefer: "return=representation" },
-        body: JSON.stringify({ status: "queued", error: null, attempt_base: attempts, started_at: null, finished_at: null, spend_id: spendId ?? null, refused: 0 }),
-      });
-      if (r.status === 409) return null;
-      return one<ExportRow>(r);
+    async requeueFailedExport(id, attempts, spendId, reserveBytes) {
+      // One locked step: only a row that is still failed changes, and only if there is room for its video.
+      return exportOutcome(await rpc("requeue_export", { p_id: id, p_attempts: attempts, p_spend: spendId ?? null, p_bytes: reserveBytes ?? 0, p_max_bytes: LIMITS.maxUserStorageBytes }));
+    },
+    async orphanPrefixes(prefixes, remove_) {
+      return (await rpc("orphan_prefixes", { p_prefixes: prefixes, p_delete: remove_ })) as string[];
+    },
+    async sweepCursor(name) {
+      return (await one<{ cursor: string }>(await fetchImpl(rest(`sweep_state?name=eq.${enc(name)}&select=cursor`), { headers: svc })))?.cursor ?? "";
+    },
+    async setSweepCursor(name, cursor) {
+      const r = await fetchImpl(rest("sweep_state?on_conflict=name"), { method: "POST", headers: { ...svc, prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ name, cursor }) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
     },
     async addCommandLog(a, createdAt) {
       const r = await fetchImpl(rest("command_log"), { method: "POST", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify({ ...a, created_at: createdAt }) });

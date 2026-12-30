@@ -62,6 +62,7 @@ export const FACES_ERROR_TEXT: Record<string, string> = {
   timeout: "Finding faces took too long for this clip.",
   ffmpeg_failed: "Finding faces failed. Try again.",
   storage_failed: "Storage did not respond. Try again.",
+  unavailable: "We could not look for faces just now. Try again in a few minutes.",
   output_failed: "Finding faces failed. Try again.",
   bad_track: "The faces found could not be read. Try again.",
   cancelled: "Finding faces was stopped. Press Auto-reframe to try again.",

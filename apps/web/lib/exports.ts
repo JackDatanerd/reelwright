@@ -30,6 +30,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   input_failed: "One of your clips could not be read while rendering. Try again.",
   output_failed: "The finished video could not be saved. Try again.",
   storage_failed: "Storage did not respond. Try again.",
+  unavailable: "We could not render this just now. Try again in a few minutes.",
   timeout: "Rendering took too long. Try a shorter project.",
   font_failed: "The caption font could not be loaded for rendering. This is a problem on our side; try again later.",
   plan_invalid: "The project could not be prepared for rendering. Try again; if it keeps failing, reload the page and export again.",

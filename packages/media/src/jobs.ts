@@ -10,13 +10,18 @@ export interface JobMessage {
   attempt?: number;
   /** How many times this attempt's wait has been passed on: a second copy of a message is recognised by it. */
   hop?: number;
+  /** The container's finished answer, when storage could not yet be asked about its files: check again, do not redo. */
+  answer?: KeptAnswer;
 }
+/** A successful answer of any kind of container work. */
+export type KeptAnswer = Extract<RunResult | FacesRunResult | ExportRunResult, { ok: true }>;
 /** Queue message for an export (Session 8). */
 export interface ExportMessage {
   exportId: string;
   cont?: true;
   attempt?: number;
   hop?: number;
+  answer?: KeptAnswer;
 }
 export type QueueMessage = JobMessage | ExportMessage;
 export const isExportMessage = (m: QueueMessage): m is ExportMessage => "exportId" in m;
@@ -31,7 +36,7 @@ export interface RunRequest {
 }
 
 /** Failures of the machinery rather than of the file: the file is kept and the person may try again. */
-export const TRANSIENT_JOB_ERRORS: readonly JobError[] = ["ffmpeg_failed", "storage_failed", "output_failed", "timeout"];
+export const TRANSIENT_JOB_ERRORS: readonly JobError[] = ["ffmpeg_failed", "storage_failed", "output_failed", "timeout", "unavailable"];
 
 /** The container is still working: ask again. No job may hold one queue invocation open for longer than Cloudflare allows. */
 export interface Pending { pending: true }
@@ -70,6 +75,7 @@ export type JobError =
   | "unsupported_codec" // FFmpeg has no decoder for the picture or for any of the sound
   | "too_long"
   | "too_big_dimensions"
+  | "unavailable" // our side: no container could be started, or contact with it was lost
   | "ffmpeg_failed"
   | "timeout"
   | "output_failed"
@@ -148,6 +154,7 @@ export type ExportError =
   | "plan_invalid" // the plan in storage is damaged
   | "input_failed" // an original could not be fetched or read
   | "font_failed"
+  | "unavailable" // our side: no container could be started, or contact with it was lost
   | "ffmpeg_failed"
   | "timeout"
   | "output_failed"
@@ -184,6 +191,7 @@ export type FacesError =
   | "not_video"
   | "proxy_missing"
   | "bad_request"
+  | "unavailable" // our side: no container could be started, or contact with it was lost
   | "ffmpeg_failed"
   | "detector_failed"
   | "timeout"

@@ -78,7 +78,7 @@ describe("room for containers", () => {
     Object.assign(row(), { refused: LIMITS.maxStartRefusals - 1, spend_id: spent });
     w.deps.runMedia = unstarted;
     await handleJob({ jobId }, w.deps);
-    expect(row()).toMatchObject({ status: "failed", error: "ffmpeg_failed" });
+    expect(row()).toMatchObject({ status: "failed", error: "unavailable" });
     expect(a.status).toBe("failed");
     expect(back).toEqual([spent]);
     expect(w.queue).toHaveLength(0);

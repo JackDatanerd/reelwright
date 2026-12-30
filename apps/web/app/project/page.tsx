@@ -17,7 +17,7 @@ export default function ProjectPage() {
 }
 
 /** Failures that were not the file's fault (TRANSIENT_JOB_ERRORS on the server). */
-const RETRYABLE = new Set(["ffmpeg_failed", "storage_failed", "output_failed", "timeout"]);
+const RETRYABLE = new Set(["ffmpeg_failed", "storage_failed", "output_failed", "timeout", "unavailable"]);
 
 function Inner() {
   const id = useSearchParams().get("id") ?? "";

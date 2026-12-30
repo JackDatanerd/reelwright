@@ -161,10 +161,15 @@ describe("room for containers", () => {
     expect(await start(two, 1, 5)).toBe("full");
     const made = (await db.createExportIfNone({ projectId: project, ownerId: A, docVersion: 1, document: serializeDocument(emptyProject()), ratio: "9:16" }))!;
     expect(await start(made.id, 5, 1, "exports")).toBe("full");
-    expect(await start(made.id, 5, 2, "exports")).toBe("claimed");
-    expect(jobState(two)).toBe("queued 0 -");
-    expect(await db.passOn("jobs", two, 0, 0, "queued")).toBe(true);
-    expect(await db.passOn("jobs", two, 0, 0, "queued")).toBe(false);
+    expect(await start(made.id, 5, 2, "exports")).toBe("full"); // the second place is for the job that has waited longer
+    expect(await start(two, 5, 2)).toBe("claimed");
+    expect(sql(`select waiting_since is not null from public.jobs where id = '${two}'`)).toBe("t");
+    expect(await start(made.id, 5, 3, "exports")).toBe("claimed");
+    const three = await queued();
+    expect(await start(three, 5, 3)).toBe("full");
+    expect(jobState(three)).toBe("queued 0 -");
+    expect(await db.passOn("jobs", three, 0, 0, "queued")).toBe(true);
+    expect(await db.passOn("jobs", three, 0, 0, "queued")).toBe(false);
   });
 
   it("gives the last place to only one of two claims at once", async () => {

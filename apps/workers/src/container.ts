@@ -19,7 +19,15 @@ const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB, 16 GB disk: room for a 2 GB ori
  */
 export const IDLE_MS = (LIMITS.maxJobSec + 5 * 60) * 1000;
 
+/** Calls in a row that may fail to reach a running container before it is taken to be stuck. */
+export const MAX_LOST = 5;
+
+/** A container that is up and cannot be reached: our failure, and a counted one, so it cannot go round for ever. */
+const STUCK = { ok: false, error: "unavailable" } as const;
+
 export class MediaContainer extends DurableObject<Env> {
+  private lost = 0;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // A restarted object (a deploy, say) has lost the idle time it had set on a container that is still working.
@@ -29,6 +37,7 @@ export class MediaContainer extends DurableObject<Env> {
 
   /** Cancelled, or given up on. */
   async stop(): Promise<void> {
+    this.lost = 0;
     try { await this.ctx.container?.destroy(); } catch { /* already gone */ }
   }
 
@@ -72,8 +81,11 @@ export class MediaContainer extends DurableObject<Env> {
         // Without this the runtime stops the container as soon as this object goes quiet between two deliveries.
         await c.setInactivityTimeout(IDLE_MS);
       } catch (e) {
-        // A container that was already working and now does not answer is an ordinary failure of this attempt.
-        if (wasRunning) throw e;
+        if (wasRunning) {
+          if (this.keep(c)) { stillWorking = true; return { pending: true }; }
+          if (c.running) return STUCK as T;
+          throw e;
+        }
         console.error("container not started", this.ctx.id?.name ?? "", e instanceof Error ? e.message : String(e));
         return { unstarted: true };
       }
@@ -83,17 +95,28 @@ export class MediaContainer extends DurableObject<Env> {
         const res = await port.fetch(`http://container${path}?wait=${LIMITS.jobWaitSec * 1000}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
         if (res.status === 202) {
           stillWorking = true; // asked again later: the same id joins the running job
+          this.lost = 0;
           return { pending: true };
         }
         if (!res.ok) return null;
         return (await res.json()) as T;
       } catch (e) {
-        console.error("container died", this.ctx.id?.name ?? "", e instanceof Error ? e.message : String(e));
-        return null;
+        console.error("container call failed", this.ctx.id?.name ?? "", e instanceof Error ? e.message : String(e));
+        // Only the call may have broken. A container that is still up keeps its work, and is asked again.
+        if (this.keep(c)) { stillWorking = true; return { pending: true }; }
+        return c.running ? (STUCK as T) : null;
       }
     } finally {
-      if (!stillWorking) try { await c.destroy(); } catch { /* already gone */ }
+      if (!stillWorking) {
+        this.lost = 0;
+        try { await c.destroy(); } catch { /* already gone */ }
+      }
     }
+  }
+
+  /** Whether a container that could not be reached is left to work. Never for good: a stuck one is destroyed. */
+  private keep(c: { running: boolean }): boolean {
+    return c.running && ++this.lost < MAX_LOST;
   }
 }
 

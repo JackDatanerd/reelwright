@@ -2,7 +2,7 @@
 // refunds for failures on our side, and files an export still needs.
 import { describe, expect, it } from "vitest";
 import { buildTokens, createClip, emptyProject } from "@reelwright/core";
-import { assetPrefix, exportPrefix, keys, type QueueMessage } from "@reelwright/media";
+import { LIMITS, assetPrefix, exportPrefix, keys, type QueueMessage } from "@reelwright/media";
 import { createApi } from "../src/api";
 import { handleJob } from "../src/consumer";
 import { handleExport } from "../src/export";
@@ -192,6 +192,7 @@ describe("edges of a delivery", () => {
     w.jobs[0]!.attempts = 2;
     w.setRunner(async () => { a.status = "ready"; throw new Error("container_destroyed"); });
     await handleJob({ jobId }, w.deps);
+    await handleJob(w.queue.shift() as never, w.deps); // the call failed, so it is asked again
     expect(a.status).toBe("ready");
     expect(w.jobs[0]!.status).toBe("done");
   });
@@ -247,6 +248,10 @@ describe("the day's allowance", () => {
     w.jobs[0]!.attempts = 2;
     w.setFaceRunner(async () => { throw new Error("container_not_healthy"); });
     await handleJob({ jobId }, w.deps);
+    expect(w.jobs[0]!.status).toBe("running"); // the container may be working: asked again until the attempt's time is up
+    const now = w.deps.now;
+    w.deps.now = () => now() + LIMITS.maxJobSec * 1000 + 1;
+    await handleJob(w.queue.shift() as never, w.deps);
     expect(w.jobs[0]!.status).toBe("failed");
     expect(left(w)).toBe(0);
     expect(w.stopped).toEqual([jobId]);

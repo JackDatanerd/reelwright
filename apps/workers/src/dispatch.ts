@@ -1,4 +1,4 @@
-import { LIMITS, type QueueMessage } from "@reelwright/media";
+import { LIMITS, type KeptAnswer, type QueueMessage } from "@reelwright/media";
 import type { Deps, ExportRow, JobRow } from "./env";
 
 /** The row is already saved, so a queue that refuses is not the person's problem: the sweeper sends it again. */
@@ -85,9 +85,9 @@ export async function releasing<T>(table: "jobs" | "exports", id: string, held: 
 /**
  * The container is still working: hand the wait to a new queue message. "waiting": nothing more for this delivery to
  * do. "out_of_time": the attempt has had its whole time. A database blip here is not the job's failure: the next
- * delivery checks ownership again.
+ * delivery checks ownership again. `answer` goes with the message: a finished result whose files are still to be checked.
  */
-export async function handOver(table: "jobs" | "exports", id: string, held: Held, d: Deps): Promise<"waiting" | "out_of_time"> {
+export async function handOver(table: "jobs" | "exports", id: string, held: Held, d: Deps, answer?: KeptAnswer): Promise<"waiting" | "out_of_time"> {
   // Before `hop` moves: nothing after it may fail, or a redelivery of this message would be taken for a second copy.
   if (d.now() - held.startedMs >= LIMITS.maxJobSec * 1000) return "out_of_time";
   let hop: number | undefined = held.hop + 1;
@@ -103,7 +103,7 @@ export async function handOver(table: "jobs" | "exports", id: string, held: Held
     console.error("hand over", id, why(e));
     hop = undefined; // not known whether it was written
   }
-  const message = { ...about(table, id), cont: true as const, attempt: held.attempt, ...(hop === undefined ? {} : { hop }) };
+  const message = { ...about(table, id), cont: true as const, attempt: held.attempt, ...(hop === undefined ? {} : { hop }), ...(answer ? { answer } : {}) };
   // A queue that refuses is not fatal: the row stops being touched and the sweeper takes over.
   try { await d.enqueue(message, ASK_AGAIN_SEC); } catch (e) { console.error("enqueue", id, why(e)); }
   return "waiting";

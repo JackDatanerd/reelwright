@@ -120,6 +120,7 @@ export const ERROR_TEXT: Record<string, string> = {
   too_big_dimensions: "That video is larger than 4096 pixels on a side.",
   probe_failed: "We could not read that file.",
   ffmpeg_failed: "Processing failed.",
+  unavailable: "We could not process this just now. Try again in a few minutes.",
   unsupported_codec: "This file uses a video or sound format we cannot read (some pro and raw camera formats). Save it as H.264 or HEVC with AAC sound and upload that.",
   timeout: "Processing took too long.",
   output_failed: "Processing failed.",

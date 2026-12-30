@@ -23,7 +23,7 @@ export const LIMITS = {
   /** Containers working at once: all users, and one user. Keep the first within the Cloudflare account's limits. */
   maxContainers: 20,
   maxContainersPerUser: 3,
-  /** Times a container may fail to start before the work is given up (about 45 minutes of waiting). */
+  /** Times a container may fail to start before the work is given up (at least 15 minutes of waiting). */
   maxStartRefusals: 30,
   /** Seconds before work that is waiting for a container asks again. */
   startAgainSec: 30,

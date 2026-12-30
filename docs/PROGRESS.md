@@ -1,3 +1,32 @@
+# Background jobs (audit of Section 4, round 4)
+
+Run `20270116000100_background_jobs_round4.sql` FIRST, then deploy the API Worker and the web app. No media-worker change.
+
+Fixed:
+- A failed call to a working container (a deploy, a network drop) counted as a failed attempt; on the last one it stopped
+  the container and failed the job. Follow-ups and last attempts now ask again, within the attempt's time.
+- A container that could not be reached again was destroyed with its work. It is now left while it is running, and
+  given up on after 5 failed calls in a row (`unavailable`, a counted attempt).
+- A storage blip after the work was done redid it, failed it (`interrupted`) or left a clip to end as `timeout`. The
+  answer now goes with the next message and only storage is asked again.
+- No container to be had was reported as `ffmpeg_failed` ("your video may use a format we cannot render"). New code
+  `unavailable`, retryable and refunded. It also closes a lost refund when a job could only be closed later.
+
+Added: work waiting for a container is served oldest first (`waiting_since`), passing over an owner who is at their
+limit and work that has stopped asking.
+
+Changed, TELL ME IF NOT WANTED: a container that cannot be reached on the last attempt takes up to 45 minutes to be
+reported, not seconds.
+
+Known limits: a face search, clip or export waiting only for storage to answer still holds its container place; an
+outage longer than the queue's retries, of the database, loses the kept answer and the work is done again; an asked-for
+place is held for up to 3 minutes after a waiting job stops asking.
+
+Not verified: real Cloudflare Containers (what `running` says just after a container dies), real R2, real Supabase.
+
+Your checks: deploy the Worker while a long export is rendering; it should finish. Start more exports than the limit and
+see them start in the order you asked.
+
 # Export rendering (audit of Section 7, round 3)
 
 No migration. Redeploy the media-worker image (the media package and the media worker changed).

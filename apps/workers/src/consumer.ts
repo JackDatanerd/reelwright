@@ -1,4 +1,4 @@
-import type { JobMessage, RunResult } from "@reelwright/media";
+import type { FacesRunResult, JobMessage, RunResult } from "@reelwright/media";
 import { assetPrefix, isPending, isUnstarted, keys } from "@reelwright/media";
 import type { AssetRow, Deps, JobRow } from "./env";
 import { handleFaces } from "./faces";
@@ -13,9 +13,11 @@ export const MAX_ATTEMPTS = 3;
  * Failures that are the platform's own: a retry that ends in one gives its allowance back. `ffmpeg_failed` and
  * `timeout` can be caused by the file, so they do not, or one bad file could be retried for ever.
  */
-export const MEDIA_REFUNDED = new Set(["storage_failed", "output_failed"]);
+export const MEDIA_REFUNDED = new Set(["storage_failed", "output_failed", "unavailable"]);
 
 export type Outcome = "ack" | "retry";
+type MediaDone = Extract<RunResult, { ok: true }>;
+type FacesDone = Extract<FacesRunResult, { ok: true }>;
 
 /** Process one queue message. Returns whether the message should be acknowledged or retried. */
 export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
@@ -27,7 +29,7 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   }
   if (job.status === "done") return "ack"; // duplicate delivery
   if (job.kind === "transcribe") return handleTranscribe(job, d);
-  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true, msg.attempt, msg.hop);
+  if (job.kind === "faces") return handleFaces(job, d, msg.cont === true, msg.attempt, msg.hop, msg.answer as FacesDone | undefined);
   const asset = await d.db.getAsset(job.asset_id);
   if (!asset) return "ack";
 
@@ -35,10 +37,12 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   if (!held) return "ack"; // another delivery has it; the sweeper picks up a dead one
   if (held === "full") { await waitForRoom("jobs", job, d); return "ack"; }
   const used = held.attempt - (job.attempt_base ?? 0);
-  return releasing("jobs", job.id, held, held.claimed && used < MAX_ATTEMPTS, d, () => process(job, asset, held, used, d));
+  // A kept answer belongs to the attempt that got it: a new one does the work afresh.
+  const kept = held.claimed ? undefined : (msg.answer as MediaDone | undefined);
+  return releasing("jobs", job.id, held, held.claimed && used < MAX_ATTEMPTS, d, () => process(job, asset, held, used, d, kept));
 }
 
-async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps): Promise<Outcome> {
+async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps, kept?: MediaDone): Promise<Outcome> {
   const { attempt } = held;
   const firm = <T>(work: () => Promise<T>) => firmly(held, MAX_ATTEMPTS, used, work);
   // An earlier run stored the result and then could not close the job: a finished clip is never processed again.
@@ -64,7 +68,8 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
   let threw = false;
   /** No container could be had, too many times over. */
   let gaveUp = false;
-  if (asset.source_etag) {
+  // With the answer in hand the run is over, and storage is asked only about what it made.
+  if (!kept && asset.source_etag) {
     try {
       if ((await d.storage.head(keys.original(prefix, asset.ext)))?.etag !== asset.source_etag) result = { ok: false, error: "probe_failed" }; // swapped or gone since the upload was accepted
     } catch (e) {
@@ -75,20 +80,27 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
   }
   if (!result) {
     let out: Awaited<ReturnType<Deps["runMedia"]>>;
-    try {
+    if (kept) { out = kept; answered = true; }
+    else try {
       out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) });
       answered = !isPending(out);
     } catch (e) {
-      out = { ok: false, error: "ffmpeg_failed" };
+      out = { ok: false, error: "unavailable" };
       threw = true;
       console.error("runMedia threw", job.id, e instanceof Error ? e.message : "unknown");
+      // The container may well be working: ask again. Only an early attempt's first call is better begun afresh.
+      if (!held.claimed || used >= MAX_ATTEMPTS) {
+        if ((await handOver("jobs", job.id, held, d)) === "waiting") return "ack";
+        await stopContainer(d, job.id);
+        answered = true; // stopped just now
+      }
     }
     if (isUnstarted(out)) {
       if (!(await firm(() => settle("jobs", job.id, attempt, {}, d)))) return "ack";
       await firm(() => d.db.updateAsset(asset.id, { status: "uploaded" })); // waiting again, not being worked on
       if ((await notStarted("jobs", job, held, d)) === "waiting") return "ack";
       gaveUp = threw = true;
-      result = { ok: false, error: "ffmpeg_failed" };
+      result = { ok: false, error: "unavailable" };
     } else if (isPending(out)) {
       if ((await handOver("jobs", job.id, held, d)) === "waiting") return "ack";
       await stopContainer(d, job.id);
@@ -105,10 +117,17 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
   let derivedBytes = 0;
   if (result.ok) {
     const wanted = asset.kind === "audio" ? [keys.audio(prefix), keys.waveform(prefix)] : [keys.proxy(prefix), ...(result.info.hasAudio ? [keys.audio(prefix), keys.waveform(prefix)] : [])];
-    for (const key of wanted) {
-      const made = await tries(() => d.storage.head(key));
-      if (!made?.size) { result = { ok: false, error: "output_failed" }; break; }
-      derivedBytes += made.size;
+    try {
+      for (const key of wanted) {
+        const made = await tries(() => d.storage.head(key));
+        if (!made?.size) { result = { ok: false, error: "output_failed" }; break; }
+        derivedBytes += made.size;
+      }
+    } catch (e) {
+      console.error("output check", job.id, e instanceof Error ? e.message : "unknown");
+      // The files may well be there. Look again shortly, without doing the work again.
+      if ((await handOver("jobs", job.id, held, d, result.ok ? result : undefined)) === "waiting") return "ack";
+      result = { ok: false, error: "storage_failed" };
     }
   }
 

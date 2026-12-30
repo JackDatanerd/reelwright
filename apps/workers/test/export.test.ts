@@ -259,7 +259,7 @@ describe("export consumer", () => {
   it("a crashed container, a failed input fetch and a storage outage are transient", async () => {
     w.setExportRunner(async () => { throw new Error("container_not_healthy"); });
     expect(await handleExport({ exportId: id }, w.deps)).toBe("retry");
-    expect(w.exportRows[0]!.error).toBe("ffmpeg_failed");
+    expect(w.exportRows[0]!.error).toBe("unavailable");
     w.setExportRunner(async () => ({ ok: false, error: "input_failed" }));
     expect(await handleExport({ exportId: id }, w.deps)).toBe("retry");
     w.failStoragePuts(true);

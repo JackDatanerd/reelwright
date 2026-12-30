@@ -1,11 +1,12 @@
 import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, resultsMeta, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type ResultsMeta, type TextOf } from "@reelwright/core";
-import { assetPrefix, exportPrefix, isPending, isUnstarted, keys, type ExportError, type ExportMessage } from "@reelwright/media";
+import { assetPrefix, exportPrefix, isPending, isUnstarted, keys, type ExportError, type ExportMessage, type ExportRunResult } from "@reelwright/media";
 import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
 import type { Deps, ExportRow } from "./env";
 import { firmly, handOver, refund, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 import type { Outcome } from "./consumer";
 
 export const EXPORT_MAX_ATTEMPTS = 3;
+type Done = Extract<ExportRunResult, { ok: true }>;
 
 /** Errors a second try cannot fix. Everything else (FFmpeg crash, storage hiccup, a download that failed) is tried up to 3 times. */
 const PERMANENT = new Set<ExportError>([
@@ -26,7 +27,7 @@ export function planFor(project: Project, ratio: Ratio) {
  * The platform's own failures give the export back to the day's allowance. `ffmpeg_failed` and `timeout` can come from
  * the project itself, and the rest are the person's to fix.
  */
-export const EXPORT_REFUNDED = new Set<ExportError>(["plan_missing", "plan_invalid", "input_failed", "font_failed", "output_failed", "interrupted", "storage_failed",
+export const EXPORT_REFUNDED = new Set<ExportError>(["plan_missing", "plan_invalid", "input_failed", "font_failed", "output_failed", "interrupted", "storage_failed", "unavailable",
   // The API accepts only finished files, so one that is not there at render time was lost after that.
   "asset_not_ready",
 ]);
@@ -65,10 +66,10 @@ export async function handleExport(msg: ExportMessage, d: Deps): Promise<Outcome
   if (held === "full") { await waitForRoom("exports", row, d); return "ack"; }
   // The budget is this request's own: a Retry starts a new one, while `attempts` goes on counting.
   const used = held.attempt - (row.attempt_base ?? 0);
-  return releasing("exports", row.id, held, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d));
+  return releasing("exports", row.id, held, held.claimed && used < EXPORT_MAX_ATTEMPTS, d, () => render(row, held, used, d, held.claimed ? undefined : (msg.answer as Done | undefined)));
 }
 
-async function render(row: ExportRow, held: Held, used: number, d: Deps): Promise<Outcome> {
+async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: Done): Promise<Outcome> {
   const { attempt } = held;
   const own = exportPrefix(row.owner_id, row.project_id, row.id);
   // A new attempt starts from nothing, not from the last one's percentage.
@@ -107,7 +108,8 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_FILE_MS) throw new Stop("asset_not_ready");
       const key = keys.original(assetPrefix(a.owner_id, a.project_id, a.id), a.ext);
       // The very file that was accepted, not one put there afterwards with the same upload link.
-      if (a.source_etag && (await d.storage.head(key))?.etag !== a.source_etag) throw new Stop("asset_not_ready");
+      // (Not asked again once the render is over: storage is then asked only about what it made.)
+      if (!kept && a.source_etag && (await d.storage.head(key))?.etag !== a.source_etag) throw new Stop("asset_not_ready");
       inputs.push({ assetId: a.id, key });
     }
 
@@ -122,18 +124,25 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
 
     let result;
     called = true;
-    try {
+    if (kept) { result = kept; answered = true; }
+    else try {
       result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs });
       answered = !isPending(result);
     } catch (e) {
       threw = true;
       console.error("runExport threw", row.id, e instanceof Error ? e.message : "unknown");
-      throw new Stop("ffmpeg_failed");
+      // The container may well be rendering: ask again. Only an early attempt's first call is better begun afresh.
+      if (!held.claimed || used >= EXPORT_MAX_ATTEMPTS) {
+        if ((await handOver("exports", row.id, held, d)) === "waiting") return "ack";
+        await stopContainer(d, row.id);
+        answered = true; // stopped just now
+      }
+      throw new Stop("unavailable");
     }
     if (isUnstarted(result)) {
       if ((await notStarted("exports", row, held, d)) === "waiting") return "ack";
       gaveUp = threw = true;
-      throw new Stop("ffmpeg_failed");
+      throw new Stop("unavailable");
     }
     if (isPending(result)) {
       if ((await handOver("exports", row.id, held, d)) === "waiting") return "ack";
@@ -144,7 +153,13 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps): Promis
     if (!result.ok) throw new Stop(result.error);
     // Believe the file, not the message: it must be in storage.
     const videoKey = result.outputs.videoKey;
-    const head = await tries(() => d.storage.head(videoKey));
+    let head: Awaited<ReturnType<Deps["storage"]["head"]>>;
+    try { head = await tries(() => d.storage.head(videoKey)); } catch (e) {
+      console.error("output check", row.id, e instanceof Error ? e.message : "unknown");
+      // The video may well be there. Look again shortly, without rendering again.
+      if ((await handOver("exports", row.id, held, d, result)) === "waiting") return "ack";
+      throw new Stop("storage_failed");
+    }
     if (!head || head.size === 0 || videoKey !== keys.exportVideo(prefix)) throw new Stop("output_failed");
     video = { bytes: head.size, durationMs: result.info.durationMs };
   } catch (e) {

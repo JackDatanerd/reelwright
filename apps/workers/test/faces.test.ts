@@ -86,7 +86,7 @@ describe("running a face job", () => {
     const j = await start();
     w.setFaceRunner(async () => { throw new Error("container gone"); });
     expect(await handleJob({ jobId: j.id }, w.deps)).toBe("retry");
-    expect(j.error).toBe("ffmpeg_failed");
+    expect(j.error).toBe("unavailable");
   });
   it("fails without calling the container when the clip is not ready, and ignores a job that is already finished", async () => {
     const j = await start();

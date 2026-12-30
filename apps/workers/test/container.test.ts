@@ -32,11 +32,12 @@ describe("the container call", () => {
     expect(await c.run()).toEqual({ unstarted: true });
   });
 
-  it("throws, not \"never started\", when a container that was already working cannot be set up again", async () => {
+  it("leaves a working container alone, not \"never started\", when it cannot be set up again", async () => {
     const c = make(async () => new Response(null), { running: true });
     const inner = c.ctx.container as { interceptOutboundHttp: () => Promise<void> };
     inner.interceptOutboundHttp = async () => { throw new Error("reset"); };
-    await expect(c.run()).rejects.toThrow("reset");
+    expect(await c.run()).toEqual({ pending: true });
+    expect(c.calls).toEqual([]);
   });
 
   it("leaves a container that is still working alive", async () => {

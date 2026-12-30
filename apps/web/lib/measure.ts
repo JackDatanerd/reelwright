@@ -1,7 +1,7 @@
 // Session 16: take the measurements the hook checks need, from the opening pieces and the last piece of the timeline.
 // The outside world is passed in (so the logic is tested with fakes), like findFaces. A measurement that cannot be taken
 // is left out (the check then says "unknown" and why); it is never guessed. Only footage that is in the video counts.
-import { FX, HOOK_CHECK_LIMITS as L, X_SCALE, firstFaceMs, firstSoundHit, outputMs, pathAt, pathYAt, unwarp, warp, type ReframeKey, type SpeedKey, meanAbsDiff, parseFaceTrack, type EndCardSpec, type FaceBox, type HookInput } from "@reelwright/core";
+import { FX, HOOK_CHECK_LIMITS as L, X_SCALE, firstFaceMs, firstSoundHit, outputMs, pathAt, pathYAt, unwarp, warp, type ReframeKey, type SpeedKey, meanAbsDiff, parseFaceTrack, type EndCardSpec, type FaceBox, type HookInput, type Project } from "@reelwright/core";
 import type { Grab } from "./frame-source";
 import { viewRect, type View } from "./view";
 
@@ -27,10 +27,30 @@ export const MEASURE_TEXT = {
   noFaces: "Faces have not been found for this video yet. Use Auto-reframe (Framing) to find them, then this check can run.",
   facesFailed: "The faces of this video could not be read. Press Measure again.",
   noSound: "This video has no sound track to read.",
+  noMusicWave: "The sound shape of the music could not be loaded.",
   noWave: "The sound shape of the first clip could not be loaded.",
   cors: "The browser may not read pictures from the video storage (it needs a CORS header). Playback is not affected.",
   noPicture: "The picture could not be read.",
 } as const;
+
+/** The project's music, as far as the opening goes: it starts with the video, `startMs` into the track. */
+export interface OpeningMusic { assetId: string; startMs: number; gainDb: number }
+export const openingMusic = (p: Pick<Project, "music"> | null | undefined): OpeningMusic | null =>
+  p?.music ? { assetId: p.music.assetId, startMs: p.music.startMs ?? 0, gainDb: p.music.gainDb } : null;
+
+/**
+ * When the music is first heard in the opening, at the volume it is mixed at (ducking is left out: it only happens under
+ * speech, which is then the sound). null = not within the window.
+ */
+async function musicHitMs(music: OpeningMusic, deps: MeasureDeps): Promise<number | null> {
+  const url = (await deps.playback(music.assetId)).waveformUrl;
+  const wave = url ? await deps.waveform(url) : null;
+  if (!wave || !(wave.peaksPerSec > 0)) throw new Error("no waveform");
+  const gain = Math.pow(10, music.gainDb / 20);
+  const from = Math.round((music.startMs * wave.peaksPerSec) / 1000);
+  const heard = wave.peaks.slice(from, from + Math.ceil((L.windowMs * wave.peaksPerSec) / 1000) + 1).map((v) => v * gain);
+  return firstSoundHit(heard, wave.peaksPerSec, 0, L.windowMs);
+}
 
 const FIRST_WIDTH = 72;
 const PORTRAIT = { width: 1080, height: 1920 };
@@ -79,7 +99,7 @@ function locate(head: readonly Placed[], outMs: number): { piece: Piece; srcMs: 
  * `opening` is the timeline from its first piece (one piece, or as many as cover the first 3 seconds); `last` is its
  * final piece. `shape` is the output shape being looked at.
  */
-export async function measureHook(opening: Piece | readonly Piece[], last: Piece, deps: MeasureDeps, shape: View["out"] = PORTRAIT, endCard: EndCardSpec | null = null): Promise<Pick<HookInput, "faceFirstMs" | "faceCut" | "soundHitMs" | "motion" | "loop" | "why">> {
+export async function measureHook(opening: Piece | readonly Piece[], last: Piece, deps: MeasureDeps, shape: View["out"] = PORTRAIT, endCard: EndCardSpec | null = null, music: OpeningMusic | null = null): Promise<Pick<HookInput, "faceFirstMs" | "faceCut" | "soundHitMs" | "motion" | "loop" | "why">> {
   const out: Pick<HookInput, "faceFirstMs" | "faceCut" | "soundHitMs" | "motion" | "loop" | "why"> = { why: {} };
   const why = out.why!;
   const head = openingPieces(Array.isArray(opening) ? opening : [opening as Piece]);
@@ -150,6 +170,17 @@ export async function measureHook(opening: Piece | readonly Piece[], last: Piece
     else if (failed) why.sound = MEASURE_TEXT.noWave;
     else if (!any) why.sound = MEASURE_TEXT.noSound;
     else out.soundHitMs = null;
+  }
+
+  // the music plays under the first frame too, so it can be the first hit
+  if (music) {
+    try {
+      const at = await musicHitMs(music, deps);
+      if (at !== null) { out.soundHitMs = Math.min(out.soundHitMs ?? at, at); delete why.sound; }
+    } catch {
+      // Without the music's shape, "nothing is heard" cannot be said.
+      if (out.soundHitMs === undefined || out.soundHitMs === null) { delete out.soundHitMs; why.sound ??= MEASURE_TEXT.noMusicWave; }
+    }
   }
 
   // pictures, as framed

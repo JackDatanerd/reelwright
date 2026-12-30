@@ -41,6 +41,7 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   empty: "There is nothing to export yet. Add a clip to the script first.",
   too_long: "The finished video would be longer than 15 minutes, which is the most we can render.",
   too_many_segments: "The script has too many separate pieces to render (more than 1500).",
+  too_many_crop_keys: "The clips hold more crop positions than one video can be rendered with. Use Whole picture on some clips, or export a shorter part.",
   too_many_captions: "There are too many captions to render.",
   invalid_project: "This project has a problem that stops it from being rendered. Reload the page.",
   asset_not_ready: "One of your clips is not ready (still processing, or failed). Wait for it, or remove it.",

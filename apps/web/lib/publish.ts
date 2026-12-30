@@ -1,10 +1,10 @@
 // Session 26 and 26b: what the "Export for posting" screen works out. No React, so it can be tested alone.
 import {brandedStyle, blankEndCardMs, endCardMs, 
-  PLATFORM_TEXT, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, lateCuts, suggestCleanup,
-  type Check, type ExportLoudness, type Ratio, type PostPlatform, type Project, type Publish,
+  PLATFORM_TEXT, readableOn, createTimeMap, deriveCaptions, loudnessCheck, platformText, preflight, lateCuts, suggestCleanup,
+  type Check, type ExportLoudness, type Ratio, type PostPlatform, type BrandColors, type Project, type Publish,
 } from "@reelwright/core";
 import { graphemes } from "@reelwright/renderer";
-import { fontList, captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
+import { contrastRatio, fontList, captionOptionsOf, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { projectMissingLetters } from "./letters";
 import { makeMeasure, ownBox, touchesZone } from "./caption-box";
@@ -123,7 +123,7 @@ export function breakWords(measure: (s: string) => number, title: string, maxWid
 const COVER = { size: 104, breakAt: 64, minSize: 40, maxLines: 4, width: 920, top: 300 } as const;
 
 /** The title in the upper part of the cover, inside the middle 3:4 that profile grids show. Canvas is 1080x1920. */
-export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, family: string, weight: number): void {
+export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, family: string, weight: number, colors?: BrandColors): void {
   let size: number = COVER.size;
   let lines: string[] = [];
   for (;;) {
@@ -138,8 +138,12 @@ export function drawCoverTitle(ctx: CanvasRenderingContext2D, title: string, fam
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
   ctx.lineWidth = Math.round(size / 6);
-  ctx.strokeStyle = "#000";
-  ctx.fillStyle = "#fff";
+  // The brand's colours, as on the captions. A text colour with no outline of its own gets whichever it reads on.
+  const fill = colors?.text ?? (colors?.outline ? readableOn(colors.outline) : "#ffffff");
+  // An outline the letters do not stand out from gives way, so the title can always be read.
+  const outline = colors?.outline && contrastRatio(fill, colors.outline) >= 3 ? colors.outline : readableOn(fill);
+  ctx.strokeStyle = outline;
+  ctx.fillStyle = fill;
   // Too long even at the smallest size: say that there is more, rather than stopping mid-sentence.
   if (lines.length > COVER.maxLines) {
     let last = lines[COVER.maxLines - 1]!;

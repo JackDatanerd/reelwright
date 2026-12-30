@@ -4,10 +4,10 @@
 import { cutUnits } from "./text";
 import { parseDocument, serializeDocument } from "./document";
 import type { TimeMap } from "./timemap";
-import { segmentSource } from "./timemap";
+import { createTimeMap, segmentSource } from "./timemap";
 import { framingKeys, type Ratio } from "./ratio";
 import { audioSettings } from "./cleanup";
-import { EXPORT_FPS } from "./export";
+import { EXPORT_FPS, planLayers, planSegments } from "./export";
 import type { Clip, Project, Publish, PublishCover } from "./types";
 
 export const PUBLISH_LIMITS = {
@@ -39,9 +39,10 @@ export function parseHashtags(text: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of text.split(/[\s,#]+/u)) {
-    const tag = cutUnits(raw.replace(/[^\p{L}\p{M}\p{N}_]/gu, ""), PUBLISH_LIMITS.hashtagChars);
+    // Variation selectors and the keycap ring are marks, but alone they are what is left of an emoji: invisible.
+    const tag = cutUnits(raw.replace(/[\uFE00-\uFE0F\u20E3\u{E0100}-\u{E01EF}]|[^\p{L}\p{M}\p{N}_]/gu, ""), PUBLISH_LIMITS.hashtagChars);
     const key = tag.toLowerCase();
-    if (!tag || seen.has(key)) continue;
+    if (!/[\p{L}\p{N}_]/u.test(tag) || seen.has(key)) continue;
     seen.add(key);
     out.push(tag);
     if (out.length === PUBLISH_LIMITS.hashtags) break;
@@ -140,11 +141,11 @@ function stable(v: unknown): string {
  * parser first, so the Worker's saved snapshot and the browser's project agree. "" = not a valid project.
  */
 export function renderKey(project: Project, ratio: Ratio = "9:16"): string {
-  return fingerprint(project, ratio, true);
+  return fingerprint(project, ratio);
 }
 
 /** The 9:16 fingerprint by the previous release's rule: results saved, and exports made, before this one carry it. */
-export const legacyRenderKey = (project: Project): string => fingerprint(project, "9:16", false);
+export const legacyRenderKey = (project: Project): string => previousFingerprint(project, "9:16");
 
 const record = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -162,13 +163,6 @@ function styleShown(raw: unknown, ratio: Ratio): Record<string, unknown> {
   return style;
 }
 
-/** The previous rule's caption style: this shape's box, everything else as saved. */
-function previousStyle(raw: unknown, ratio: Ratio): Record<string, unknown> {
-  const { boxes, ...style } = record(raw);
-  const box = record(boxes)[ratio] ?? style.box;
-  return box === undefined ? style : { ...style, box };
-}
-
 /** The logo is on the end card only, so without a card it changes nothing. */
 function brandShown(brand: Project["brand"]): Project["brand"] {
   if (!brand) return undefined;
@@ -180,28 +174,60 @@ function brandShown(brand: Project["brand"]): Project["brand"] {
   return Object.keys(shown).length ? shown : undefined;
 }
 
-/** `current` false = the previous rule, kept only to recognise what it saved. */
-function fingerprint(project: Project, ratio: Ratio, current: boolean): string {
+/** The settings both rules compare the same way. */
+const lookOf = (project: Project, ratio: Ratio) => ({ captionStyle: styleShown(project.captionStyle, ratio), brand: brandShown(project.brand), audio: audioSettings(project) });
+
+/**
+ * What the exported video is made of: the pieces, effects and sounds as the export cuts and mixes them (the same code
+ * builds the plan), and each line's words. So an edit that reaches the video changes the key, and one that does not (a
+ * cut word's spelling, a sound whose cut is gone, the bar line the beat grid shows) leaves it.
+ */
+function fingerprint(project: Project, ratio: Ratio): string {
+  const parsed = parseDocument(serializeDocument(project));
+  if (!parsed.ok) return "";
+  const p = parsed.project;
+  const tm = createTimeMap(p);
+  // Everything not named here is compared as it is saved, so a new setting counts until it is known not to.
+  const { version: _v, publish: _p, excluded: _x, tokens, sequence, captionStyle: _c, brand: _b, audio: _a, overlays: _o, sfx: _s, music: _m, ...rest } = p;
+  const index = new Map(tokens.map((t, i) => [t.id, i]));
+  // Captions are made from each line's words. A word that is cut or hidden shows nothing, but where it was still
+  // decides where captions break and pause.
+  const lines = sequence.map((c) => {
+    const cut = new Set(c.removed);
+    return tokens.slice(index.get(c.firstTokenId)!, index.get(c.lastTokenId)! + 1).map(({ hold: _h, ...t }) =>
+      cut.has(t.id) || t.captionHidden === true || t.kind !== "word"
+        ? { kind: t.kind, start: t.start, end: t.end, break: t.break, joined: t.joined, shown: false }
+        : t);
+  });
+  return hash(stable({
+    ...rest,
+    ...lookOf(p, ratio),
+    lines,
+    segments: planSegments(p, tm, ratio),
+    ...planLayers(p, tm),
+  }));
+}
+
+/** The previous rule, kept only to recognise what it saved. */
+function previousFingerprint(project: Project, ratio: Ratio): string {
   const shaped = (c: Clip): Clip => {
     const keys = framingKeys(c, ratio);
-    const { reframe: _r, reframeAt: _a, wholePicture: _w, ...clip } = c;
+    const { reframe: _r, reframeAt: _a, wholePicture: _w, followed: _f, ...clip } = c;
     return keys ? { ...clip, reframe: { keys } } : clip;
   };
   const parsed = parseDocument(serializeDocument(project));
   if (!parsed.ok) return "";
-  // Section names, "keep this pause" marks and the list of removed videos are notes for editing: none reaches the video.
-  const { version: _v, publish: _p, excluded: _x, tokens, sequence, captionStyle, brand, ...rest } = parsed.project;
-  const text = stable({
+  const { version: _v, publish: _p, excluded: _x, tokens, sequence, captionStyle: _c, brand: _b, ...rest } = parsed.project;
+  return hash(stable({
     ...rest,
-    captionStyle: current ? styleShown(captionStyle, ratio) : previousStyle(captionStyle, ratio),
-    // `stable` leaves out what is undefined.
-    brand: current ? brandShown(brand) : brand,
-    ...(current ? { audio: audioSettings(parsed.project) } : {}), // never set and set back to the default sound the same
-    // The tempo correction reaches the video only through the saved triggers, which are compared.
+    ...lookOf(parsed.project, ratio),
     ...(rest.music ? { music: (({ tempo: _t, ...music }) => music)(rest.music) } : {}),
     tokens: tokens.map(({ hold: _h, ...t }) => t),
     sequence: sequence.map(({ label: _l, ...c }) => shaped(c)),
-  });
+  }));
+}
+
+function hash(text: string): string {
   // FNV-1a, twice with different starts. Not for security: only to notice a change.
   let a = 0x811c9dc5, b = 0x01000193;
   for (let i = 0; i < text.length; i++) {

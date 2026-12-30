@@ -284,8 +284,10 @@ export function preflight(i: PreflightInput): Check[] {
   }
   for (const p of i.platforms) {
     if (p.maxSeconds === null) continue;
-    const over = i.durationMs / 1000 - p.maxSeconds;
-    out.push({ id: `length-${p.id}`, label: `Length for ${p.label}`, status: over > 0 ? "fail" : "pass", detail: over > 0 ? `${sec(i.durationMs)} is ${over.toFixed(1)} s over the ${p.maxSeconds} s limit.` : `${sec(i.durationMs)}, within the ${p.maxSeconds} s limit.` });
+    // To a tenth, upwards, and the length said the same way: a video a few ms over is never "0.0 s over".
+    const overMs = i.durationMs - p.maxSeconds * 1000;
+    const tenths = (ms: number) => (Math.ceil(ms / 100) / 10).toFixed(1);
+    out.push({ id: `length-${p.id}`, label: `Length for ${p.label}`, status: overMs > 0 ? "fail" : "pass", detail: overMs > 0 ? `${tenths(i.durationMs)} s is ${tenths(overMs)} s over the ${p.maxSeconds} s limit.` : `${sec(i.durationMs)}, within the ${p.maxSeconds} s limit.` });
   }
   if (i.blankEndCardMs) out.push({ id: "end-card", label: "End card", status: "fail", detail: `The end card is empty: it adds ${sec(i.blankEndCardMs)} of blank panel. Add a line or a logo, or switch it off.` });
   if (i.title !== undefined) {

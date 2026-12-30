@@ -90,9 +90,9 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
     const ctx = c.getContext("2d");
     if (!ctx) return;
     ctx.drawImage(v, 0, 0, c.width, c.height);
-    if (coverTitle && title.trim()) drawCoverTitle(ctx, title, family.family, family.weight);
+    if (coverTitle && title.trim()) drawCoverTitle(ctx, title, family.family, family.weight, project.brand?.colors);
     setFrameAt(v.currentTime);
-  }, [coverMs, coverTitle, title, family.family, family.weight]);
+  }, [coverMs, coverTitle, title, family.family, family.weight, project.brand?.colors]);
   useEffect(() => {
     const v = source.current;
     if (!v || coverMs === null || v.readyState < 1) return;

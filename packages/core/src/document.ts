@@ -3,7 +3,7 @@ import { MAX_OVERLAYS } from "./broll";
 import { TRIGGER_LIMIT } from "./fx";
 import { LABEL_MAX, cleanLabel } from "./sections";
 import { MUSIC_BOUNDS } from "./music";
-import { OTHER_RATIOS } from "./ratio";
+import { OTHER_RATIOS, RATIOS, isRatio } from "./ratio";
 import { BUILTIN_SFX, LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
 import { parseBrand, isDamagedLogo } from "./brand";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
@@ -145,6 +145,11 @@ export function parseClip(raw: unknown, i: number): Clip | string {
   if (raw.wholePicture !== undefined) {
     if (raw.wholePicture !== true) return `sequence[${i}].wholePicture is invalid`;
     if (!clip.reframe) clip.wholePicture = true;
+  }
+  if (raw.followed !== undefined) {
+    if (!Array.isArray(raw.followed) || !raw.followed.every(isRatio)) return `sequence[${i}].followed is invalid`;
+    const followed = RATIOS.filter((r) => (raw.followed as unknown[]).includes(r));
+    if (followed.length) clip.followed = followed;
   }
   if (raw.reframeAt !== undefined) {
     if (!isRecord(raw.reframeAt)) return `sequence[${i}].reframeAt is invalid`;
@@ -289,7 +294,7 @@ const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true,
 const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
-const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, speed: true, fx: true };
+const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, followed: true, speed: true, fx: true };
 const FX_KEYS: Keys<ClipFx> = { punch: true, punchOn: true, whip: true, shake: true, flash: true };
 const SPEED_KEYS: Keys<SpeedKey> = { t: true, pct: true };
 const REFRAME_KEYS: Keys<NonNullable<Clip["reframe"]>> = { keys: true };
@@ -352,6 +357,7 @@ export function unknownFields(raw: unknown): string[] {
     choice(fx.shake, ["beat", "hit"], "sequence.fx.shake");
     choice(fx.flash, ["beat", "hit"], "sequence.fx.flash");
     each(c.speed, (k) => look(k, SPEED_KEYS, "sequence.speed."));
+    each(c.followed, (r) => choice(r, RATIOS, "sequence.followed"));
     keyList(c.reframe, "sequence.reframe.");
     if (isRecord(c.reframeAt)) for (const framing of Object.values(look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt."))) {
       choice(framing, ["fit"], "sequence.reframeAt");

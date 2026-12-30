@@ -7,7 +7,7 @@ import { audioSettings } from "./cleanup";
 import { brandedStyle, endCardSpec, parseEndCard, type EndCardSpec } from "./brand";
 import { DUCK_TIMING, MAX_DUCK_BLOCKS, MUSIC_BOUNDS, projectDuckBlocks, type Span } from "./music";
 import { FX, TRIGGER_LIMIT, fxSpans, type FxSpan } from "./fx";
-import { createTimeMap, playsStraightOn } from "./timemap";
+import { createTimeMap, playsStraightOn, type TimeMap } from "./timemap";
 import { MAX_SFX, SFX_GAIN_DB, SFX_MAX_MS, isBuiltinSfx, placeSfx, type BuiltinSfx } from "./sfx";
 import { outputMs, speedAt, speedProblem, type SpeedKey } from "./speed";
 import { validateProject } from "./validate";
@@ -111,19 +111,11 @@ export interface PlanMusic {
   loop?: true;
 }
 
-export type ExportPlanError = "empty" | "too_long" | "too_many_segments" | "too_many_captions" | "invalid_project";
+export type ExportPlanError = "empty" | "too_long" | "too_many_segments" | "too_many_crop_keys" | "too_many_captions" | "invalid_project";
 export type BuildPlanResult = { ok: true; plan: ExportPlan } | { ok: false; error: ExportPlanError };
 
-/**
- * The plan for a project. `captionOptions` must be the template's limits (what the preview passes to
- * `deriveCaptions`), otherwise the exported captions would break in different places than the preview.
- */
-export function buildExportPlan(project: Project, captionOptions?: CaptionOptions, ratio: Ratio = "9:16"): BuildPlanResult {
-  if (validateProject(project).length > 0) return { ok: false, error: "invalid_project" };
-  const tm = createTimeMap(project);
-  if (tm.segments.length === 0 || tm.duration <= 0) return { ok: false, error: "empty" };
-  if (tm.duration > EXPORT_LIMITS.maxDurationMs) return { ok: false, error: "too_long" };
-
+/** The pieces of video the export cuts, in order, each with its crop. Also what `renderKey` compares. */
+export function planSegments(project: Project, tm: TimeMap, ratio: Ratio): PlanSegment[] {
   // Neighbouring pieces of the same asset that touch (a removed word of zero length) play straight through: one input, not two.
   const segments: PlanSegment[] = [];
   for (const s of tm.segments) {
@@ -138,7 +130,36 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       if (last.crop && crop) last.crop = joinKeys(last.crop, crop);
     } else segments.push({ assetId: s.assetId, srcStart: s.srcStart, srcEnd: s.srcEnd, lead: s.lead, tail: s.tail, ...(s.speed ? { speed: s.speed.map((k) => ({ ...k })) } : {}), ...(crop ? { crop } : {}) });
   }
-  if (segments.reduce((n, s) => n + (s.crop?.length ?? 0), 0) > REFRAME_LIMITS.maxPlanKeys) return { ok: false, error: "too_many_segments" };
+  return segments;
+}
+
+/** Everything laid over or under the pieces: effects, B-roll, sounds and music, as they really play. */
+export function planLayers(project: Project, tm: TimeMap): { fx: FxSpan[]; broll: BrollSpan[]; sfx: PlanSfx[]; music: ExportPlan["music"] } {
+  const sfx: PlanSfx[] = placeSfx(project, tm).placed.map(({ sfx: s, atMs, cut }) => ({
+    ...(s.builtin ? { builtin: s.builtin } : { assetId: s.assetId! }),
+    atMs, hitMs: s.hitMs, gainDb: s.gainDb, ...(cut ? { cut: true as const } : {}),
+  }));
+  const m = project.music;
+  return {
+    fx: fxSpans(project, tm),
+    broll: brollSpans(project, tm),
+    sfx,
+    music: m ? { assetId: m.assetId, gainDb: m.gainDb, duck: { ...m.duck }, blocks: projectDuckBlocks(project), ...(m.startMs ? { startMs: m.startMs } : {}), ...(m.loop ? { loop: true as const } : {}) } : undefined,
+  };
+}
+
+/**
+ * The plan for a project. `captionOptions` must be the template's limits (what the preview passes to
+ * `deriveCaptions`), otherwise the exported captions would break in different places than the preview.
+ */
+export function buildExportPlan(project: Project, captionOptions?: CaptionOptions, ratio: Ratio = "9:16"): BuildPlanResult {
+  if (validateProject(project).length > 0) return { ok: false, error: "invalid_project" };
+  const tm = createTimeMap(project);
+  if (tm.segments.length === 0 || tm.duration <= 0) return { ok: false, error: "empty" };
+  if (tm.duration > EXPORT_LIMITS.maxDurationMs) return { ok: false, error: "too_long" };
+
+  const segments = planSegments(project, tm, ratio);
+  if (segments.reduce((n, s) => n + (s.crop?.length ?? 0), 0) > REFRAME_LIMITS.maxPlanKeys) return { ok: false, error: "too_many_crop_keys" };
   if (segments.length === 0) return { ok: false, error: "empty" };
   if (segments.length > EXPORT_LIMITS.maxSegments) return { ok: false, error: "too_many_segments" };
 
@@ -149,12 +170,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
     end: c.end,
     words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.emphasis ? { emphasis: true as const } : {}) })),
   }));
-  const fx = fxSpans(project, tm);
-  const broll = brollSpans(project, tm);
-  const sfx: PlanSfx[] = placeSfx(project, tm).placed.map(({ sfx: s, atMs, cut }) => ({
-    ...(s.builtin ? { builtin: s.builtin } : { assetId: s.assetId! }),
-    atMs, hitMs: s.hitMs, gainDb: s.gainDb, ...(cut ? { cut: true as const } : {}),
-  }));
+  const { fx, broll, sfx, music } = planLayers(project, tm);
 
   const endCard = endCardSpec(project.brand);
 
@@ -174,9 +190,7 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       ...(broll.length ? { broll } : {}),
       ...(sfx.length ? { sfx } : {}),
       ...(endCard ? { endCard } : {}),
-      ...(project.music
-        ? { music: { assetId: project.music.assetId, gainDb: project.music.gainDb, duck: { ...project.music.duck }, blocks: projectDuckBlocks(project), ...(project.music.startMs ? { startMs: project.music.startMs } : {}), ...(project.music.loop ? { loop: true as const } : {}) } }
-        : {}),
+      ...(music ? { music } : {}),
     },
   };
 }

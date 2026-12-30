@@ -35,9 +35,11 @@ export interface ReframePanelProps {
   onAutoAll?: () => void;
   /** Throw away what was found and look for faces again. */
   onRescan?: () => void;
+  /** The line reaches past what Auto-reframe followed. */
+  short?: boolean;
 }
 
-export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit, onFill, onAuto, onSetPercent, onRemoveKey, onGoKey, ratio = "9:16", onSetHeight, onFollow, onCancel, onAutoAll, onRescan }: ReframePanelProps) {
+export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit, onFill, onAuto, onSetPercent, onRemoveKey, onGoKey, ratio = "9:16", onSetHeight, onFollow, onCancel, onAutoAll, onRescan, short = false }: ReframePanelProps) {
   const [drag, setDrag] = useState<number | null>(null);
   const [dragY, setDragY] = useState<number | null>(null);
   if (!clip) return <p className="muted">Select a clip, or move the playhead into one, to set its framing.</p>;
@@ -47,9 +49,9 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
   const fill = keys.length > 0;
   const here = fill && srcMs !== null ? percentOf(pathAt(keys, srcMs)) : 50;
   const shown = drag ?? here;
-  const nothingToPan = fill && source !== null && shareOf(source.w, source.h, ratio) >= 0.98;
+  const nothingToPan = fill && source !== null && shareOf(source.w, source.h, ratio) >= 0.99; // as core's nothingToCrop decides
   // A video taller than the output loses its top and bottom, at 9:16 too.
-  const canMoveDown = fill && source !== null && heightShareOf(source.w, source.h, ratio) < 0.98;
+  const canMoveDown = fill && source !== null && heightShareOf(source.w, source.h, ratio) < 0.99;
   const hereY = canMoveDown && srcMs !== null && hasY(keys) ? percentOf(pathYAt(keys, srcMs)) : 50;
   const shownY = dragY ?? hereY;
   const commitY = () => { if (dragY !== null) { onSetHeight?.(dragY); setDragY(null); } };
@@ -74,7 +76,8 @@ export function ReframePanel({ clip, label, srcMs, source, auto, disabled, onFit
       </div>
       <p className="muted">{fill ? (other ? REFRAME_TEXT.fillWindow : REFRAME_TEXT.fillHelp) : REFRAME_TEXT.fitHelp}</p>
       <button className="secondary" disabled={disabled || busy} onClick={onAuto} title="Finds the main face and keeps it in the frame">{busy ? `Looking for faces…${auto.percent === undefined ? "" : ` ${auto.percent}%`}` : "Auto-reframe (follows the main face)"}</button>
-      {onAutoAll && <button className="secondary" disabled={disabled || busy} onClick={onAutoAll} title="Only clips without crop positions of their own">Reframe every clip</button>}
+      {onAutoAll && <button className="secondary" disabled={disabled || busy} onClick={onAutoAll} title="Clips without crop positions of their own, and lines lengthened since they were followed">Reframe every clip</button>}
+      {short && <p className="muted" data-testid="reframe-short">{REFRAME_TEXT.short}</p>}
       {onRescan && <button className="secondary" disabled={disabled || busy} onClick={onRescan} title="Uses one of today's face searches">Find faces again</button>}
       {busy && onCancel && <button className="secondary" onClick={onCancel}>Stop looking</button>}
       <p className={auto.kind === "problem" ? "error" : "muted"} role={auto.kind === "problem" ? "alert" : "status"} data-testid="reframe-status">{auto.kind === "working" ? REFRAME_TEXT.working : auto.text}</p>

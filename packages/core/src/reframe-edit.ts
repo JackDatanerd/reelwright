@@ -1,5 +1,5 @@
 import { overfills } from "./document";
-import { framingKeys, type OtherRatio, type Ratio } from "./ratio";
+import { RATIOS, framingKeys, type OtherRatio, type Ratio } from "./ratio";
 import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, fitKeys, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
 import type { Clip, Project } from "./types";
 
@@ -35,7 +35,7 @@ type Stored = ReframeKey[] | "fit" | null;
  * Store a clip's framing for one ratio. For 9:16: keys, or null / "fit" = the whole picture. For 4:5 and 1:1: keys,
  * "fit", or null = follow 9:16 again.
  */
-function commit(p: Project, clipId: string, value: Stored, ratio: Ratio): ReframeResult {
+function commit(p: Project, clipId: string, value: Stored, ratio: Ratio, auto = false): ReframeResult {
   const at = p.sequence.findIndex((c) => c.id === clipId);
   const clip = p.sequence[at];
   if (clip === undefined) return same(p, "unknown_clip");
@@ -58,7 +58,13 @@ function commit(p: Project, clipId: string, value: Stored, ratio: Ratio): Refram
     else delete next.reframeAt;
   }
   const state = (c: Clip) => JSON.stringify([c.reframe ?? null, c.wholePicture ?? null, c.reframeAt?.["4:5"] ?? null, c.reframeAt?.["1:1"] ?? null]);
-  if (state(clip) === state(next)) return same(p, "no_change");
+  // Positions Auto-reframe made are marked as its own; the first change by hand takes the mark away.
+  if (auto || state(clip) !== state(next)) {
+    const followed = RATIOS.filter((r) => (r === ratio ? auto : clip.followed?.includes(r)));
+    if (followed.length) next.followed = followed;
+    else delete next.followed;
+  }
+  if (state(clip) === state(next) && String(clip.followed ?? "") === String(next.followed ?? "")) return same(p, "no_change");
   const sequence = p.sequence.slice();
   sequence[at] = next;
   const project = { ...p, sequence, version: p.version + 1 };
@@ -113,8 +119,31 @@ export function applyReframePath(p: Project, clipId: string, path: readonly Refr
   if (!clip) return same(p, "unknown_clip");
   const range = clipSourceRange(p, clip);
   if (!range || path.length === 0) return same(p, "bad_keys");
-  return commit(p, clipId, fitKeys(keysInRange(path, range.start, range.end)), ratio);
+  return commit(p, clipId, fitKeys(keysInRange(path, range.start, range.end)), ratio, true);
+}
+
+/** A line has to grow by more than this past what Auto-reframe followed before the crop is called out of date. */
+export const REFRAME_SHORT_MS = 250;
+
+/**
+ * Whether the line now reaches past what Auto-reframe followed: it was lengthened afterwards, so over the new part the
+ * crop stands still where it was left. Positions set or changed by hand are never called this.
+ */
+export function stoppedShort(p: Project, clip: Clip, ratio: Ratio): boolean {
+  const own: Ratio = ratio !== "9:16" && clip.reframeAt?.[ratio] === undefined ? "9:16" : ratio;
+  if (!clip.followed?.includes(own)) return false;
+  const keys = framingKeys(clip, own);
+  const range = clipSourceRange(p, clip);
+  if (!keys?.length || !range) return false;
+  return keys[0]!.t - range.start > REFRAME_SHORT_MS || range.end - keys[keys.length - 1]!.t > REFRAME_SHORT_MS;
 }
 
 /** The centre of the picture, used when someone switches to Fill without Auto-reframe. */
 export const CENTRE_X = X_SCALE / 2;
+
+/**
+ * The shape Auto-reframe should write when asked in the `ratio` view. A shape still following 9:16 whose line outgrew
+ * what was followed is put right in 9:16, so that it goes on following and both reach the new end.
+ */
+export const shapeToFollow = (p: Project, clip: Clip, ratio: Ratio): Ratio =>
+  ratio !== "9:16" && clip.reframeAt?.[ratio] === undefined && stoppedShort(p, clip, ratio) ? "9:16" : ratio;

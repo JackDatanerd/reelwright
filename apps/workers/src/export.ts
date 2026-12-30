@@ -9,7 +9,7 @@ export const EXPORT_MAX_ATTEMPTS = 3;
 
 /** Errors a second try cannot fix. Everything else (FFmpeg crash, storage hiccup, a download that failed) is tried up to 3 times. */
 const PERMANENT = new Set<ExportError>([
-  "plan_invalid", "font_failed", "timeout", "empty", "too_long", "too_many_segments", "too_many_captions", "invalid_project", "asset_not_ready",
+  "plan_invalid", "font_failed", "timeout", "empty", "too_long", "too_many_segments", "too_many_crop_keys", "too_many_captions", "invalid_project", "asset_not_ready",
 ]);
 
 /**

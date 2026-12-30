@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, barIndex, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -37,7 +37,7 @@ import { useThumbs } from "../../lib/use-thumbs";
 import { useWaveforms } from "../../lib/waveform";
 import { isMac, useMac } from "../../lib/platform";
 import { liveMeasureDeps } from "../../lib/measure-live";
-import { hookPieces, measureHook, viewOf, MEASURE_TEXT } from "../../lib/measure";
+import { hookPieces, measureHook, openingMusic, viewOf, MEASURE_TEXT } from "../../lib/measure";
 import { grabFrames } from "../../lib/frame-source";
 import { AudioPanel, CleanupPanel } from "./cleanup-panel";
 import { MusicPanel } from "./music-panel";
@@ -646,13 +646,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [measureAgain, setMeasureAgain] = useState(0);
   const hookAt = useMemo(() => (raw || previewing ? null : hookPieces(segments, (clipId) => ({ keys: reframeOf(clipId), punch: !!shownProject?.sequence.find((c) => c.id === clipId)?.fx?.punch }))), [segments, reframeOf, shownProject, raw, previewing]);
   const card = useMemo(() => endCardSpec(project?.brand), [project?.brand]);
-  const pieceKey = hookAt ? `${ratio}:${measureAgain}:${JSON.stringify(card)}:${hookAt.key}` : "";
+  const hookMusic = openingMusic(shownProject);
+  const pieceKey = hookAt ? `${ratio}:${measureAgain}:${JSON.stringify(card)}:${JSON.stringify(hookMusic)}:${hookAt.key}` : "";
   useEffect(() => {
     if (!hookAt) return;
     let stop = false;
     const t = setTimeout(() => {
       setMeasuring(true);
-      measureHook(hookAt.opening, hookAt.last, liveMeasureDeps, size, card).catch(() => ({ why: {} }) as Measured).then((m) => { if (!stop) { setMeasured(m); setMeasuring(false); setMeasuredFor(pieceKey); } });
+      measureHook(hookAt.opening, hookAt.last, liveMeasureDeps, size, card, hookMusic).catch(() => ({ why: {} }) as Measured).then((m) => { if (!stop) { setMeasured(m); setMeasuring(false); setMeasuredFor(pieceKey); } });
     }, 800);
     return () => { stop = true; clearTimeout(t); setMeasuring(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1002,6 +1003,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   }, [raw, segments, player.timelineMs]);
   const targetId = selectedClip ?? atHead?.clipId ?? null;
   const targetClip = project?.sequence.find((c) => c.id === targetId) ?? null;
+  // The size of the chosen clip's own video. The player's is of whatever is under the playhead.
+  const targetFile = videos.find((v) => v.id === targetClip?.assetId);
+  const underPlayhead = project?.sequence.find((c) => c.id === atHead?.clipId)?.assetId;
+  const targetSource = targetFile?.width && targetFile.height ? { w: targetFile.width, h: targetFile.height } : underPlayhead === targetClip?.assetId ? player.source : null;
   const targetSrcMs = atHead && atHead.clipId === targetId ? atHead.srcMs : null;
   const [auto, setAuto] = useState<AutoState>({ kind: "idle", text: "" });
   const autoStop = useRef<{ cancelled: boolean; abandon?: boolean }>({ cancelled: false });
@@ -1053,28 +1058,32 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (stop.cancelled) return;
     setMeasureAgain((n) => n + 1); // the face check can run now
     if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
-    if (nothingToCrop(r.track.width, r.track.height, size.width, size.height)) { setAuto({ kind: "done", text: REFRAME_TEXT.nothingToCrop }); return; }
-    const path = planReframe(r.track, size.width, size.height);
+    const shape = shapeToFollow(history.present, targetClip, ratio);
+    const out = RATIO_SIZE[shape];
+    if (nothingToCrop(r.track.width, r.track.height, out.width, out.height)) { setAuto({ kind: "done", text: REFRAME_TEXT.nothingToCrop }); return; }
+    const path = planReframe(r.track, out.width, out.height);
     if (!path) { setAuto({ kind: "problem", text: REFRAME_TEXT.noFace }); return; }
     // The newest history (the edit may have moved on while the faces were being found), read now, not inside an updater.
     const h = histRef.current;
-    const res = h ? applyReframePath(h.present, clipId, path, ratio) : null;
+    const res = h ? applyReframePath(h.present, clipId, path, shape) : null;
     if (h && res?.changed) setHistory(commit(h, res.project));
     if (res?.changed) setAuto({ kind: "done", text: "The crop now follows the main face. Adjust any position, or Undo to go back." });
     else if (res?.note === "no_change") setAuto({ kind: "done", text: REFRAME_TEXT.unchanged });
     else setAuto({ kind: "problem", text: res?.note === "unknown_clip" || !res?.note ? "That clip is no longer in the timeline." : REFRAME_MESSAGE[res.note] });
-  }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
+  }, [targetClip, history, raw, previewing, auto.kind, ratio]);
 
   // Every clip that has no crop of its own in this shape; a position set by hand is never overwritten. One undo step.
   const autoReframeAll = useCallback(async () => {
     if (!targetClip || !history || raw || previewing || auto.kind === "working") return;
-    const todo = history.present.sequence.filter((c) => needsFraming(c, ratio));
+    const due = (p: Project, c: Project["sequence"][number]) => needsFraming(c, ratio) || stoppedShort(p, c, ratio);
+    const todo = history.present.sequence.filter((c) => due(history.present, c));
     if (!todo.length) { setAuto({ kind: "done", text: REFRAME_TEXT.allFramed }); return; }
     const stop = { cancelled: false, abandon: false };
     autoStop.current = stop;
     autoClip.current = targetClip.id;
     setAuto({ kind: "working", text: "" });
-    const paths = new Map<string, ReturnType<typeof planReframe>>();
+    const paths = new Map<string, ReturnType<typeof planReframe>>(); // by video and shape
+    const shapeOf = new Map(todo.map((c) => [c.id, shapeToFollow(history.present, c, ratio)]));
     let problem = "";
     let shaped = 0; // clips of a video that is already this shape
     for (const assetId of new Set(todo.map((c) => c.assetId))) {
@@ -1083,8 +1092,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
       const r = await findFaces(assetId, liveDeps, stop, false, (percent) => setAuto({ kind: "working", text: "", percent }));
       if (stop.cancelled) return;
       if (!r.ok) { problem = r.text; continue; }
-      if (nothingToCrop(r.track.width, r.track.height, size.width, size.height)) shaped += todo.filter((c) => c.assetId === assetId).length;
-      else paths.set(assetId, planReframe(r.track, size.width, size.height));
+      for (const c of todo.filter((c) => c.assetId === assetId)) {
+        const shape = shapeOf.get(c.id)!, out = RATIO_SIZE[shape];
+        if (nothingToCrop(r.track.width, r.track.height, out.width, out.height)) shaped++;
+        else if (!paths.has(`${assetId} ${shape}`)) paths.set(`${assetId} ${shape}`, planReframe(r.track, out.width, out.height));
+      }
     }
     setMeasureAgain((n) => n + 1);
     const h = histRef.current;
@@ -1093,10 +1105,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     let done = 0;
     let full = 0; // clips whose crop positions the project has no room for
     for (const c of todo) {
-      const path = paths.get(c.assetId);
+      const shape = shapeOf.get(c.id)!;
+      const path = paths.get(`${c.assetId} ${shape}`);
       const now = next.sequence.find((x) => x.id === c.id);
-      if (!path || !now || !needsFraming(now, ratio)) continue; // gone, or framed by hand meanwhile
-      const res = applyReframePath(next, c.id, path, ratio);
+      if (!path || !now || !due(next, now)) continue; // gone, or framed by hand meanwhile
+      const res = applyReframePath(next, c.id, path, shape);
       if (res.changed) { next = res.project; done++; }
       else if (res.note === "project_full") full++;
     }
@@ -1105,7 +1118,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const wanted = todo.length - shaped;
     const text = wanted ? `${full ? REFRAME_TEXT.allFull(done, wanted, REFRAME_MESSAGE.project_full) : REFRAME_TEXT.allDone(done, wanted)}${problem ? ` ${problem}` : ""}` : REFRAME_TEXT.nothingToCrop;
     setAuto({ kind: problem || full || (wanted && !done) ? "problem" : "done", text });
-  }, [targetClip, history, raw, previewing, auto.kind, ratio, size]);
+  }, [targetClip, history, raw, previewing, auto.kind, ratio]);
 
   const cancelAuto = useCallback(() => {
     const clip = project?.sequence.find((c) => c.id === autoClip.current);
@@ -1650,7 +1663,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 scopes={scopes} readScopes={() => void readScopes()} canReadScopes={!!headSource} /></div>
               <section aria-label="Framing" data-tab="effects">
                 <h2>Framing</h2>
-                <ReframePanel onCancel={cancelAuto} clip={targetClip} label={targetLabel} srcMs={targetSrcMs} source={player.source} auto={auto.kind === "working" || autoClip.current === targetId ? auto : { kind: "idle", text: "" }} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
+                <ReframePanel onCancel={cancelAuto} clip={targetClip} label={targetLabel} srcMs={targetSrcMs} source={targetSource} short={!!(project && targetClip && stoppedShort(project, targetClip, ratio))} auto={auto.kind === "working" || autoClip.current === targetId ? auto : { kind: "idle", text: "" }} disabled={!!raw || !!previewing} ratio={ratio} onSetHeight={setCropHeight} onFollow={followClip}
                   onFit={fitClip} onFill={fillClip} onAuto={() => void autoReframe()} onAutoAll={() => void autoReframeAll()} onRescan={() => void autoReframe(true)} onSetPercent={setCropPercent} onRemoveKey={removeCropKey} onGoKey={goCropKey} />
               </section>
               <section aria-label="B-roll" data-tab="effects">

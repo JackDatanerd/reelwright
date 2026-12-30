@@ -15,7 +15,7 @@ import { explainExport, isListed, isLive, statusText, type ExportView } from "..
 import { storageChanged } from "../storage-used";
 import { grabFrames } from "../../lib/frame-source";
 import { liveMeasureDeps } from "../../lib/measure-live";
-import { hookPieces, measureHook } from "../../lib/measure";
+import { hookPieces, measureHook, openingMusic } from "../../lib/measure";
 import { hookList, lastCutOff, visibleMeasured, type Measured, type QueueUpdate } from "../../lib/openings";
 import { stageFraming } from "../../lib/reframe";
 import { useOpeningExports } from "../../lib/use-opening-exports";
@@ -90,7 +90,7 @@ function useMeasured(variants: ReadonlyArray<Variant | null>, ratio: Ratio): Rea
       for (const v of variants) {
         if (!v || cache.current.has(v.key)) continue;
         const at = piecesOf(v.project, ratio)!;
-        const m = await measureHook(at.opening, at.last, liveMeasureDeps, RATIO_SIZE[ratio], endCardSpec(v.project.brand)).catch((): Measured => ({ why: {} }));
+        const m = await measureHook(at.opening, at.last, liveMeasureDeps, RATIO_SIZE[ratio], endCardSpec(v.project.brand), openingMusic(v.project)).catch((): Measured => ({ why: {} }));
         if (stop) return;
         cache.current.set(v.key, m);
         setDone(new Map(cache.current));

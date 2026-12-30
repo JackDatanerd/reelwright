@@ -28,7 +28,7 @@ const WORD_EXTRAS = Object.keys({
   conf: true, pin: true, break: true, captionHidden: true, hold: true, estimated: true, emphasis: true, joined: true,
 } satisfies Record<Exclude<keyof Token, "id" | "assetId" | "kind" | "start" | "end" | "text">, true>);
 const CLIP_EXTRAS = Object.keys({
-  label: true, tightened: true, cutAt: true, speed: true, fx: true, spanStart: true, spanEnd: true, reframe: true, wholePicture: true, reframeAt: true,
+  label: true, tightened: true, cutAt: true, speed: true, fx: true, spanStart: true, spanEnd: true, reframe: true, wholePicture: true, reframeAt: true, followed: true,
 } satisfies Record<Exclude<keyof Clip, "id" | "assetId" | "firstTokenId" | "lastTokenId" | "removed">, true>);
 /** Settings made of separate choices: each choice is kept or left out on its own. */
 const IN_PARTS = new Set(["fx", "reframeAt"]);

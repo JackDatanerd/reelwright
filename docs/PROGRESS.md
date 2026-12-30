@@ -1952,3 +1952,23 @@ Changed, TELL ME IF NOT WANTED: SRT and VTT now have the same name as the video 
 
 Not verified: real R2, real Supabase, a real browser or second device, the Playwright tests, and the media-worker tests
 (that app is unchanged).
+
+## Framing and publishing (audit of Section 13, round 4)
+
+No migration. Deploy the API Worker FIRST or together with the web app: a clip may now hold `followed`, which an older
+build reads as a newer field, and the fingerprint rule changed (old keys are still recognised).
+
+Fixed: the video fingerprint ignored "keep this pause" where it changed the timing, and changed for edits that reach no
+video (the bar line, a cut word's spelling, a sound whose cut is gone) — it is now built by the code that builds the
+export plan; one odd picture moved auto-reframe to another face for good; an emoji left an invisible hashtag; too many
+crop positions was reported as too many pieces; the framing panel judged the chosen clip by the video under the
+playhead; "90.0 s is 0.0 s over".
+
+Added: auto-reframed positions are marked (`followed`), so a line lengthened afterwards is reported, and "Reframe every
+clip" follows it again; the hook's sound check counts the music; the cover title takes the brand's colours.
+
+Known limits: lines framed before this release are not marked, so lengthening them is not reported; the music check
+leaves out ducking and loudness normalisation.
+
+Not verified: real footage with the face detector, Supabase, and these new screens by hand in a browser.
+

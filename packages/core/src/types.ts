@@ -80,6 +80,11 @@ export interface Clip {
    */
   /** "Whole picture" was chosen for 9:16 (never with `reframe`): "Reframe every clip" and the draft leave it alone. */
   wholePicture?: true;
+  /**
+   * The shapes whose crop positions Auto-reframe made and nobody has changed since. Only these can be said to have been
+   * outrun when the line gets longer than what was followed. Never changes the picture.
+   */
+  followed?: Array<"9:16" | "4:5" | "1:1">;
   reframeAt?: Partial<Record<"4:5" | "1:1", { keys: Array<{ t: number; x: number; y?: number }> } | "fit">>;
 }
 

@@ -68,6 +68,8 @@ export const REFRAME_TUNING = {
   switchRatio: 1.6,
   /** When the followed face has been missing this long, anything may take over (ms). */
   lostMs: 1500,
+  /** A larger face must stay larger for this long before the camera goes to it: one odd picture does not move it. */
+  holdMs: 600,
   /** The camera stays still while the face centre is within this share of the crop's width of the camera centre. */
   deadZoneOfCrop: 0.15,
   /** Smooth time of the glide (s) and the speed limit (share of the picture width per second). */
@@ -97,6 +99,31 @@ function returnsWithin(track: FaceTrack, from: number, face: FaceBox, until: num
   return false;
 }
 
+const apart = (a: FaceBox, b: FaceBox) => Math.hypot(midX(a) - midX(b), midY(a) - midY(b));
+const nearestSame = (faces: readonly FaceBox[], to: FaceBox): FaceBox | undefined =>
+  faces.filter((b) => samePlace(b, to)).sort((a, b) => apart(a, to) - apart(b, to))[0];
+
+/**
+ * Whether `face`, seen at frame `from`, stays for `holdMs` as the face that should take over from `followed`: there in
+ * every picture of that time, and large enough wherever the followed face is seen beside it. The whole track is known,
+ * so this delays nothing. A face first seen in the very last picture has not stayed.
+ */
+function staysLarger(track: FaceTrack, from: number, face: FaceBox, followed: FaceBox): boolean {
+  const T = REFRAME_TUNING;
+  let here = face, other = followed, checked = 0;
+  for (let j = from + 1; j < track.frames.length && track.frames[j]!.t <= track.frames[from]!.t + T.holdMs; j++) {
+    const faces = track.frames[j]!.faces.filter((b) => b.s >= T.minScore);
+    // The nearest, not the first listed: two faces can be within a face of each other.
+    const next = nearestSame(faces, here);
+    if (!next) return false;
+    const beside = nearestSame(faces.filter((b) => b !== next), other);
+    if (beside) { if (!(area(next) > area(beside) * T.switchRatio)) return false; other = beside; }
+    here = next;
+    checked++;
+  }
+  return checked > 0;
+}
+
 /** One face per analysed frame (or null), following a face rather than hopping between them. */
 export function pickMainFaces(track: FaceTrack): Array<FaceBox | null> {
   const T = REFRAME_TUNING;
@@ -114,8 +141,8 @@ export function pickMainFaces(track: FaceTrack): Array<FaceBox | null> {
         const followed: FaceBox = cur;
         const distance = (b: FaceBox) => (midX(b) - midX(followed)) ** 2 + (midY(b) - midY(followed)) ** 2;
         const near: FaceBox = faces.reduce((a: FaceBox, b: FaceBox) => (distance(b) < distance(a) ? b : a));
-        if (samePlace(near, followed)) pick = area(biggest) > area(near) * T.switchRatio ? biggest : near;
-        else if (area(biggest) > area(followed) * T.switchRatio) pick = biggest;
+        if (samePlace(near, followed)) pick = area(biggest) > area(near) * T.switchRatio && staysLarger(track, i, biggest, near) ? biggest : near;
+        else if (area(biggest) > area(followed) * T.switchRatio && staysLarger(track, i, biggest, followed)) pick = biggest;
         // Every face here is someone else (or somewhere else). If the followed one is back in time, it was a detector
         // miss: hold. If not, it has really moved or gone, and the nearest face is followed from now.
         else pick = returnsWithin(track, i, followed, lastSeen + T.lostMs) ? null : near;

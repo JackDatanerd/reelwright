@@ -19,7 +19,7 @@ describe("Section 13 round 3: what the screens say", () => {
     expect(text).toContain("Based on 65 of your TikTok posts");
   });
   it("says when crop positions did not fit", () => {
-    expect(REFRAME_TEXT.allFull(2, 3, "No room.")).toBe("Framed 2 of 3 clips that had no crop here. No room.");
+    expect(REFRAME_TEXT.allFull(2, 3, "No room.")).toBe("Framed 2 of 3 clips that had no crop here, or had grown past it. No room.");
     expect(FRAMING_TEXT.full).toMatch(/too large/);
   });
 });

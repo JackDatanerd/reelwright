@@ -161,6 +161,7 @@ export type ExportError =
   | "empty" // nothing on the timeline
   | "too_long"
   | "too_many_segments"
+  | "too_many_crop_keys"
   | "too_many_captions"
   | "invalid_project"
   | "asset_not_ready" // a clip used by the project is gone or not processed

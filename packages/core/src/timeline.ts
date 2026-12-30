@@ -212,16 +212,23 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
     second = withoutKeys(second, ["tightened", "spanStart", "reframe", "reframeAt"]);
     // Both halves follow the path the whole clip had. A key is added on the line where each half stops or starts: the two
     // differ when a half reaches into a cut.
-    const halves = (keys: readonly ReframeKey[]) => [splitKeys(keys, end)[0], splitKeys(keys, start)[1]] as const;
+    const halves = (keys: readonly ReframeKey[], followed: boolean) => {
+      let a = splitKeys(keys, end)[0], b = splitKeys(keys, start)[1];
+      // Where Auto-reframe's positions stop short of the split, the key added there would say they reach it. The picture
+      // is the same without it (a path holds past its ends), and the half is still known to need following.
+      if (followed && a.length > 1 && keys[keys.length - 1]!.t < end) a = a.slice(0, -1);
+      if (followed && b.length > 1 && keys[0]!.t > start) b = b.slice(1);
+      return [a, b] as const;
+    };
     if (baseClip.reframe) {
-      const [k1, k2] = halves(baseClip.reframe.keys);
+      const [k1, k2] = halves(baseClip.reframe.keys, !!baseClip.followed?.includes("9:16"));
       first.reframe = { keys: k1 };
       second.reframe = { keys: k2 };
     }
     for (const ratio of OTHER_RATIOS) {
       const framing = baseClip.reframeAt?.[ratio];
       if (framing === undefined) continue;
-      const [a, b] = framing === "fit" ? (["fit", "fit"] as const) : halves(framing.keys).map((keys) => ({ keys }));
+      const [a, b] = framing === "fit" ? (["fit", "fit"] as const) : halves(framing.keys, !!baseClip.followed?.includes(ratio)).map((keys) => ({ keys }));
       first.reframeAt = { ...first.reframeAt, [ratio]: a! };
       second.reframeAt = { ...second.reframeAt, [ratio]: b! };
     }
@@ -666,6 +673,11 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
     if (keys === null) return same(p, "different_framing");
     next.reframeAt = { ...next.reframeAt, [ratio]: { keys } };
   }
+
+  // Still Auto-reframe's own positions only where both halves were.
+  const followed = x.followed?.filter((r) => y.followed?.includes(r));
+  if (followed?.length) next.followed = followed;
+  else delete next.followed;
 
   // B-roll that a split made into two pieces becomes one again.
   const tm = createTimeMap(p);

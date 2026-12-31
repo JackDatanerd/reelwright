@@ -60,7 +60,7 @@ Templates: font, size, colours, stroke, box, position, safe zones, case, punctua
 word limits, animation, active word. First Pop Highlight, Boxed Word, Subtitle; later
 eight. Open-licensed fonts. Styling never edits the transcript.
 Timeline: trim, split, ripple delete, reorder, snapping, undo.
-Reframe with manual override. Export 1080x1920 H.264/AAC.
+Reframe follows who is talking where several people are in the picture, shows the whole picture when it cannot tell, with manual override. Export 1080x1920 H.264/AAC.
 One-click draft opens a reviewable project, with an optional hook suggestion.
 Shortcuts: J K L, S split clip, Enter split caption, Delete cut, Ctrl/Cmd+Z.
 

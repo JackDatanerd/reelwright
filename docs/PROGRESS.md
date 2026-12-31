@@ -1,3 +1,30 @@
+# Reframe follows who is talking (repurposing, stage 1)
+
+No migration. Redeploy the media worker (its image gains the model and `onnxruntime-node`), the API Worker (transcription
+asks for voices) and the web app, together: the older web app refuses crop keys that carry a zoom.
+
+Built:
+- Transcription asks the provider to tell voices apart; each word keeps its `speaker`.
+- Face finding scores every face with LR-ASD (MIT, `apps/media-worker/models`), and also searches tiles of the picture
+  for faces too small to see whole.
+- Auto-reframe shows the person talking, zoomed enough to leave the others out, cuts between people, ignores short
+  interjections, and shows the whole picture when it cannot tell or there is no face.
+- Under the framing controls: pick who is on screen from the playhead to the next cut.
+
+Verified here: unit tests; real FFmpeg render of zoomed cuts; the real pipeline on one 20 s public clip of several people
+at a table. Against TalkNet's published output for that clip (a second model, not human labels): 61 moments with a
+talker, 51 on the talker, 10 whole picture, 0 on someone else.
+
+NOT verified: any real meeting recording, grid of many tiles, screen share, or accent/language mix; ElevenLabs voice
+labels (no calls from here); the container on Cloudflare; the screen itself in a browser; time on long videos (about
+1.2x the video's length for four faces on 2 cores). No independent review ran (usage limit).
+
+Your checks on staging: transcribe again (older transcripts have no voices); "Find faces again" (older face tracks have
+no speaking scores); auto-reframe a real call; export it and compare with the preview.
+
+Not built yet (asked for): full caption editor, videos over 10 minutes, finding and ranking moments, many clips per
+project. Picked faces are not remembered per voice.
+
 # Background jobs (audit of Section 4, round 5, the last)
 
 No migration. Redeploy the API Worker (with its container class). No web or media-worker change.

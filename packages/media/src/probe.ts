@@ -64,15 +64,20 @@ const clock = (t: string | undefined): number => {
 };
 
 /**
- * How long the header says the picture and sound go on (ms), leaving out tracks of anything else (subtitles can run past
- * both). MP4 gives each stream a length; Matroska a DURATION tag, which is the time it ENDS. Falls back to `fallbackMs`.
+ * How long the header says the picture and sound go on (ms). Only what the clip is made from counts: the picture and
+ * the sound track that is used (`soundIndex`, among the file's sound tracks; null = none). A subtitle or a second sound
+ * track can run past both without anything being missing. MP4 gives each stream a length; Matroska a DURATION tag, which
+ * is the time it ENDS. Falls back to `fallbackMs`.
  */
-export function claimedMediaMs(json: unknown, fallbackMs: number): number {
+export function claimedMediaMs(json: unknown, fallbackMs: number, soundIndex: number | null = 0): number {
   const j = json as { streams?: Stream[]; format?: { start_time?: string } } | null;
   const start = Math.max(0, Number(j?.format?.start_time ?? 0) || 0);
+  const streams = j?.streams ?? [];
+  const picture = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
+  const sound = soundIndex === null ? undefined : streams.filter((s) => s.codec_type === "audio")[soundIndex];
   let longest = 0;
-  for (const s of j?.streams ?? []) {
-    if ((s.codec_type !== "video" && s.codec_type !== "audio") || s.disposition?.attached_pic) continue;
+  for (const s of [picture, sound]) {
+    if (!s) continue;
     const own = s.duration !== undefined ? Number(s.duration) : clock(s.tags?.DURATION) - start;
     if (Number.isFinite(own) && own > longest) longest = own;
   }

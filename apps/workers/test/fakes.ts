@@ -206,7 +206,7 @@ export function makeWorld() {
     async hasTranscript(aid) { return transcripts.some((t) => t.asset_id === aid); },
     async transcriptLanguages(where) {
       const found = "assetId" in where ? transcripts.find((t) => t.asset_id === where.assetId) : [...transcripts].reverse().find((t) => t.project_id === where.projectId);
-      return found ? { main_language: found.main_language, secondary_languages: found.secondary_languages } : null;
+      return found ? { main_language: found.main_language, secondary_languages: found.secondary_languages, sound_track: found.sound_track ?? null } : null;
     },
     async createTranscript(t, replace) {
       const at = transcripts.findIndex((x) => x.asset_id === t.asset_id);

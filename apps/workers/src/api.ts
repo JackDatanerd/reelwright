@@ -218,6 +218,37 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     return c.json({ status: "uploaded", jobId: job?.id ?? null }, 202);
   });
 
+  // Make a clip again from another of its sound tracks (a screen recorder's microphone, not its system sound, say).
+  app.post("/api/assets/:assetId/sound-track", async (c) => {
+    const d = getDeps();
+    const assetId = c.req.param("assetId");
+    if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
+    const raw = await readLimited(c.req.raw, 200);
+    let body: { track?: unknown } | null = null;
+    if (raw !== "too_large") try { body = JSON.parse(raw); } catch { /* refused below */ }
+    const asset = await d.db.userAsset(c.get("token"), assetId);
+    if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
+    // The track already in use may be asked for again: that is how a change that stopped half way is put right.
+    const track = asset.sound_tracks?.find((t) => t.index === body?.track)?.index;
+    if (track === undefined) return c.json({ error: "bad_request" }, 400);
+    const live = await Promise.all((["process_media", "transcribe", "faces"] as const).map((kind) => d.db.liveJob(asset.id, kind)));
+    if (live.some(Boolean)) return c.json({ error: "asset_busy" }, 409);
+    if (await d.db.assetInLiveExport(asset.id)) return c.json({ error: "asset_in_export" }, 409);
+    const head = await d.storage.head(keys.original(assetPrefix(asset.owner_id, asset.project_id, asset.id), asset.ext));
+    if (!head || (asset.source_etag && head.etag !== asset.source_etag)) return c.json({ error: "upload_missing" }, 409);
+    // It is a second run of the processing, so it counts like one that is tried again.
+    const spent = await d.db.spend(asset.owner_id, "retry", 1, LIMITS.maxMediaRetriesPerDay);
+    if (!spent) return c.json({ error: "daily_limit" }, 429);
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "process_media", { soundTrack: track }, spent));
+    if (!job) {
+      await d.db.unspend(spent);
+      return c.json({ error: "asset_busy" }, 409);
+    }
+    await dispatch(d, { jobId: job.id });
+    return c.json({ status: "queued", jobId: job.id }, 202);
+  });
+
   // The file as it was sent, to save on this device again.
   app.get("/api/assets/:assetId/original", async (c) => {
     const d = getDeps();
@@ -323,23 +354,27 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409); // music is never transcribed (it costs money and has no speech to edit)
     if (!asset.has_audio) return c.json({ error: "no_audio" }, 409);
+    // Its sound is being changed: what would be sent now is about to be replaced.
+    if (await d.db.liveJob(asset.id, "process_media")) return c.json({ error: "asset_busy" }, 409);
+    // The track the sound was actually made from, so a transcript is known by it.
+    const params = { ...check.params, ...(typeof asset.sound_used === "number" ? { soundTrack: asset.sound_used } : {}) };
     if (await d.db.hasTranscript(asset.id)) {
       if (!check.params.replace) return c.json({ error: "already_transcribed" }, 409);
       // The same question would get the same transcript back.
       const had = await d.db.transcriptLanguages({ assetId: asset.id });
       const same = (a: readonly string[], b: readonly string[]) => [...a].sort().join() === [...b].sort().join();
-      if (had && had.main_language === check.params.mainLanguage && same(had.secondary_languages, check.params.secondaryLanguages)) return c.json({ error: "same_languages" }, 409);
+      if (had && (had.sound_track ?? null) === (params.soundTrack ?? null) && had.main_language === params.mainLanguage && same(had.secondary_languages, params.secondaryLanguages)) return c.json({ error: "same_languages" }, 409);
     }
 
     // Say now, before anything is paid for, when the transcript could not be saved.
     const durationMs = asset.duration_ms ?? 0;
     if (!(await hasRoomFor(d, c.get("token"), asset.project_id, asset.id, durationMs))) return c.json({ error: "project_full" }, 409);
     // An answer already paid for is used again, so it takes nothing from the day's allowance.
-    const stored = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), check.params).catch(() => null);
+    const stored = await storedAnswer(d, assetPrefix(asset.owner_id, asset.project_id, asset.id), params).catch(() => null);
     if (!stored && !(await mayLoseMore(asset.owner_id, d))) return c.json({ error: "transcribe_failing" }, 429);
     const spent = await d.db.spend(asset.owner_id, "transcribe_ms", stored ? 0 : durationMs, LIMITS.maxTranscribeMsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", check.params, spent));
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "transcribe", params, spent));
     if (!job) {
       await d.db.unspend(spent);
       return c.json({ status: "already_running", jobId: null }, 202); // a live transcription job exists
@@ -369,6 +404,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409);
+    // Both report how far they are in the same place, so one at a time.
+    if (await d.db.liveJob(asset.id, "process_media")) return c.json({ error: "asset_busy" }, 409);
     const spent = await d.db.spend(asset.owner_id, "faces", 1, LIMITS.maxFaceRunsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
     const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces", undefined, spent));
@@ -724,7 +761,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!isUuid(assetId)) return c.json({ error: "not_found" }, 404);
     const asset = await d.db.userAsset(c.get("token"), assetId);
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    const busy = asset.status === "processing" || (asset.status === "ready" && !!(await d.db.liveJob(asset.id, "faces")));
+    const busy = asset.status === "processing" || (asset.status === "ready" && !!((await d.db.liveJob(asset.id, "process_media")) ?? (await d.db.liveJob(asset.id, "faces"))));
     if (!busy) return c.json({ percent: null });
     return c.json({ percent: await percentIn(d, keys.mediaProgress(assetPrefix(asset.owner_id, asset.project_id, asset.id))) });
   });

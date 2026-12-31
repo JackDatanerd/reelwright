@@ -1,3 +1,4 @@
+import type { SoundTrack } from "./audio";
 export type JobKind = "process_media" | "transcribe" | "faces";
 export type JobStatus = "queued" | "running" | "done" | "failed";
 
@@ -33,6 +34,8 @@ export interface RunRequest {
   originalKey: string;
   /** Session 13. Absent = a video clip. A music file gets no proxy, only a playable audio copy and a waveform. */
   kind?: "video" | "audio";
+  /** The sound track the person chose (position among the file's sound tracks). Absent = the first that is not silent. */
+  soundTrack?: number;
 }
 
 /** Failures of the machinery rather than of the file: the file is kept and the person may try again. */
@@ -60,6 +63,9 @@ export interface MediaInfo {
   hdr?: "arib-std-b67" | "smpte2084" | null;
   /** The clip was made, but part of the file could not be read. */
   warning?: MediaWarning;
+  /** The file's sound tracks, when there is more than one to choose from, and the one that was used. */
+  soundTracks?: SoundTrack[];
+  soundUsed?: number;
 }
 
 export type RunResult =
@@ -94,6 +100,8 @@ export interface TranscribeParams {
   secondaryLanguages: TranscribeLanguage[];
   /** Transcribe again, and put the new transcript in place of the old one. */
   replace?: true;
+  /** Set by the server when the person chose a sound track: an answer for one track is not used for another. */
+  soundTrack?: number;
 }
 
 export type TranscribeParamsCheck = { ok: true; params: TranscribeParams } | { ok: false };
@@ -139,7 +147,7 @@ export interface ExportRequest {
   prefix: string; // u/<user>/<project>/exports/<export>/
   planKey: string;
   /** One entry per asset the plan reads. The gate lets the container read exactly these keys. */
-  inputs: Array<{ assetId: string; key: string }>;
+  inputs: Array<{ assetId: string; key: string; soundTrack?: number }>;
 }
 
 export interface ExportInfo { durationMs: number; frames: number; bytes: number }
@@ -198,3 +206,6 @@ export type FacesError =
   | "timeout"
   | "output_failed"
   | "storage_failed";
+
+/** A process_media job that makes a ready clip again from another of its sound tracks. */
+export interface SoundChangeParams { soundTrack: number }

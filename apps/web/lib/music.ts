@@ -7,7 +7,7 @@ export interface MusicFile { id: string; filename: string; status: string; durat
 export function contentTypeFor(file: { name: string; type: string }): string {
   if (file.type) return file.type;
   const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
-  return ({ mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg" } as Record<string, string>)[ext] ?? "video/mp4";
+  return ({ mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", mkv: "video/x-matroska" } as Record<string, string>)[ext] ?? "video/mp4";
 }
 
 /** The preview plays from an <audio> element; it is moved back into step when it has drifted this far from the playhead (ms). */

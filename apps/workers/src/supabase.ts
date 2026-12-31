@@ -186,7 +186,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     },
     async transcriptLanguages(where) {
       const by = "assetId" in where ? `asset_id=eq.${enc(where.assetId)}` : `project_id=eq.${enc(where.projectId)}&order=created_at.desc`;
-      return one<{ main_language: string | null; secondary_languages: string[] }>(await fetchImpl(rest(`transcripts?${by}&select=main_language,secondary_languages&limit=1`), { headers: svc }));
+      return one<{ main_language: string | null; secondary_languages: string[]; sound_track?: number | null }>(await fetchImpl(rest(`transcripts?${by}&select=main_language,secondary_languages,sound_track&limit=1`), { headers: svc }));
     },
     async createTranscript(t, replace) {
       const r = await fetchImpl(rest("transcripts?on_conflict=asset_id"), {

@@ -1972,3 +1972,26 @@ leaves out ducking and loudness normalisation.
 
 Not verified: real footage with the face detector, Supabase, and these new screens by hand in a browser.
 
+
+## Media intake (audit of Section 6, round 4)
+
+Run `20270118000100_sound_tracks_and_mkv.sql` FIRST, then deploy the media container and the API Worker together, then
+the web app.
+
+Fixed: a recording whose picture changed size or pixel format part way was stretched in the preview, and in the export
+lost the sound after the change and misplaced captions (every picture read from an upload is now kept at its first
+shape, with black bars, without rebuilding the filter graph); an unused longer sound track raised "the end may be
+missing"; cut-off music and effect files were accepted silently (WAV, M4A, OGG, and MP3 that states its length);
+stereo whose two sides cancel was silent to transcription (one side is now used everywhere); a file with bad data was
+retried as a passing fault.
+
+Added: MKV uploads; choosing the sound track of a clip that has several. The choice prepares the clip again (counted
+like a retry), keeps the clip usable and its length unchanged, and is used by export and transcription. A transcript
+remembers its track, and the screen says when it is from another one.
+
+Known limits: a rotated file that also changes size fails to process on FFmpeg 6.1 (the image's 5.1 handles it); clips
+processed before this release have no track list; a sound change that fails while its files are being saved can leave
+them mixed ("Prepare the current track again" puts it right); an MP3 with no stated length cannot be checked.
+
+Not verified: real R2, real Supabase, the Docker image, real screen recordings, a real browser, the Playwright tests,
+and HDR on FFmpeg 5.1.

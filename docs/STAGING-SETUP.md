@@ -77,6 +77,7 @@ but it cannot see a migration that only changes rules (policies, grants, limits)
    - `20270115000100_lost_transcriptions.sql` (run it **before** deploying: without it the new Worker refuses every transcription)
    - `20270116000100_background_jobs_round4.sql` (run it **before** deploying: without it a clip that fails with the new `unavailable` code loses its file)
    - `20270117000100_storage_round4.sql` (run it **before** deploying the API Worker: it writes a new column when an upload begins)
+   - `20270118000100_sound_tracks_and_mkv.sql` (run it **before** deploying: the new Worker reads and writes these columns, and MKV uploads are refused without it)
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API Keys: copy the project URL, the **publishable** key (`sb_publishable_...`) and a **secret** key (`sb_secret_...`). Older projects may show `anon` and `service_role` instead, which also work, but Supabase is retiring them. The publishable key goes in the `..._ANON_KEY` settings below and the secret key in `..._SERVICE_ROLE_KEY`; the secret one goes only into GitHub secrets.

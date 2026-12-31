@@ -9,8 +9,14 @@ import { Editor, type DraftRequest, type PlayRequest } from "./editor";
 import { DRAFT_TEXT, liveDraftDeps, prepareDraft, type DraftStage } from "../../lib/draft";
 import { contentTypeFor, explainMusic, type MusicFile } from "../../lib/music";
 
-interface Asset { id: string; filename: string; status: string; error: string | null; size_bytes: number; duration_ms: number | null; has_audio: boolean | null; width: number | null; height: number | null; kind: "video" | "audio"; warning?: string | null }
-interface Job { asset_id: string; status: string; error: string | null }
+interface Asset { id: string; filename: string; status: string; error: string | null; size_bytes: number; duration_ms: number | null; has_audio: boolean | null; width: number | null; height: number | null; kind: "video" | "audio"; warning?: string | null; sound_tracks?: SoundTrack[] | null; sound_used?: number | null }
+interface SoundTrack { index: number; channels: number; name: string | null }
+interface Job { asset_id: string; kind?: string; status: string; error: string | null; params?: { soundTrack?: number } | null }
+
+const live = (j: Job | undefined): boolean => j?.status === "queued" || j?.status === "running";
+/** A job that prepares a ready clip again from another sound track (not the processing after an upload). */
+const isSoundJob = (j: Job): boolean => j.kind === "process_media" && typeof j.params?.soundTrack === "number";
+const trackLabel = (t: SoundTrack, n: number): string => [`Track ${n + 1}`, t.name, t.channels === 1 ? "mono" : t.channels === 2 ? "stereo" : `${t.channels} channels`].filter(Boolean).join(" · ");
 
 export default function ProjectPage() {
   return <Suspense fallback={<main className="page"><p className="muted">Loading…</p></main>}><Inner /></Suspense>;
@@ -36,6 +42,8 @@ function Inner() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [transcribed, setTranscribed] = useState<string[]>([]);
   const [warnings, setWarnings] = useState<Record<string, string[]>>({});
+  const [heard, setHeard] = useState<Record<string, number | null>>({}); // the sound track each transcript was made from
+  const changing = useRef(new Set<string>()); // clips whose sound is being changed
   const [main, setMain] = useState("en");
   const [other, setOther] = useState("sw");
   // The one-click draft (Session 15): which clip, and what it is waiting for.
@@ -57,23 +65,25 @@ function Inner() {
     // Deleted elsewhere: say so, but never take down an editor that may hold unsaved work.
     if (!p.data) { setLoadProblem("gone"); return; }
     setName(p.data.name as string);
-    const a = await sb.from("assets").select("id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind,warning").eq("project_id", id).order("created_at", { ascending: false });
+    const a = await sb.from("assets").select("id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind,warning,sound_tracks,sound_used").eq("project_id", id).order("created_at", { ascending: false });
     if (a.error) { setLoadProblem("network"); return; }
     const ids = ((a.data ?? []) as Asset[]).map((x) => x.id);
     const [j, t] = await Promise.all([
-      sb.from("jobs").select("asset_id,status,error").eq("kind", "transcribe").in("asset_id", ids).order("created_at", { ascending: false }),
-      sb.from("transcripts").select("asset_id,warnings").eq("project_id", id).order("created_at"),
+      sb.from("jobs").select("asset_id,kind,status,error,params").in("kind", ["transcribe", "process_media"]).in("asset_id", ids).order("created_at", { ascending: false }),
+      sb.from("transcripts").select("asset_id,warnings,sound_track").eq("project_id", id).order("created_at"),
     ]);
     if (!j.error) setJobs((j.data ?? []) as Job[]);
     if (!t.error) {
-      const done = (t.data ?? []) as { asset_id: string; warnings: string[] | null }[];
+      const done = (t.data ?? []) as { asset_id: string; warnings: string[] | null; sound_track?: number | null }[];
+      setHeard(Object.fromEntries(done.map((x) => [x.asset_id, x.sound_track ?? null])));
       setTranscribed(done.map((x) => x.asset_id));
       setWarnings(Object.fromEntries(done.map((x) => [x.asset_id, x.warnings ?? []])));
     }
     setAssets((a.data ?? []) as Asset[]);
     setLoadProblem(j.error || t.error ? "network" : "");
     // Only a report: a clip whose number cannot be read just says "Preparing…".
-    const busy = ((a.data ?? []) as Asset[]).filter((x) => x.status === "processing");
+    const running = new Set(((j.data ?? []) as Job[]).filter((x) => isSoundJob(x) && live(x)).map((x) => x.asset_id));
+    const busy = ((a.data ?? []) as Asset[]).filter((x) => x.status === "processing" || (x.status === "ready" && running.has(x.id)));
     const read = await Promise.all(busy.map(async (x) => {
       try { return [x.id, (await api<{ percent: number | null }>(`/api/assets/${x.id}/progress`)).percent] as const; }
       catch { return [x.id, null] as const; }
@@ -103,6 +113,40 @@ function Inner() {
     const t = setInterval(() => void load(), 3000);
     return () => clearInterval(t);
   }, [assets, jobs, load]);
+
+  const soundJob = (assetId: string): Job | undefined => jobs.find((j) => j.asset_id === assetId && isSoundJob(j)); // newest first
+  // The editor holds the clip's old sound and waveform: once a change is through, the page starts again from what is saved.
+  useEffect(() => {
+    for (const j of jobs.filter(isSoundJob)) if (live(j)) changing.current.add(j.asset_id);
+    for (const assetId of changing.current) {
+      const now = jobs.find((j) => j.asset_id === assetId && isSoundJob(j));
+      if (now?.status === "done") { window.location.reload(); return; }
+      if (now?.status === "failed") changing.current.delete(assetId);
+    }
+  }, [jobs, assets]);
+
+  async function changeSound(a: Asset, track: number) {
+    if (!window.confirm(`Prepare “${a.filename}” again with this sound track? The page reloads when it is ready.${transcribed.includes(a.id) ? " The words in the script stay as they are until you transcribe again." : ""}`)) return;
+    setMsg("");
+    try { await api(`/api/assets/${a.id}/sound-track`, { method: "POST", body: { track } }); changing.current.add(a.id); await load(); }
+    catch (e) { setMsg(explain(e instanceof ApiError ? e.code : "network")); }
+  }
+
+  function soundControl(a: Asset) {
+    const tracks = a.sound_tracks ?? [];
+    if (tracks.length < 2) return null;
+    const job = soundJob(a.id);
+    if (live(job)) return <span className="muted" role="status">Changing the sound…{prepared[a.id] === undefined ? "" : ` ${prepared[a.id]}%`}</span>;
+    return (
+      <>
+        <label>Sound <select value={a.sound_used ?? ""} aria-label={`Sound track of ${a.filename}`} onChange={(e) => void changeSound(a, Number(e.target.value))}>
+          {tracks.map((t, n) => <option key={t.index} value={t.index}>{trackLabel(t, n)}</option>)}
+        </select></label>
+        {job?.status === "failed" && <span className="error">The sound was not changed. {explain(job.error ?? "")} <button className="secondary" onClick={() => void changeSound(a, a.sound_used ?? tracks[0]!.index)}>Prepare the current track again</button></span>}
+        {transcribed.includes(a.id) && (heard[a.id] ?? null) !== (a.sound_used ?? null) && <span className="warn">The transcript is from another sound track. {inScript.includes(a.id) ? "Remove this video's script (Script tab), then transcribe again." : "Transcribe again to use this one."}</span>}
+      </>
+    );
+  }
 
   async function upload(f: File, music = false) {
     setMsg(""); setProgress(0);
@@ -180,8 +224,8 @@ function Inner() {
   }
 
   function transcriptControl(a: Asset) {
-    const job = jobs.find((j) => j.asset_id === a.id); // newest first
-    const busy = job && (job.status === "queued" || job.status === "running");
+    const job = jobs.find((j) => j.asset_id === a.id && j.kind !== "process_media"); // newest first
+    const busy = live(job);
     if (transcribed.includes(a.id)) {
       if (busy) return <span className="muted">Transcribing…</span>;
       return (
@@ -230,7 +274,7 @@ function Inner() {
     <>
       <h2>Media</h2>
       <div className="row">
-        <input ref={file} type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" disabled={progress !== null}
+        <input ref={file} type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.webm,.mkv" disabled={progress !== null}
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); }} aria-label="Choose a clip" />
       </div>
       {progress !== null && <p><progress value={progress} max={1} /> {Math.round(progress * 100)}% <button className="secondary" onClick={() => uploadStop.current?.abort()}>Cancel upload</button></p>}
@@ -246,7 +290,7 @@ function Inner() {
       <ul className="list" aria-label="Music files">
         {musicAssets.map((a) => (
           <li key={a.id}>
-            <span>{a.filename}</span>
+            <span>{a.filename}{a.status === "ready" && a.warning && <span className="error"> {clipWarning(a.warning)}</span>}</span>
             <span>{a.status === "ready" ? <span className="muted">Ready. Choose it under Music in the inspector.</span>
               : a.status === "failed" ? <><span className="error">{explainMusic(a.error ?? "", explain)}</span>{retryButton(a)}</>
               : <span className="muted">{waiting(a)}</span>} {downloadButton(a)}{deleteButton(a)}</span>
@@ -264,9 +308,9 @@ function Inner() {
           <li key={a.id}>
             <span>{a.filename}{a.status === "ready" && a.warning && <span className="error"> {clipWarning(a.warning)}</span>}</span>
             <span>
-              {a.status === "ready" ? <span className="row">{transcriptControl(a)}
+              {a.status === "ready" ? <span className="row">{soundControl(a)}{live(soundJob(a.id)) ? null : transcriptControl(a)}
                 {drafting?.assetId === a.id ? <span className="muted" role="status">{drafting.stage === "transcribing" ? "Draft: transcribing…" : `Draft: looking for faces…${drafting.percent === undefined ? "" : ` ${drafting.percent}%`}`}</span>
-                  : <button disabled={!!drafting || a.has_audio === false || pasted(a.id)} title={pasted(a.id) ? "This clip's script came from an SRT. A draft needs a transcription." : a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
+                  : <button disabled={!!drafting || a.has_audio === false || pasted(a.id) || live(soundJob(a.id))} title={pasted(a.id) ? "This clip's script came from an SRT. A draft needs a transcription." : a.has_audio === false ? DRAFT_TEXT.noSound : "Transcribes the clip (this costs money for each minute of speech), cuts fillers and long pauses, frames the main face and suggests an opening line. Nothing is final."} onClick={() => void makeDraft(a)}>Make a draft</button>}
                 <button onClick={() => play(a.id)}>Play</button></span>
                 : a.status === "failed" ? <><span className="error">{explain(a.error ?? "")}</span>{retryButton(a)}</>
                 : <span className="muted">{waiting(a)}</span>}

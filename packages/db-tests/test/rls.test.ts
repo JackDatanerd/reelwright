@@ -319,7 +319,7 @@ describe("Session 13 migration: audio assets", () => {
 
   it("a music file is accepted for each audio extension, and each video extension still is", async () => {
     for (const ext of ["mp3", "m4a", "wav", "ogg"]) expect((await sa(insert("audio", ext)))[0]).toMatchObject({ kind: "audio", ext });
-    for (const ext of ["mp4", "mov", "webm"]) expect((await sa(insert("video", ext)))[0]).toMatchObject({ kind: "video", ext });
+    for (const ext of ["mp4", "mov", "webm", "mkv"]) expect((await sa(insert("video", ext)))[0]).toMatchObject({ kind: "video", ext });
   });
 
   it("the kind and the extension must agree, and nothing else is allowed", async () => {

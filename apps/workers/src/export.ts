@@ -108,7 +108,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
     if (!parseExportPlan(JSON.parse(JSON.stringify(plan))).ok) throw new Stop("plan_invalid");
 
     // Every asset the plan reads must be a finished clip of THIS owner's THIS project. Keys come from ids, never from the plan.
-    const inputs: Array<{ assetId: string; key: string }> = [];
+    const inputs: Array<{ assetId: string; key: string; soundTrack?: number }> = [];
     for (const id of planAssetIds(plan)) {
       const a = await d.db.getAsset(id);
       if (!a || a.project_id !== row.project_id || a.owner_id !== row.owner_id || a.status !== "ready") throw new Stop("asset_not_ready");
@@ -120,7 +120,8 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
       // The very file that was accepted, not one put there afterwards with the same upload link.
       // (Not asked again once the render is over: storage is then asked only about what it made.)
       if (!kept && a.source_etag && (await d.storage.head(key))?.etag !== a.source_etag) throw new Stop("asset_not_ready");
-      inputs.push({ assetId: a.id, key });
+      // The sound the person chose for this clip, so the export reads the same one the preview plays.
+      inputs.push({ assetId: a.id, key, ...(typeof a.sound_track === "number" && a.kind !== "audio" ? { soundTrack: a.sound_track } : {}) });
     }
 
     const prefix = exportPrefix(row.owner_id, row.project_id, row.id);

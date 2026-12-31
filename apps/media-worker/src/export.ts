@@ -7,7 +7,7 @@ import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_FILE_MS, SFX_MAX_MS, SFX_RATE, b
 import { TEMPLATES } from "@reelwright/templates";
 import {
   AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, type PictureHold, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch, type SoundPick,
-  type ExportRequest, type ExportRunResult, type HdrTransfer, type ExportSegmentInput, type Loudness, type MixInput, type SegmentFx, type SourceMatrix,
+  type ExportRequest, type ExportRunResult, type FrameSize, type HdrTransfer, type ExportSegmentInput, type Loudness, type MixInput, type SegmentFx, type SourceMatrix,
 } from "@reelwright/media";
 import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
 import { chooseAudio, pickOf, usableTracks } from "./audio";
@@ -31,6 +31,7 @@ export function checkExportRequest(r: ExportRequest): boolean {
   for (const i of r.inputs) {
     if (typeof i !== "object" || i === null || typeof i.assetId !== "string" || typeof i.key !== "string") return false;
     if (seen.has(i.assetId) || !plainKey(i.key)) return false;
+    if (i.soundTrack !== undefined && !(Number.isInteger(i.soundTrack) && i.soundTrack >= 0 && i.soundTrack < 64)) return false;
     seen.add(i.assetId);
   }
   return true;
@@ -213,10 +214,11 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     if (!parsed.ok) { log(`plan rejected: ${parsed.reason}`); return fail("plan_invalid"); }
     const plan = parsed.plan;
     const keyOf = new Map(req.inputs.map((i) => [i.assetId, i.key]));
+    const trackOf = new Map(req.inputs.map((i) => [i.assetId, i.soundTrack]));
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
 
     // 2) The originals this plan reads, each fetched and probed once.
-    const local = new Map<string, { path: string; hasAudio: boolean; mono: boolean; pick: SoundPick; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
+    const local = new Map<string, { path: string; size: FrameSize; hasAudio: boolean; mono: boolean; pick: SoundPick; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number }>();
     let n = 0;
     // The music file is not a clip: it must not be one of the segments' assets, and it is probed as audio.
     const musicId = plan.music?.assetId ?? null;
@@ -246,12 +248,13 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const times = await pictureTimes(path);
       if (times === null) return fail("input_failed");
       // The same choice the upload made, so the export has the sound the preview had.
-      const chosen = await chooseAudio(path, json);
+      const chosen = await chooseAudio(path, json, trackOf.get(id));
       if (!chosen.ok) return fail(chosen.error);
-      const pick = pickOf(chosen.track);
+      if (trackOf.get(id) !== undefined && !chosen.track) return fail("input_failed");
+      const pick = chosen.pick;
       // Only B-roll needs to know how far its file's sound goes (see `brollHold`).
       const sound = info.info.hasAudio && (plan.broll ?? []).some((b) => b.assetId === id) ? await pictureTimes(path, `a:${chosen.track?.index ?? 0}`) : null;
-      local.set(id, { mono: chosen.track?.channels === 1, pick, soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
+      local.set(id, { size: { width: info.info.width, height: info.info.height }, mono: chosen.track?.channels === 1, pick, soundEndMs: sound ? sound[sound.length - 1]! : 0, path, hasAudio: info.info.hasAudio, hdr: info.info.hdr ?? null, matrix: info.info.hdr ? null : sourceMatrix(json), times });
     }
 
     await progress(10);
@@ -276,13 +279,13 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
           const b = local.get(r.assetId)!;
           const open = holdFrame(b.times, r.srcStart);
           const hold = brollHold(b.times, b.soundEndMs, r.srcStart - open, r.srcStart, ((r.to - r.from) * 1000) / plan.fps);
-          return { path: b.path, from: r.from, to: r.to, srcStartMs: r.srcStart, preMs: open, ...(hold ? { hold } : {}), ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}), ...(b.matrix ? { matrix: b.matrix } : {}) };
+          return { path: b.path, size: b.size, from: r.from, to: r.to, srcStartMs: r.srcStart, preMs: open, ...(hold ? { hold } : {}), ...(r.fit ? { fit: true } : {}), ...(b.hdr ? { hdr: b.hdr } : {}), ...(b.matrix ? { matrix: b.matrix } : {}) };
         });
       // The input already opens `lead` early; only a frame that began before that needs an earlier opening.
       const lead = s.speed ? 0 : s.lead;
       const preMs = Math.max(0, holdFrame(l.times, s.srcStart) - lead);
       const hold = voiceHold(l.times, s.srcStart - lead - preMs, s.srcStart, Math.max(s.srcEnd, s.srcStart + (frames * 1000) / plan.fps));
-      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, hasAudio: l.hasAudio, ...(l.mono ? { mono: true } : {}), ...(l.pick.audioIndex ? { audioIndex: l.pick.audioIndex } : {}), ...(l.pick.fold ? { fold: l.pick.fold } : {}), srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
+      return { ...(l.hdr ? { hdr: l.hdr } : {}), ...(l.matrix ? { matrix: l.matrix } : {}), preMs, ...(hold ? { hold } : {}), path: l.path, size: l.size, hasAudio: l.hasAudio, ...(l.mono ? { mono: true } : {}), ...(l.pick.audioIndex ? { audioIndex: l.pick.audioIndex } : {}), ...(l.pick.fold ? { fold: l.pick.fold } : {}), srcStartMs: s.srcStart, leadMs: s.lead, tailMs: s.tail, frames, ...(s.crop ? { crop: s.crop } : {}), ...(fx.length ? { fx } : {}), ...(broll.length ? { broll } : {}) };
     });
     const shape = { width: plan.width, height: plan.height, fps: plan.fps };
     const output = join(dir, "export.mp4");

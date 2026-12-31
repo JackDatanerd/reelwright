@@ -1,6 +1,6 @@
 import { lostMidCall, transcribed } from "./transcribe";
 import { LIMITS } from "@reelwright/media";
-import { MAX_ATTEMPTS, MEDIA_REFUNDED } from "./consumer";
+import { MAX_ATTEMPTS, MEDIA_REFUNDED, soundChange } from "./consumer";
 import { EXPORT_MAX_ATTEMPTS, dropVideo } from "./export";
 import { dispatch, refund, stopContainer } from "./dispatch";
 import { dropUpload, finishUpload } from "./uploads";
@@ -58,7 +58,9 @@ export async function sweep(d: Deps): Promise<void> {
       await step("job", async () => {
         if (job.status === "running" && job.attempts - (job.attempt_base ?? 0) >= MAX_ATTEMPTS) {
           // A clip that was stored, with only the closing of the job lost, is finished: nothing is paid back.
-          if (job.kind === "process_media" && (await d.db.getAsset(job.asset_id))?.status === "ready") {
+          const made = job.kind === "process_media" ? await d.db.getAsset(job.asset_id) : null;
+          const change = soundChange(job);
+          if (made?.status === "ready" && (change === undefined || made.sound_track === change)) {
             if (await d.db.updateIfUnchanged("jobs", job, { status: "done", error: null, finished_at: ago(0) })) await stopContainer(d, job.id);
             return;
           }

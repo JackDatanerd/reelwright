@@ -1,4 +1,4 @@
-import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams, Pending, Unstarted } from "@reelwright/media";
+import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, TranscribeParams, Pending, Unstarted, SoundChangeParams, SoundTrack } from "@reelwright/media";
 import type { Planner, Token, Transcriber } from "@reelwright/core";
 
 export interface Env {
@@ -74,7 +74,7 @@ export type UsageKind = "transcribe_ms" | "faces" | "export" | "retry" | "voice_
 export interface ProjectRow { id: string; owner_id: string; name: string }
 export interface AssetRow {
   id: string; project_id: string; owner_id: string; filename: string; content_type: string;
-  size_bytes: number; status: "uploading" | "uploaded" | "processing" | "ready" | "failed"; ext: "mp4" | "mov" | "webm" | "mp3" | "m4a" | "wav" | "ogg";
+  size_bytes: number; status: "uploading" | "uploaded" | "processing" | "ready" | "failed"; ext: "mp4" | "mov" | "webm" | "mkv" | "mp3" | "m4a" | "wav" | "ogg";
   /** Set while the file is being sent in parts (see r2.ts). */
   upload_id?: string | null;
   /** When the page last worked on an upload in parts. */
@@ -88,6 +88,11 @@ export interface AssetRow {
   derived_bytes?: number;
   /** Set when part of the file could not be read; the clip is usable. */
   warning?: "cut_short" | "damaged" | null;
+  /** The file's sound tracks when there is more than one, and the one the clip was made from. */
+  sound_tracks?: SoundTrack[] | null;
+  sound_used?: number | null;
+  /** The track the person chose; null = the first that is not silent. */
+  sound_track?: number | null;
   /** Set when a single-piece upload link was issued: until then the file can still be written. */
   link_until?: string | null;
   fingerprint?: string | null;
@@ -95,8 +100,10 @@ export interface AssetRow {
 }
 export interface JobRow {
   id: string; asset_id: string; owner_id: string; kind: "process_media" | "transcribe" | "faces"; status: "queued" | "running" | "done" | "failed"; attempts: number;
-  /** Only transcription jobs carry params (language choice). */
-  /** `sending`: set while the paid transcription call is under way (see transcribe.ts). */
+  /**
+   * Transcription jobs carry the language choice; a process_media job carries `soundTrack` when it makes a ready clip
+   * again from another track. `sending`: set while the paid transcription call is under way (see transcribe.ts).
+   */
   params: (Partial<TranscribeParams> & { sending?: true }) | Record<string, never>;
   started_at?: string | null;
   /** The allowance event this job was paid from (transcription), to give back if we fail it. */
@@ -111,6 +118,8 @@ export interface JobRow {
 export interface TranscriptRow {
   id: string; asset_id: string; project_id: string; owner_id: string; provider: string; model: string; language: string | null;
   main_language: string | null; secondary_languages: string[]; audio_ms: number; word_count: number; warnings: string[]; tokens: Token[];
+  /** The chosen sound track it was made from; null = the automatic one. */
+  sound_track?: number | null;
 }
 export type NewTranscript = Omit<TranscriptRow, "id">;
 export type ExportStatus = "queued" | "running" | "done" | "failed";
@@ -229,7 +238,7 @@ export interface Db {
   audioAssetIdsInProject(projectId: string): Promise<string[]>;
   getAsset(id: string): Promise<AssetRow | null>;
   updateAsset(id: string, patch: Partial<Omit<AssetRow, "id">>): Promise<void>;
-  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams, spendId?: string): Promise<JobRow | null>; // null when a live job of that kind already exists
+  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams | SoundChangeParams, spendId?: string): Promise<JobRow | null>; // null when a live job of that kind already exists
   getJob(id: string): Promise<JobRow | null>;
   /** The queued or running job of this kind for a file, if there is one. */
   liveJob(assetId: string, kind: JobRow["kind"]): Promise<JobRow | null>;
@@ -266,7 +275,7 @@ export interface Db {
   hasTranscript(assetId: string): Promise<boolean>;
   /** "exists" when a transcript for the asset was already stored (a duplicate delivery), which is fine. */
   /** The languages asked for: of one video's transcript, or of the newest in a project. */
-  transcriptLanguages(where: { assetId: string } | { projectId: string }): Promise<{ main_language: string | null; secondary_languages: string[] } | null>;
+  transcriptLanguages(where: { assetId: string } | { projectId: string }): Promise<{ main_language: string | null; secondary_languages: string[]; sound_track?: number | null } | null>;
   /** `replace` puts this one in place of the video's transcript; without it an existing one is kept. */
   createTranscript(t: NewTranscript, replace?: boolean): Promise<"created" | "exists">;
   assetIdsInProject(projectId: string): Promise<string[]>;

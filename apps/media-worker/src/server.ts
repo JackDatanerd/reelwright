@@ -51,6 +51,7 @@ const server = createServer(async (req, res) => {
       const r = parsed as RunRequest;
       if (!isUuid(r.jobId) || typeof r.prefix !== "string" || typeof r.originalKey !== "string") return send(400, { error: "bad_request" });
       if (r.kind !== undefined && r.kind !== "video" && r.kind !== "audio") return send(400, { error: "bad_request" });
+      if (r.soundTrack !== undefined && !(Number.isInteger(r.soundTrack) && r.soundTrack >= 0 && r.soundTrack < 64)) return send(400, { error: "bad_request" });
       id = r.jobId;
       work = () => processMedia(r, storage(), (m) => console.log(`[${r.jobId}] ${m}`));
     } else if (url.pathname === "/export") {

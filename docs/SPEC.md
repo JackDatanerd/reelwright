@@ -54,7 +54,7 @@ words only when clearly filler; Swahili fillers from real recordings. Silence re
 shortens gaps to 250 ms, skips held gaps. Preview removals; one click restores.
 
 ## 7. Features
-Import MP4, MOV, WebM; normalise rotation and frame rate; proxy, audio, waveform.
+Import MP4, MOV, WebM, MKV; normalise rotation and frame rate; proxy, audio, waveform.
 Audio to -14 LUFS, optional noise reduction.
 Templates: font, size, colours, stroke, box, position, safe zones, case, punctuation,
 word limits, animation, active word. First Pop Highlight, Boxed Word, Subtitle; later

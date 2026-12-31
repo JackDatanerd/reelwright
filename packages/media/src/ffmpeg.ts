@@ -56,7 +56,29 @@ export interface ProxyOptions {
   fold?: string | null | undefined;
   /** Report how far the encode is on stdout (FFmpeg's `-progress` lines). */
   progress?: boolean;
+  /** The picture's size as probed: the whole file is kept at this shape (see `steadyShape`). */
+  size?: FrameSize | undefined;
 }
+
+/** A file's picture as it is shown (rotation and pixel shape applied): what the probe reports. */
+export interface FrameSize { width: number; height: number }
+
+/**
+ * Keeps one picture shape for a whole file. A screen or call recording can change size (or pixel format) part way
+ * through; FFmpeg then either rebuilds the whole filter graph, which restarts the sound padding and the caption layer,
+ * or goes on stretching the new picture into the old shape. This goes FIRST on every picture read from an upload:
+ * whatever arrives is fitted inside the first size, with black bars. A file that never changes passes through as it is.
+ * It only works with `STEADY_INPUT` on the same input.
+ */
+export function steadyShape(size: FrameSize): string {
+  const even = (n: number): number => Math.max(2, Math.round(n) + (Math.round(n) % 2));
+  const w = even(size.width);
+  const h = even(size.height);
+  return `scale=w='max(2,round(iw*sar))':h=ih:eval=frame,setsar=1,scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic:eval=frame,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black:eval=frame`;
+}
+/** Do not rebuild the filter graph when this input's picture changes: `steadyShape` takes it instead. */
+const STEADY_INPUT = ["-reinit_filter:v", "0"];
+const steady = (size: FrameSize | undefined): string => (size ? `${steadyShape(size)},` : "");
 
 /** Which sound to read from a file, and how (see audio.ts). */
 export interface SoundPick {
@@ -77,6 +99,7 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
   // One scale from the stored pixels to the display shape (sample aspect applied), short side <= 720, both sides even.
   const k = `min(1,${PROXY_HEIGHT}/min(iw*sar,ih))`;
   const vf = [
+    ...(o.size ? [steadyShape(o.size)] : []),
     // A last frame with no length of its own (some MKV and browser recordings) is dropped by the rate conversion, and
     // with it the last change on screen. One output frame of copies gives it a length.
     ...(o.holdLast ? [`tpad=stop_mode=clone:stop_duration=${(1 / PROXY_FPS + 0.001).toFixed(3)}`] : []),
@@ -95,6 +118,7 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
   return [
     ...COMMON,
     ...(o.progress ? ["-progress", "pipe:1", "-nostats"] : []),
+    ...(o.size ? STEADY_INPUT : []),
     ...SOURCE(input),
     // "V": video that is not a cover picture or a thumbnail.
     "-map", "0:V:0",
@@ -126,6 +150,11 @@ export function audioArgs(input: string, output: string, o: SoundPick = {}): str
 /** Session 13: a playable copy of a music file for the preview: 48 kHz stereo AAC (the picture of a cover, if any, is dropped). */
 export function musicPreviewArgs(input: string, output: string, o: SoundPick = {}): string[] {
   return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", `${soundFilter(o, 48000)}${o.mono ? `,${MONO_TO_STEREO}` : ""}`, "-ac", "2", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", output];
+}
+
+/** The sound as both its channels, raw at WAVEFORM_RATE, to hear whether it is there and whether the two cancel. */
+export function listenArgs(input: string, o: SoundPick = {}): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, WAVEFORM_RATE), "-ac", "2", "-ar", String(WAVEFORM_RATE), ...CAP, "-f", "s16le", "pipe:1"];
 }
 
 /** Raw mono s16le at WAVEFORM_RATE, read from stdout and reduced to peaks in code. */
@@ -170,6 +199,8 @@ export type SourceMatrix = "bt601" | "rgb";
 export interface ExportSegmentInput {
   /** Local file of the original this segment reads. */
   path: string;
+  /** The original picture's size as probed (see `steadyShape`). */
+  size?: FrameSize;
   hasAudio: boolean;
   /** The file's sound has one channel. It goes to both sides at full level, as the preview plays it. */
   mono?: boolean;
@@ -209,6 +240,7 @@ export interface ExportSegmentInput {
 export interface SegmentBroll {
   /** Local file of the B-roll video. */
   path: string;
+  size?: FrameSize;
   /** Frames [from, to) of the segment that show it. */
   from: number;
   to: number;
@@ -470,7 +502,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     // Session 22: a sped piece is cropped on its SOURCE frames (the path is in source time), then retimed, then sampled.
     const pre = s.preMs ?? 0;
     const rgb = s.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
-    const picture = rgb + (s.speed
+    const picture = steady(s.size) + rgb + (s.speed
       ? `${fromCut(pre, s.hold)},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
       : `${fromCut(pre + s.leadMs, s.hold)},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`));
     const voice =
@@ -490,7 +522,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
           ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic${tonemap},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
           : `scale=${W}:${H}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=bicubic,crop=${W}:${H}${tonemap}`);
         const bRgb = b.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
-        parts.push(`[${brollInput++}:V:0]${bRgb}${fromCut(b.preMs ?? 0, b.hold)},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p${toBt709(b.matrix)},settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
+        parts.push(`[${brollInput++}:V:0]${steady(b.size)}${bRgb}${fromCut(b.preMs ?? 0, b.hold)},${rate},${shape},setsar=1,trim=end_frame=${b.to - b.from},format=yuv420p${toBt709(b.matrix)},settb=1/${fps},setpts=N+${b.from}[b${i}_${k}]`);
         const out = `u${i}_${k}`;
         parts.push(`[${under}][b${i}_${k}]overlay=0:0:eof_action=pass:format=yuv420[${out}]`);
         under = out;
@@ -530,11 +562,12 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
     // A little extra so the cut to whole frames is made by the graph, not by running out of input.
     // A sped piece needs only its picture from the video, and as much source as it covers.
     const pre = s.preMs ?? 0;
+    if (s.size) inputs.push(...STEADY_INPUT);
     if (s.speed) inputs.push("-ss", sec(s.srcStartMs - pre), "-t", sec(pre + s.speed.srcEndMs - s.srcStartMs + 1000), ...SOURCE(s.path));
     else inputs.push("-ss", sec(s.srcStartMs - s.leadMs - pre), "-t", sec(pre + (s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...SOURCE(s.path));
   }
   for (const s of segs) {
-    for (const b of s.broll ?? []) inputs.push("-ss", sec(b.srcStartMs - (b.preMs ?? 0)), "-t", sec((b.preMs ?? 0) + ((b.to - b.from) * 1000) / o.fps + 500), ...SOURCE(b.path));
+    for (const b of s.broll ?? []) inputs.push(...(b.size ? STEADY_INPUT : []), "-ss", sec(b.srcStartMs - (b.preMs ?? 0)), "-t", sec((b.preMs ?? 0) + ((b.to - b.from) * 1000) / o.fps + 500), ...SOURCE(b.path));
   }
   for (const s of segs) if (s.speed?.sound !== undefined) inputs.push("-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", s.speed.sound);
   inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");

@@ -36,11 +36,11 @@ export function classify(e: unknown): Retryable | Permanent {
 
 function paramsOf(job: JobRow): TranscribeParams {
   const p = job.params as Partial<TranscribeParams>;
-  return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [], ...(p.replace ? { replace: true } : {}) };
+  return { mainLanguage: p.mainLanguage ?? null, secondaryLanguages: Array.isArray(p.secondaryLanguages) ? p.secondaryLanguages : [], ...(p.replace ? { replace: true } : {}), ...(typeof p.soundTrack === "number" ? { soundTrack: p.soundTrack } : {}) };
 }
 
 /** What was asked of the provider. `replace` says what to do with the answer, not what to ask. */
-const askedFor = (p: TranscribeParams): string => JSON.stringify({ mainLanguage: p.mainLanguage, secondaryLanguages: p.secondaryLanguages });
+const askedFor = (p: TranscribeParams): string => JSON.stringify({ mainLanguage: p.mainLanguage, secondaryLanguages: p.secondaryLanguages, soundTrack: p.soundTrack });
 
 /** Whether a transcribe job got its transcript in. When transcribing again, an OLD transcript being there says nothing. */
 export async function transcribed(job: JobRow, d: Deps): Promise<boolean> {
@@ -48,11 +48,11 @@ export async function transcribed(job: JobRow, d: Deps): Promise<boolean> {
   if (!params.replace) return d.db.hasTranscript(job.asset_id);
   // A replacement is only accepted with other languages, so these being stored means the new one was saved.
   const has = await d.db.transcriptLanguages({ assetId: job.asset_id });
-  return has !== null && has.main_language === params.mainLanguage && [...has.secondary_languages].sort().join() === [...params.secondaryLanguages].sort().join();
+  return has !== null && (has.sound_track ?? null) === (params.soundTrack ?? null) && has.main_language === params.mainLanguage && [...has.secondary_languages].sort().join() === [...params.secondaryLanguages].sort().join();
 }
 
 /** The same, as part of a storage key. Language codes come from a fixed list. */
-export const choiceOf = (p: TranscribeParams): string => [p.mainLanguage ?? "auto", ...p.secondaryLanguages].join("_");
+export const choiceOf = (p: TranscribeParams): string => [p.mainLanguage ?? "auto", ...p.secondaryLanguages, ...(p.soundTrack === undefined ? [] : [`track${p.soundTrack}`])].join("_");
 
 /** The paid answer already in storage for this file and these languages, or null. */
 export async function storedAnswer(d: Deps, prefix: string, params: TranscribeParams): Promise<TranscriptResult | null> {
@@ -188,7 +188,7 @@ async function run(job: JobRow, asset: AssetRow, attempt: number, d: Deps): Prom
     await d.db.createTranscript({
     asset_id: asset.id, project_id: asset.project_id, owner_id: asset.owner_id,
     provider: result.provider, model: result.model, language: result.language,
-    main_language: params.mainLanguage, secondary_languages: params.secondaryLanguages,
+    main_language: params.mainLanguage, secondary_languages: params.secondaryLanguages, sound_track: params.soundTrack ?? null,
       audio_ms: asset.duration_ms ?? 0, word_count: result.words.length, warnings: result.warnings, tokens,
     }, params.replace === true);
   } catch (e) {

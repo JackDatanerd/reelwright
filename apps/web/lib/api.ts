@@ -109,8 +109,9 @@ export const ERROR_TEXT: Record<string, string> = {
   cancelled: "Upload cancelled.",
   upload_elsewhere: "This file is already being uploaded in another tab or on another device. Wait for it there; if it has stopped, choose the file again in a few minutes.",
   files_removed: "That file is no longer stored.",
-  unsupported_extension: "Use an MP4, MOV or WebM file.",
-  unsupported_content_type: "Use an MP4, MOV or WebM file.",
+  unsupported_extension: "Use an MP4, MOV, WebM or MKV file.",
+  unsupported_content_type: "Use an MP4, MOV, WebM or MKV file.",
+  asset_busy: "Something is still running on this clip. Try again when it has finished.",
   too_large: "That file is over the 2 GB limit.",
   storage_quota: "There is not enough storage left for this. Delete finished videos, clips or projects to make room.",
   too_many_assets: "This project has reached its clip limit.",
@@ -147,7 +148,7 @@ export const ERROR_TEXT: Record<string, string> = {
   daily_limit: "You have reached today's limit for this. Try again tomorrow.",
   project_full: "This project has no room for another transcript. Remove a video's script (Script tab), or start a new project.",
   asset_in_use: "This file is used in the project. Remove it from the timeline, music or sounds first.",
-  asset_in_export: "An export that is still being made uses this file. Wait for it to finish, or cancel it, then delete.",
+  asset_in_export: "An export that is still being made uses this file. Wait for it to finish, or cancel it, then try again.",
   auth_unavailable: "Sign-in cannot be checked right now. Try again in a moment.",
   conflict: "The project changed in another tab. Reload and try again.",
 };
@@ -155,7 +156,7 @@ export const explain = (code: string) => ERROR_TEXT[code] ?? COMMON_TEXT[code] ?
 
 /** A clip that was made although part of its file could not be read. */
 const CLIP_WARNINGS: Record<string, string> = {
-  cut_short: "This file holds less than it says it does, so the end may be missing. Check the clip, and upload it again if it is.",
-  damaged: "Parts of this file are damaged and may look or sound wrong. Check the clip before you use it.",
+  cut_short: "This file holds less than it says it does, so the end may be missing. Check it, and upload it again if it is.",
+  damaged: "Parts of this file are damaged and may look or sound wrong. Check it before you use it.",
 };
 export const clipWarning = (code: string | null | undefined): string => (code ? CLIP_WARNINGS[code] ?? "" : "");

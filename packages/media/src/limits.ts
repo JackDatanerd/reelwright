@@ -54,8 +54,8 @@ export const LIMITS = {
   maxVoiceMsPerDay: 50 * 20_000,
 } as const;
 
-export const ALLOWED_EXTENSIONS = ["mp4", "mov", "webm"] as const;
-export const ALLOWED_CONTENT_TYPES = ["video/mp4", "video/quicktime", "video/webm"] as const;
+export const ALLOWED_EXTENSIONS = ["mp4", "mov", "webm", "mkv"] as const;
+export const ALLOWED_CONTENT_TYPES = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/matroska"] as const;
 
 /** Session 13: a music file. The kind follows from the extension, never from a claim by the client. */
 export type AssetKind = "video" | "audio";

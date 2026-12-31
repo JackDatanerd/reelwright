@@ -17,6 +17,13 @@ export const MEDIA_REFUNDED = new Set(["storage_failed", "output_failed", "unava
 
 export type Outcome = "ack" | "retry";
 
+/**
+ * A process_media job that carries a sound track makes a ready clip again from that track. The clip stays ready all the
+ * way through, and a failure leaves it as it was: only the job says what happened.
+ */
+export const soundChange = (job: JobRow): number | undefined =>
+  job.kind === "process_media" && typeof job.params?.soundTrack === "number" ? job.params.soundTrack : undefined;
+
 /** Process one queue message. Returns whether the message should be acknowledged or retried. */
 export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
   const job = await d.db.getJob(msg.jobId);
@@ -43,8 +50,15 @@ export async function handleJob(msg: JobMessage, d: Deps): Promise<Outcome> {
 async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d: Deps, kept?: RunResult): Promise<Outcome> {
   const { attempt } = held;
   const firm = <T>(work: () => Promise<T>) => firmly(held, MAX_ATTEMPTS, used, work);
+  const change = soundChange(job);
+  // Only a ready clip can have its sound changed, and it stays ready while that happens.
+  if (change !== undefined && asset.status !== "ready") {
+    if (await settle("jobs", job.id, attempt, { status: "failed", error: "storage_failed", finished_at: new Date(d.now()).toISOString() }, d)) await refund(d, job.spend_id);
+    return "ack";
+  }
   // An earlier run stored the result and then could not close the job: a finished clip is never processed again.
-  if (asset.status === "ready") {
+  // (A change of sound is always run: asking for the track already in use is how a half-written one is put right.)
+  if (asset.status === "ready" && change === undefined) {
     await settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: new Date(d.now()).toISOString() }, d);
     return "ack";
   }
@@ -54,7 +68,7 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
     if ((await settle("jobs", job.id, attempt, { status: "failed", error, finished_at: new Date(d.now()).toISOString() }, d)) && MEDIA_REFUNDED.has(error)) await refund(d, job.spend_id);
     return "ack";
   }
-  await firm(() => d.db.updateAsset(asset.id, { status: "processing" }));
+  if (change === undefined) await firm(() => d.db.updateAsset(asset.id, { status: "processing" }));
   const prefix = assetPrefix(asset.owner_id, asset.project_id, asset.id);
   // A run that died left its report behind: a new attempt must not start by showing it.
   if (held.claimed) await d.storage.delete(keys.mediaProgress(prefix)).catch(() => {});
@@ -82,7 +96,8 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
     let out: Awaited<ReturnType<Deps["runMedia"]>>;
     if (kept) { out = said = kept; answered = true; }
     else try {
-      out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}) }, attempt);
+      const track = change ?? asset.sound_track;
+      out = await d.runMedia({ jobId: job.id, prefix, originalKey: keys.original(prefix, asset.ext), ...(asset.kind === "audio" ? { kind: "audio" as const } : {}), ...(typeof track === "number" ? { soundTrack: track } : {}) }, attempt);
       answered = !isPending(out);
     } catch (e) {
       out = { ok: false, error: "unavailable" };
@@ -97,7 +112,7 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
     }
     if (isUnstarted(out)) {
       if (!(await firm(() => settle("jobs", job.id, attempt, {}, d)))) return "ack";
-      await firm(() => d.db.updateAsset(asset.id, { status: "uploaded" })); // waiting again, not being worked on
+      if (change === undefined) await firm(() => d.db.updateAsset(asset.id, { status: "uploaded" })); // waiting again, not being worked on
       if ((await notStarted("jobs", job, held, d)) === "waiting") return "ack";
       gaveUp = threw = true;
       result = { ok: false, error: "unavailable" };
@@ -140,17 +155,25 @@ async function process(job: JobRow, asset: AssetRow, held: Held, used: number, d
     if (final.ok) {
       const i = final.info;
       const audioOnly = asset.kind === "audio";
-      await firm(() => d.db.updateAsset(asset.id, { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes, ...(i.warning ? { warning: i.warning } : {}) }));
+      const sound = i.soundTracks ? { sound_tracks: i.soundTracks, sound_used: i.soundUsed ?? null } : {};
+      // A change of sound leaves the clip's length and picture as they are: the project already counts on them.
+      await firm(() => d.db.updateAsset(asset.id, change !== undefined
+        ? { ...sound, sound_track: change, has_audio: i.hasAudio, derived_bytes: derivedBytes, warning: i.warning ?? null }
+        : { status: "ready", error: null, duration_ms: i.durationMs, width: audioOnly ? null : i.width, height: audioOnly ? null : i.height, fps: audioOnly ? null : i.fps, has_audio: i.hasAudio, derived_bytes: derivedBytes, ...sound, ...(i.warning ? { warning: i.warning } : {}) }));
       await firm(() => settle("jobs", job.id, attempt, { status: "done", error: null, finished_at: finished }, d));
       return "ack";
     }
     const permanent = PERMANENT.has(final.error);
     if (!gaveUp && !permanent && used < MAX_ATTEMPTS) {
-      await d.db.updateAsset(asset.id, { status: "uploaded" });
+      if (change === undefined) await d.db.updateAsset(asset.id, { status: "uploaded" });
       return (await settle("jobs", job.id, attempt, { status: "queued", error: final.error }, d)) ? "retry" : "ack";
     }
     if (!answered) await stopContainer(d, job.id);
     const { error } = final;
+    if (change !== undefined) {
+      if ((await firm(() => settle("jobs", job.id, attempt, { status: "failed", error, finished_at: finished }, d))) && (threw || MEDIA_REFUNDED.has(error))) await refund(d, job.spend_id);
+      return "ack";
+    }
     // Only a clip that is still waiting: a second copy of this delivery may have finished it meanwhile.
     await firm(() => d.db.failUnfinishedAsset(asset.id, error));
     if ((await firm(() => d.db.getAsset(asset.id)))?.status === "ready") {

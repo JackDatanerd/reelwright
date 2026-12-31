@@ -246,6 +246,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
     };
     document.addEventListener("visibilitychange", onHidden);
     let placed = "";
+    const framed = new Map<Element, string>();
     const ctx = canvas.current?.getContext("2d") ?? null;
     const frame = () => {
       const f = c.tick();
@@ -266,6 +267,7 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           const fr = stageFraming(live.current.reframeOf(as.clipId), as.srcMs, el.videoWidth, el.videoHeight, shape);
           if (el.style.objectFit !== fr.fit) el.style.objectFit = fr.fit;
           if (el.style.objectPosition !== fr.position) el.style.objectPosition = fr.position;
+          framed.set(el, fr.transform ?? "");
         }
         // Effects (Session 20): the same function of time the exporter samples.
         const now = fxAt(live.current.fx, f.timelineMs);
@@ -275,7 +277,9 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         const over = brollEls();
         if (over.length) brollPreview.update(over, live.current.broll, f.timelineMs, isOn && !waits, c.previewRate); // B-roll is always at normal speed
         for (const el of [...both, ...over]) {
-          if (el.style.transform !== transform) el.style.transform = transform;
+          // The effect acts on the finished frame, so it comes first; the reframe's own zoom is applied to the picture inside it.
+          const both2 = [transform, framed.get(el) ?? ""].filter(Boolean).join(" ");
+          if (el.style.transform !== both2) el.style.transform = both2;
           if (el.style.filter !== filter) el.style.filter = filter;
         }
         // The filter works before the zoom, the export's blur after it: divide so both are as wide on screen.

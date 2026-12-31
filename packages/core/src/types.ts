@@ -13,6 +13,8 @@ export interface Token {
   text?: string;
   /** Confidence 0..1 when the transcriber supplies one. */
   conf?: number;
+  /** Which voice said the word, as the transcriber told them apart ("speaker_0"). Only comparable within one video. */
+  speaker?: string;
   /**
    * Caption break flag, meaning "break BEFORE this word" (Session 3).
    * force: a caption must start here. forbid: a caption must not start here.

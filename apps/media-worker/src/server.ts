@@ -6,6 +6,7 @@ import { exportSelfTest, exportVideo } from "./export";
 import { processMedia } from "./pipeline";
 import { GateStorage } from "./storage";
 import { analyzeFaces } from "./faces";
+import { LrAsdModel } from "./speaker";
 import { TinyFaceDetector } from "./face-detector";
 import type { FacesRequest } from "@reelwright/media";
 
@@ -63,7 +64,7 @@ const server = createServer(async (req, res) => {
       const r = parsed as FacesRequest;
       if (!isUuid(r.jobId)) return send(400, { error: "bad_request" });
       id = r.jobId;
-      work = () => analyzeFaces(r, storage(), { detector: new TinyFaceDetector(), log: (m) => console.log(`[${r.jobId}] ${m}`) });
+      work = () => analyzeFaces(r, storage(), { detector: new TinyFaceDetector(), speaker: new LrAsdModel(), log: (m) => console.log(`[${r.jobId}] ${m}`) });
     }
 
     const wait = url.searchParams.get("wait");

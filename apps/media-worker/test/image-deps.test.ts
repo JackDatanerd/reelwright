@@ -15,6 +15,6 @@ describe("container image dependencies", () => {
   });
   it.each(Object.entries(image.dependencies))("pins %s to the tested version", (name, version) => {
     expect(lock.packages[`node_modules/${name}`]?.version).toBe(version);
-    expect(pnpm).toMatch(new RegExp(`^  '${name}@${version.replaceAll(".", "\\.")}':`, "m"));
+    expect(pnpm).toMatch(new RegExp(`^  '?${name}@${version.replaceAll(".", "\\.")}'?:`, "m"));
   });
 });

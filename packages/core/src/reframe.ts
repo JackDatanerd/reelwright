@@ -28,7 +28,13 @@ export interface ReframeKey {
    * key has. It matters when the output is wider than the video (a tall phone video at 1:1).
    */
   y?: number;
+  /**
+   * Zoom in percent of the plain fill, held from this key until the next one (it never glides). Absent = 100. Larger
+   * shows a smaller window, to show one person of several. 0 = the whole picture with bars, for moments with no one to choose.
+   */
+  z?: number;
 }
+export const ZOOM_MAX = 400;
 export interface Reframe {
   /** Strictly increasing in t (a saved clip); a plan segment may hold two keys at one t, a jump. */
   keys: ReframeKey[];
@@ -43,10 +49,11 @@ export function keysProblem(keys: unknown, allowJump = false, max: number = REFR
   let prev: ReframeKey | null = null;
   for (const k of keys as unknown[]) {
     if (typeof k !== "object" || k === null) return "a key is not an object";
-    const { t, x, y } = k as Record<string, unknown>;
+    const { t, x, y, z } = k as Record<string, unknown>;
     if (typeof t !== "number" || !Number.isInteger(t) || t < 0 || t > 24 * 3600 * 1000) return "a key has an invalid time";
     if (typeof x !== "number" || !Number.isInteger(x) || x < 0 || x > X_SCALE) return "a key has an invalid position";
     if (y !== undefined && (typeof y !== "number" || !Number.isInteger(y) || y < 0 || y > X_SCALE)) return "a key has an invalid height";
+    if (z !== undefined && (typeof z !== "number" || !Number.isInteger(z) || (z !== 0 && (z < 100 || z > ZOOM_MAX)))) return "a key has an invalid zoom";
     if (prev !== null && (allowJump ? t < prev.t : t <= prev.t)) return "keys are not in time order";
     prev = { t, x };
   }
@@ -54,7 +61,7 @@ export function keysProblem(keys: unknown, allowJump = false, max: number = REFR
 }
 
 /** A key rebuilt from its known fields only (y kept only when the key has one). */
-export const copyKey = (k: ReframeKey): ReframeKey => (k.y === undefined ? { t: k.t, x: k.x } : { t: k.t, x: k.x, y: k.y });
+export const copyKey = (k: ReframeKey): ReframeKey => ({ t: k.t, x: k.x, ...(k.y === undefined ? {} : { y: k.y }), ...(k.z === undefined || k.z === 100 ? {} : { z: k.z }) });
 
 function interpolate(keys: readonly ReframeKey[], t: number, of: (k: ReframeKey) => number): number {
   const n = keys.length;
@@ -79,11 +86,23 @@ export const pathAt = (keys: readonly ReframeKey[], t: number): number => interp
 /** The vertical crop centre at source time `t`; a key without one is in the middle. */
 export const pathYAt = (keys: readonly ReframeKey[], t: number): number => interpolate(keys, t, (k) => k.y ?? X_SCALE / 2);
 export const hasY = (keys: readonly ReframeKey[]): boolean => keys.some((k) => k.y !== undefined);
+export const hasZ = (keys: readonly ReframeKey[]): boolean => keys.some((k) => (k.z ?? 100) !== 100);
+/** The zoom at source time `t`: that of the last key at or before it (the first key's before all of them). */
+export function zoomAt(keys: readonly ReframeKey[], t: number): number {
+  let lo = 0, hi = keys.length - 1;
+  if (hi < 0) return 100;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (keys[mid]!.t <= t) lo = mid; else hi = mid - 1; }
+  return keys[lo]!.z ?? 100;
+}
+const zoomOf = (k: ReframeKey): number => k.z ?? 100;
 
 /** A key ON the path at `t`. It has a height only if the path has one. */
-const keyOn = (keys: readonly ReframeKey[], t: number): ReframeKey => (hasY(keys) ? { t, x: clampX(pathAt(keys, t)), y: clampX(pathYAt(keys, t)) } : { t, x: clampX(pathAt(keys, t)) });
+const keyOn = (keys: readonly ReframeKey[], t: number): ReframeKey => {
+  const z = zoomAt(keys, t);
+  return { t, x: clampX(pathAt(keys, t)), ...(hasY(keys) ? { y: clampX(pathYAt(keys, t)) } : {}), ...(z === 100 ? {} : { z }) };
+};
 
-const sameKey = (a: ReframeKey, b: ReframeKey): boolean => a.t === b.t && a.x === b.x && a.y === b.y;
+const sameKey = (a: ReframeKey, b: ReframeKey): boolean => a.t === b.t && a.x === b.x && a.y === b.y && zoomOf(a) === zoomOf(b);
 
 /**
  * At most `max` keys. While there are too many, the one whose removal bends the path least goes (never the first or the
@@ -103,6 +122,7 @@ export function fitKeys(keys: readonly ReframeKey[], max: number = REFRAME_LIMIT
     let least = Infinity;
     for (let i = 1; i < out.length - 1; i++) {
       const a = out[i - 1]!, k = out[i]!, b = out[i + 1]!;
+      if (zoomOf(k) !== zoomOf(a) && least < Infinity) continue; // where the zoom changes is kept
       const u = b.t === a.t ? 0 : (k.t - a.t) / (b.t - a.t);
       const off = (p: number, q: number, r: number) => Math.abs(q - (p + (r - p) * u));
       const bend = Math.max(off(a.x, k.x, b.x), off(a.y ?? X_SCALE / 2, k.y ?? X_SCALE / 2, b.y ?? X_SCALE / 2));
@@ -118,7 +138,10 @@ export function simplifyKeys(keys: readonly ReframeKey[], tol: number): ReframeK
   if (keys.length <= 2) return keys.slice();
   const keep = new Uint8Array(keys.length);
   keep[0] = 1; keep[keys.length - 1] = 1;
-  const stack: Array<[number, number]> = [[0, keys.length - 1]];
+  // A change of zoom is a cut: the key that makes it and the one before it always stay.
+  for (let i = 1; i < keys.length; i++) if (zoomOf(keys[i]!) !== zoomOf(keys[i - 1]!)) { keep[i] = 1; keep[i - 1] = 1; }
+  const stack: Array<[number, number]> = [];
+  for (let i = 1, from = 0; i < keys.length; i++) if (keep[i]) { stack.push([from, i]); from = i; }
   while (stack.length) {
     const [a, b] = stack.pop()!;
     let worst = -1, at = -1;
@@ -177,16 +200,17 @@ export function coverLayout(srcW: number, srcH: number, outW: number, outH: numb
 }
 
 /** Where the crop window sits inside the covered picture, in output pixels (left edge and top edge). Floats. */
-export function cropOrigin(srcW: number, srcH: number, centre: number, outW: number, outH: number, centreY: number = X_SCALE / 2): { left: number; top: number } & CoverLayout {
-  const { sw, sh } = coverLayout(srcW, srcH, outW, outH);
+export function cropOrigin(srcW: number, srcH: number, centre: number, outW: number, outH: number, centreY: number = X_SCALE / 2, zoom = 100): { left: number; top: number } & CoverLayout {
+  const cover = coverLayout(srcW, srcH, outW, outH);
+  const sw = cover.sw * (zoom / 100), sh = cover.sh * (zoom / 100);
   const left = Math.min(Math.max(0, sw - outW), Math.max(0, (centre / X_SCALE) * sw - outW / 2));
   const top = Math.min(Math.max(0, sh - outH), Math.max(0, (centreY / X_SCALE) * sh - outH / 2));
   return { left, top, sw, sh };
 }
 
 /** The same position as a CSS object-position in percent (0..100) for an element that is outW x outH with object-fit: cover. */
-export function objectPositionPercent(srcW: number, srcH: number, centre: number, outW: number, outH: number, centreY: number = X_SCALE / 2): { x: number; y: number } {
-  const { left, top, sw, sh } = cropOrigin(srcW, srcH, centre, outW, outH, centreY);
+export function objectPositionPercent(srcW: number, srcH: number, centre: number, outW: number, outH: number, centreY: number = X_SCALE / 2, zoom = 100): { x: number; y: number } {
+  const { left, top, sw, sh } = cropOrigin(srcW, srcH, centre, outW, outH, centreY, zoom);
   const spareX = sw - outW;
   const spareY = sh - outH;
   return { x: spareX > 0.0001 ? (left / spareX) * 100 : 50, y: spareY > 0.0001 ? (top / spareY) * 100 : 50 };

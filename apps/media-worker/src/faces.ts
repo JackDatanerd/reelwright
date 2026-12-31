@@ -2,20 +2,25 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FACE_TRACK_LIMITS, parseFaceTrack, type FaceFrame } from "@reelwright/core";
+import { FACE_TRACK_LIMITS, parseFaceTrack } from "@reelwright/core";
 import { LIMITS, ffprobeArgs, isUuid, keyAllowed, keys, type FacesError, type FacesRequest, type FacesRunResult } from "@reelwright/media";
 import { run } from "./exec";
 import { progressReport } from "./pipeline";
 import type { FaceDetector } from "./face-detector";
+import { MODEL_FPS, type SpeakerModel } from "./speaker";
+import { faceWatcher } from "./face-watch";
 import type { Storage } from "./storage";
 
 // Session 14: find faces in a clip's proxy, a few times a second, for Auto-reframe. Only WHERE the faces are leaves this
 // file (a small JSON track); choosing whom to follow and moving the camera is core's planner.
 
 const FRAME_W = 640;
+const MODEL_FRAME_W = 1280;
 
 export interface FacesDeps {
   detector: FaceDetector;
+  /** Tells which face is talking. Absent = faces are only located. */
+  speaker?: SpeakerModel;
   log: (m: string) => void;
   /** Overall limit; the job fails with "timeout" past it. */
   timeoutMs?: number;
@@ -50,14 +55,26 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
       w = v?.width ?? 0; h = v?.height ?? 0;
     } catch { /* handled below */ }
     if (pr.code !== 0 || w < 16 || h < 16) { if (pr.stderr) d.log(pr.stderr.slice(-500)); return fail("not_video"); }
-    const fw = FRAME_W;
+    // The speaker model needs the sound and 25 pictures a second; without either, only where the faces are is found.
+    let model = d.speaker ?? null;
+    let audio: Int16Array | null = null;
+    if (model) {
+      const a = await run("ffmpeg", ["-nostdin", "-v", "error", "-i", input, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"], { timeoutMs: Math.max(1000, deadline - Date.now()), maxStdout: 512 * 1024 * 1024 });
+      if (a.code === 0 && a.stdout.length >= 3200) audio = new Int16Array(new Uint8Array(a.stdout).buffer, 0, a.stdout.length >> 1);
+      try { if (audio) await model.init(); } catch (e) { d.log(`speaker model init failed: ${(e as Error).message}`); audio = null; }
+      if (!audio) model = null;
+    }
+    // Larger pictures when faces are to be watched closely, or small tiles of a meeting would be a blur.
+    const fw = model ? Math.max(FRAME_W, Math.min(MODEL_FRAME_W, 2 * Math.round(w / 2))) : FRAME_W;
     const fh = Math.max(2, 2 * Math.round(((fw * h) / w) / 2));
     const frameBytes = fw * fh * 3;
 
     try { await d.detector.init(); } catch (e) { d.log(`detector init failed: ${(e as Error).message}`); return fail("detector_failed"); }
 
-    // `round=up` makes frame n the picture on screen at n × sampleMs. The default takes one from up to half a step later.
-    const args = ["-nostdin", "-v", "error", "-i", input, "-an", "-sn", "-vf", `fps=1000/${req.sampleMs}:start_time=0:round=up,scale=${fw}:${fh}:flags=bilinear`, "-frames:v", String(FACE_TRACK_LIMITS.maxFrames), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
+    // `round=up` makes frame n the picture on screen at n × its step. The default takes one from up to half a step later.
+    const rate = model ? String(MODEL_FPS) : `1000/${req.sampleMs}`;
+    const most = model ? Math.ceil((FACE_TRACK_LIMITS.maxFrames * req.sampleMs * MODEL_FPS) / 1000) : FACE_TRACK_LIMITS.maxFrames;
+    const args = ["-nostdin", "-v", "error", "-i", input, "-an", "-sn", "-vf", `fps=${rate}:start_time=0:round=up,scale=${fw}:${fh}:flags=bilinear`, "-frames:v", String(most), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"];
     const child = spawn("ffmpeg", args, { shell: false, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
     let errors = "";
     child.stderr.on("data", (e: Buffer) => { errors = (errors + e.toString("utf8")).slice(-8000); });
@@ -65,8 +82,8 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, Math.max(1000, deadline - Date.now()));
     const closed = new Promise<number | null>((res) => { child.on("close", (c) => res(c)); child.on("error", () => res(-1)); });
 
-    const frames: FaceFrame[] = [];
-    let withFace = 0;
+    const watch = faceWatcher({ detector: d.detector, model, audio, width: fw, height: fh, sampleMs: req.sampleMs, log: d.log, judgeUntil: Date.now() + (deadline - Date.now()) * 0.85 });
+    const frames = watch.frames;
     let pending: Buffer[] = []; let have = 0;
     let detectorError = false;
     try {
@@ -77,12 +94,11 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
           const frame = all.subarray(0, frameBytes);
           const rest = all.subarray(frameBytes);
           pending = rest.length ? [rest] : []; have = rest.length;
-          const boxes = await d.detector.detect(new Uint8Array(frame.buffer, frame.byteOffset, frameBytes), fw, fh);
-          frames.push({ t: frames.length * req.sampleMs, faces: boxes.slice(0, FACE_TRACK_LIMITS.maxFacesPerFrame) });
-          if (boxes.length) withFace++;
+          await watch.picture(new Uint8Array(frame.buffer, frame.byteOffset, frameBytes));
           if (expected > 0) report.at((100 * frames.length) / expected);
         }
       }
+      await watch.end();
     } catch (e) {
       detectorError = true;
       d.log(`detect failed: ${(e as Error).message}`);
@@ -93,13 +109,15 @@ export async function analyzeFaces(req: FacesRequest, storage: Storage, d: Faces
     if (timedOut) return fail("timeout");
     if (detectorError) return fail("detector_failed");
     if (code !== 0 || frames.length === 0) { d.log(`ffmpeg ${code}: ${errors.slice(-500)}`); return fail("ffmpeg_failed"); }
+    const withFace = frames.filter((f) => f.faces.length > 0).length;
     d.log(`faces: ${frames.length} frames, ${withFace} with a face`);
+    const detector = `${d.detector.name}${model ? `+${model.name}` : ""}`.slice(0, 80);
 
-    const parsed = parseFaceTrack({ v: 1, width: fw, height: fh, durationMs: req.durationMs, sampleMs: req.sampleMs, frames, detector: d.detector.name });
+    const parsed = parseFaceTrack({ v: 1, width: fw, height: fh, durationMs: req.durationMs, sampleMs: req.sampleMs, frames, detector });
     if (!parsed.ok) { d.log(`own track refused: ${parsed.reason}`); return fail("output_failed"); }
     const facesKey = keys.faces(req.prefix);
     try { await storage.uploadBytes(facesKey, new TextEncoder().encode(JSON.stringify(parsed.track)), "application/json"); } catch { return fail("storage_failed"); }
-    return { ok: true, info: { frames: frames.length, framesWithFace: withFace, width: fw, height: fh, detector: d.detector.name }, outputs: { facesKey } };
+    return { ok: true, info: { frames: frames.length, framesWithFace: withFace, width: fw, height: fh, detector }, outputs: { facesKey } };
   } finally {
     await report.done();
     await rm(dir, { recursive: true, force: true });

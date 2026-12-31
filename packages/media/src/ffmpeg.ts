@@ -223,7 +223,7 @@ export interface ExportSegmentInput {
    * Session 14. The crop path (source ms, 1/10 000 of the picture width; see core's reframe.ts). Present = the picture fills the
    * frame (scaled to cover, cropped to follow the path); absent = the letterbox of Sessions 8 to 13.
    */
-  crop?: ReadonlyArray<{ t: number; x: number; y?: number }>;
+  crop?: ReadonlyArray<{ t: number; x: number; y?: number; z?: number }>;
   /** Session 20. Frames of this segment on which an effect changes the picture. */
   fx?: readonly SegmentFx[];
   /** Session 21. B-roll laid over this segment's picture (never its sound). Each is one more input. */
@@ -282,8 +282,39 @@ export function cropCentreExpr(keys: ReadonlyArray<{ t: number; x: number }>, sr
   return tree(0, items.length - 1);
 }
 
-/** The picture part of one piece when it fills the frame: cover scale, then a per-frame crop that follows the path. */
-function coverCropFilter(s: ExportSegmentInput, W: number, H: number): string {
+/** 1 while `t` is inside one of the spans (seconds from the start of the piece), else 0; a balanced tree, like the crop path. */
+function whenExpr(spans: ReadonlyArray<{ from: number; to: number }>): string {
+  const tree = (lo: number, hi: number): string => {
+    if (lo === hi) { const s = spans[lo]!; return s.to === Infinity ? `gte(t,${num(s.from)})` : `gte(t,${num(s.from)})*lt(t,${num(s.to)})`; }
+    const mid = (lo + hi) >> 1;
+    return `if(lt(t,${num(spans[mid + 1]!.from)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+  };
+  return tree(0, spans.length - 1);
+}
+
+/** Which zoom each stretch of the piece has: the key's, held until the next key (core's `zoomAt`). */
+function zoomSpans(keys: NonNullable<ExportSegmentInput["crop"]>, srcStartMs: number): Map<number, Array<{ from: number; to: number }>> {
+  const out = new Map<number, Array<{ from: number; to: number }>>();
+  let zoom = keys[0]!.z ?? 100, from = -1;
+  const close = (to: number) => { const list = out.get(zoom) ?? []; list.push({ from, to }); out.set(zoom, list); };
+  for (const k of keys.slice(1)) {
+    const next = k.z ?? 100;
+    if (next === zoom) continue;
+    // Half a millisecond early, so that a frame landing on the key's own time is on the new side.
+    const at = (k.t - srcStartMs) / 1000 - 0.0005;
+    close(at);
+    zoom = next; from = at;
+  }
+  close(Infinity);
+  return out;
+}
+
+/**
+ * The picture part of one piece when it fills the frame. Plain fill: cover scale, then a per-frame crop that follows the
+ * path. Where the path zooms, or shows the whole picture for a while, each of those is made as its own copy of the
+ * piece and laid over the others for its own stretches (FFmpeg cannot change a crop's size on the way).
+ */
+function coverCropFilter(s: ExportSegmentInput, W: number, H: number, label = "z"): string {
   const sw = `2*trunc(max(${W}/iw,${H}/ih)*iw/2+0.5)`;
   const sh = `2*trunc(max(${W}/iw,${H}/ih)*ih/2+0.5)`;
   const x = `max(0,min(iw-${W},(${cropCentreExpr(s.crop!, s.srcStartMs)})*iw/10000-${W / 2}))`;
@@ -292,7 +323,27 @@ function coverCropFilter(s: ExportSegmentInput, W: number, H: number): string {
   const y = s.crop!.some((k) => k.y !== undefined)
     ? `max(0,min(ih-${H},(${cropCentreExpr(s.crop!.map((k) => ({ t: k.t, x: k.y ?? 5000 })), s.srcStartMs)})*ih/10000-${H / 2}))`
     : `max(0,(ih-${H})/2)`;
-  return `${SQUARE},scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1${s.hdr ? `,${tonemapFilter(s.hdr)}` : ""}`;
+  const tone = s.hdr ? `,${tonemapFilter(s.hdr)}` : "";
+  const plain = `scale=w='${sw}':h='${sh}':flags=bicubic,crop=w=${W}:h=${H}:x='${x}':y='${y}':exact=1`;
+  const spans = zoomSpans(s.crop!, s.srcStartMs);
+  if (spans.size === 1 && spans.has(100)) return `${SQUARE},${plain}${tone}`;
+  const down = s.crop!.map((k) => ({ t: k.t, x: k.y ?? 5000 }));
+  const branch = (zoom: number): string => {
+    if (zoom === 100) return plain;
+    if (zoom === 0) return `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`;
+    // Cut the small window out of the source first: enlarging the whole picture to throw most of it away is far slower.
+    const k = `max(${W}/iw,${H}/ih)*${num(zoom / 100)}`;
+    return `crop=w='2*trunc(${W}/(${k})/2+0.5)':h='2*trunc(${H}/(${k})/2+0.5)'`
+      + `:x='max(0,min(iw-ow,(${cropCentreExpr(s.crop!, s.srcStartMs)})*iw/10000-ow/2))'`
+      + `:y='max(0,min(ih-oh,(${cropCentreExpr(down, s.srcStartMs)})*ih/10000-oh/2))':exact=1,scale=${W}:${H}:flags=bicubic`;
+  };
+  const levels = [...spans.keys()];
+  if (levels.length === 1) return `${SQUARE},${branch(levels[0]!)}${tone}`;
+  const name = (kind: string, i: number) => `[${label}${kind}${i}]`;
+  const split = `${SQUARE},split=${levels.length}${levels.map((_, i) => name("s", i)).join("")}`;
+  const made = levels.map((z, i) => `${name("s", i)}${branch(z)},setsar=1${name("b", i)}`);
+  const laid = levels.slice(1).map((z, i) => `${i === 0 ? name("b", 0) : name("o", i)}${name("b", i + 1)}overlay=enable='${whenExpr(spans.get(z)!)}':format=auto${i + 2 < levels.length ? name("o", i + 1) : ""}`);
+  return `${[split, ...made, ...laid].join(";")}${tone}`;
 }
 /** One stretch of a speed curve: core's `speedPieces` gives these (this package does not depend on core). */
 export interface SpeedCurvePiece { from: number; to: number; out: number; v0: number; slope: number }
@@ -503,8 +554,8 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const pre = s.preMs ?? 0;
     const rgb = s.matrix === "rgb" ? `${RGB_TO_709},format=yuv420p,` : "";
     const picture = steady(s.size) + rgb + (s.speed
-      ? `${fromCut(pre, s.hold)},${s.crop ? `${coverCropFilter(s, W, H)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
-      : `${fromCut(pre + s.leadMs, s.hold)},` + (s.crop ? `${rate},${coverCropFilter(s, W, H)},setsar=1,` : `${fit},${rate},`));
+      ? `${fromCut(pre, s.hold)},${s.crop ? `${coverCropFilter(s, W, H, `v${i}`)},setsar=1` : fit},setpts='${speedPtsExpr(s.speed.pieces, s.srcStartMs)}',${rate},`
+      : `${fromCut(pre + s.leadMs, s.hold)},` + (s.crop ? `${rate},${coverCropFilter(s, W, H, `v${i}`)},setsar=1,` : `${fit},${rate},`));
     const voice =
       `[${i}:V:0]` + picture +
       `tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame=${s.frames},setpts=PTS-STARTPTS,format=yuv420p${toBt709(s.matrix)}`;

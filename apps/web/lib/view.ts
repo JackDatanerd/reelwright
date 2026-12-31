@@ -6,6 +6,8 @@ import { X_SCALE, cropOrigin } from "@reelwright/core";
 export interface View {
   /** Crop centre in core's 0..X_SCALE units; null = the whole picture (Fit), with bars. */
   centre: { x: number; y: number } | null;
+  /** The reframe's zoom in percent of the plain fill (core's ReframeKey.z); absent = 100. */
+  fill?: number;
   /** 1 = none; a punch-in enlarges about the middle of the frame. */
   zoom: number;
   out: { width: number; height: number };
@@ -16,7 +18,7 @@ export function viewRect(videoW: number, videoH: number, view: View, w: number, 
   const { width: ow, height: oh } = view.out;
   let x: number, y: number, pw: number, ph: number;
   if (view.centre) {
-    const c = cropOrigin(videoW, videoH, view.centre.x, ow, oh, view.centre.y ?? X_SCALE / 2);
+    const c = cropOrigin(videoW, videoH, view.centre.x, ow, oh, view.centre.y ?? X_SCALE / 2, view.fill ?? 100);
     [x, y, pw, ph] = [-c.left, -c.top, c.sw, c.sh];
   } else {
     const s = Math.min(ow / videoW, oh / videoH);

@@ -11,7 +11,7 @@ import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
 import { TEMPO_CHOICES, type TempoChoice } from "./beats";
-import { MAX_WORD_CHARS } from "./tokens";
+import { MAX_SPEAKER_CHARS, MAX_WORD_CHARS } from "./tokens";
 import type { AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, MusicSettings, Project, Publish, PublishCover, Token, Overlay, Sfx } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
@@ -76,6 +76,10 @@ export function parseToken(raw: unknown, i: number): Token | string {
       if (typeof raw.conf !== "number" || !(raw.conf >= 0 && raw.conf <= 1)) return `tokens[${i}].conf is invalid`;
       t.conf = raw.conf;
     }
+  }
+  if (kind === "word" && raw.speaker !== undefined) {
+    if (typeof raw.speaker !== "string" || raw.speaker === "" || raw.speaker.length > MAX_SPEAKER_CHARS) return `tokens[${i}].speaker is invalid`;
+    t.speaker = raw.speaker;
   }
   if (raw.pin !== undefined) {
     if (typeof raw.pin !== "string" || raw.pin === "" || raw.pin.length > 200) return `tokens[${i}].pin is invalid`;
@@ -291,14 +295,14 @@ export function scrub(v: unknown, depth: number): unknown {
 type Keys<T> = Record<keyof Required<T>, true>;
 type Part<K extends keyof Project> = NonNullable<Project[K]>;
 const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true };
-const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true };
+const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
 const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, followed: true, speed: true, fx: true };
 const FX_KEYS: Keys<ClipFx> = { punch: true, punchOn: true, whip: true, shake: true, flash: true };
 const SPEED_KEYS: Keys<SpeedKey> = { t: true, pct: true };
 const REFRAME_KEYS: Keys<NonNullable<Clip["reframe"]>> = { keys: true };
-const REFRAME_KEY_KEYS: Keys<ReframeKey> = { t: true, x: true, y: true };
+const REFRAME_KEY_KEYS: Keys<ReframeKey> = { t: true, x: true, y: true, z: true };
 const MUSIC_KEYS: Keys<MusicSettings> = { assetId: true, gainDb: true, duck: true, triggers: true, tempo: true, startMs: true, loop: true, bar: true };
 const DUCK_KEYS: Keys<MusicSettings["duck"]> = { on: true, amountDb: true };
 const TRIGGER_KEYS: Keys<NonNullable<MusicSettings["triggers"]>> = { beats: true, hits: true };

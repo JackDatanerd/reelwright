@@ -5,7 +5,7 @@ import {
   type TranscribeRequest,
   type TranscriptResult,
 } from "./transcriber";
-import type { InputWord } from "./tokens";
+import { MAX_SPEAKER_CHARS, type InputWord } from "./tokens";
 
 // ElevenLabs Speech to Text adapter (SPEC 9).
 // Based on the public docs: POST /v1/speech-to-text (multipart), header xi-api-key,
@@ -86,6 +86,7 @@ export function parseScribeResponse(
     lastEnd = endMs / 1000;
     const word: InputWord = { text: w.text, startMs, endMs };
     if (typeof w.logprob === "number") word.conf = Math.round(Math.min(1, Math.max(0, Math.exp(w.logprob))) * 1000) / 1000;
+    if (typeof w.speaker_id === "string" && w.speaker_id !== "") word.speaker = w.speaker_id.slice(0, MAX_SPEAKER_CHARS);
     words.push(word);
   });
 
@@ -156,7 +157,7 @@ export class ScribeV3Transcriber implements Transcriber {
     form.set("file", new Blob([req.audio.data as Uint8Array<ArrayBuffer>], { type: req.audio.mimeType }), req.audio.filename);
     form.set("timestamps_granularity", "word");
     form.set("tag_audio_events", String(this.tagAudioEvents));
-    form.set("diarize", "false");
+    form.set("diarize", "true");
     // Fillers are kept: we do not send no_verbatim (SPEC 9: no-verbatim OFF).
     if (req.mainLanguage) form.set("language_code", req.mainLanguage);
     for (const code of secondary) form.append("secondary_language_codes", code);

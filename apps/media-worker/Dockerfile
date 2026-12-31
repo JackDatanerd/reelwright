@@ -26,9 +26,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
 # the package). Installed from a lockfile, so every build gets the same tree; test/image-deps.test.ts keeps the
 # versions equal to pnpm-lock.yaml.
 COPY apps/media-worker/image-deps/package.json apps/media-worker/image-deps/package-lock.json /app/
-RUN cd /app && npm ci --omit=dev --no-audit --no-fund && rm -rf /root/.npm
+# The runtime comes with its CPU library inside; its install script would fetch GPU parts that are not used here.
+RUN cd /app && ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev --no-audit --no-fund && rm -rf /root/.npm
 COPY --from=build /repo/packages/templates/fonts /app/fonts
 COPY --from=build /repo/apps/media-worker/dist/server.mjs /app/server.mjs
+COPY apps/media-worker/models /app/models
 USER 10001
 WORKDIR /tmp
 ENV NODE_ENV=production PORT=8080 FONT_DIR=/app/fonts

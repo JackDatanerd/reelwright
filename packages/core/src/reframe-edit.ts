@@ -1,6 +1,6 @@
 import { overfills } from "./document";
 import { RATIOS, framingKeys, type OtherRatio, type Ratio } from "./ratio";
-import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, fitKeys, hasY, keysInRange, keysProblem, pathYAt, type ReframeKey } from "./reframe";
+import { REFRAME_LIMITS, X_SCALE, clampX, copyKey, fitKeys, hasY, keysInRange, keysProblem, pathYAt, zoomAt, type ReframeKey } from "./reframe";
 import type { Clip, Project } from "./types";
 
 // Session 14: edits to a clip's reframe keys. Pure, like every edit: a new Project with version + 1, or the SAME project
@@ -73,7 +73,7 @@ function commit(p: Project, clipId: string, value: Stored, ratio: Ratio, auto = 
   return { project, changed: true };
 }
 
-const rounded = (k: ReframeKey): ReframeKey => ({ t: Math.round(k.t), x: clampX(k.x), ...(k.y === undefined ? {} : { y: clampX(k.y) }) });
+const rounded = (k: ReframeKey): ReframeKey => ({ t: Math.round(k.t), x: clampX(k.x), ...(k.y === undefined ? {} : { y: clampX(k.y) }), ...(k.z === undefined || k.z === 100 ? {} : { z: k.z }) });
 
 /** Replace a clip's keys (null = the whole picture). */
 export const setReframeKeys = (p: Project, clipId: string, keys: readonly ReframeKey[] | null, ratio: Ratio = "9:16"): ReframeResult =>
@@ -95,8 +95,10 @@ export function setReframeKey(p: Project, clipId: string, t: number, x: number, 
   const when = Math.round(t);
   const base = framingKeys(clip, ratio) ?? [];
   const height = y !== undefined ? clampX(y) : hasY(base) ? clampX(pathYAt(base, when)) : undefined;
+  // Moving the window by hand keeps the zoom it has there; from a whole-picture stretch it goes back to the plain fill.
+  const zoom = base.length ? zoomAt(base, when) : 100;
   const keys = base.filter((k) => k.t !== when);
-  keys.push({ t: when, x: clampX(x), ...(height === undefined ? {} : { y: height }) });
+  keys.push({ t: when, x: clampX(x), ...(height === undefined ? {} : { y: height }), ...(zoom === 100 || zoom === 0 ? {} : { z: zoom }) });
   keys.sort((a, b) => a.t - b.t);
   if (keys.length > REFRAME_LIMITS.maxKeys) return same(p, "too_many");
   return commit(p, clipId, keys, ratio);
@@ -147,3 +149,42 @@ export const CENTRE_X = X_SCALE / 2;
  */
 export const shapeToFollow = (p: Project, clip: Clip, ratio: Ratio): Ratio =>
   ratio !== "9:16" && clip.reframeAt?.[ratio] === undefined && stoppedShort(p, clip, ratio) ? "9:16" : ratio;
+
+/** A cut in a clip's crop path: two keys a millisecond apart that show different things. Returns the times after and before. */
+function cutsOf(keys: readonly ReframeKey[]): Array<{ before: number; after: number }> {
+  const out: Array<{ before: number; after: number }> = [];
+  for (let i = 1; i < keys.length; i++) {
+    const a = keys[i - 1]!, b = keys[i]!;
+    if (b.t - a.t <= 1 && (a.x !== b.x || a.y !== b.y || (a.z ?? 100) !== (b.z ?? 100))) out.push({ before: a.t, after: b.t });
+  }
+  return out;
+}
+
+/** A choice made this soon after a cut means "this shot", not "from this instant". */
+export const SHOT_SNAP_MS = 600;
+
+/**
+ * Show one thing (a face's framing, or the whole picture with z = 0) from source time `t` until the next cut, cutting
+ * to it rather than gliding. Everything before `t` and from the next cut on stays as it was.
+ */
+export function setReframeShot(p: Project, clipId: string, t: number, choice: { x: number; y?: number; z?: number }, ratio: Ratio = "9:16"): ReframeResult {
+  const clip = p.sequence.find((c) => c.id === clipId);
+  if (!clip) return same(p, "unknown_clip");
+  const range = clipSourceRange(p, clip);
+  if (!range) return same(p, "unknown_clip");
+  const base = framingKeys(clip, ratio) ?? [];
+  const cuts = cutsOf(base);
+  let from = Math.max(range.start, Math.min(range.end, Math.round(t)));
+  const opened = [...cuts].reverse().find((c) => c.after <= from)?.after ?? range.start;
+  if (from - opened <= SHOT_SNAP_MS) from = opened;
+  const to = cuts.find((c) => c.before > from)?.before ?? Math.max(from, range.end);
+  const shown = (at: number): ReframeKey => ({ t: at, x: clampX(choice.x), ...(choice.y === undefined ? {} : { y: clampX(choice.y) }), ...(choice.z === undefined || choice.z === 100 ? {} : { z: choice.z }) });
+  // What stands before stays, up to the last millisecond before the change. A clip still showing the whole picture stays so.
+  const before: ReframeKey[] = base.length
+    ? (from > range.start ? keysInRange(base, Math.min(range.start, from - 1), from - 1).filter((k) => k.t < from) : base.filter((k) => k.t < from))
+    : from > range.start ? [{ t: range.start, x: CENTRE_X, z: 0 }, { t: from - 1, x: CENTRE_X, z: 0 }] : [];
+  const keys = [...base.filter((k) => k.t < (before[0]?.t ?? from)), ...before, shown(from), ...(to > from ? [shown(to)] : []), ...base.filter((k) => k.t > to)];
+  const ordered = keys.filter((k, i) => i === 0 || k.t > keys[i - 1]!.t);
+  if (ordered.length > REFRAME_LIMITS.maxKeys) return same(p, "too_many");
+  return commit(p, clipId, ordered, ratio);
+}

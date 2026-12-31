@@ -84,7 +84,7 @@ describe("fields from a newer version are named, wherever they are", () => {
     ["sequence.fx.x", (p) => { p.sequence[0].fx = { x: 1 }; }],
     ["sequence.fx.shake=bar", (p) => { p.sequence[0].fx = { shake: "bar" }; }],
     ["sequence.speed.x", (p) => { p.sequence[0].speed = [{ t: 0, pct: 100, x: 1 }]; }],
-    ["sequence.reframe.keys.z", (p) => { p.sequence[0].reframe = { keys: [{ t: 0, x: 1, z: 1 }] }; }],
+    ["sequence.reframe.keys.q", (p) => { p.sequence[0].reframe = { keys: [{ t: 0, x: 1, q: 1 }] }; }],
     ["sequence.reframeAt.16:9", (p) => { p.sequence[0].reframeAt = { "16:9": "fit" }; }],
     ["tokens.kind=laugh", (p) => { p.tokens[0].kind = "laugh"; }],
   ])("%s", (name, change) => {

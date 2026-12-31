@@ -25,7 +25,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 // Every setting a word or a line may carry. Typed, so that a new field cannot be left off and dropped by a repair.
 const WORD_EXTRAS = Object.keys({
-  conf: true, pin: true, break: true, captionHidden: true, hold: true, estimated: true, emphasis: true, joined: true,
+  conf: true, speaker: true, pin: true, break: true, captionHidden: true, hold: true, estimated: true, emphasis: true, joined: true,
 } satisfies Record<Exclude<keyof Token, "id" | "assetId" | "kind" | "start" | "end" | "text">, true>);
 const CLIP_EXTRAS = Object.keys({
   label: true, tightened: true, cutAt: true, speed: true, fx: true, spanStart: true, spanEnd: true, reframe: true, wholePicture: true, reframeAt: true, followed: true,

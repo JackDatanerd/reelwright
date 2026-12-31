@@ -7,7 +7,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "smoke": "tsx scripts/smoke.ts",
-    "build": "esbuild src/server.ts --bundle --platform=node --target=node22 --format=esm --external:@napi-rs/canvas --external:@vladmandic/face-api --external:@tensorflow/tfjs --external:@tensorflow/tfjs-backend-wasm --outfile=dist/server.mjs",
+    "build": "esbuild src/server.ts --bundle --platform=node --target=node22 --format=esm --external:@napi-rs/canvas --external:@vladmandic/face-api --external:@tensorflow/tfjs --external:@tensorflow/tfjs-backend-wasm --external:onnxruntime-node --outfile=dist/server.mjs",
     "reframe-report": "tsx scripts/reframe-report.ts"
   },
   "dependencies": {
@@ -18,7 +18,8 @@
     "@reelwright/templates": "workspace:*",
     "@tensorflow/tfjs": "4.22.0",
     "@tensorflow/tfjs-backend-wasm": "4.22.0",
-    "@vladmandic/face-api": "1.7.15"
+    "@vladmandic/face-api": "1.7.15",
+    "onnxruntime-node": "1.31.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

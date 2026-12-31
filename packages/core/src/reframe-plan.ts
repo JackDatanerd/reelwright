@@ -1,3 +1,4 @@
+import { hasSpeakerScores, planSpeakerReframe, type Speech } from "./speaker-plan";
 import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, fitKeys, pathAt, simplifyKeys, type ReframeKey } from "./reframe";
 
 // Session 14: from faces found in a video to a list of crop keys.
@@ -8,14 +9,19 @@ import { REFRAME_LIMITS, X_SCALE, clampX, cropHeightShare, cropWidthShare, fitKe
 // the face leaves it. A still camera cannot jitter; a pan is a deliberate, eased move. The constants are tunable and were
 // NOT measured on real footage (see docs/PROGRESS.md).
 //
-// "Speaker tracking" is face tracking: there is no lip or voice data here, so with several faces it follows the one that
-// is largest and steadiest, not the one that is talking.
+// This file follows ONE face: the largest and steadiest. When the track says who is talking (the speaker model), the
+// work is done by speaker-plan.ts instead, which calls on the camera here.
 
 export interface FaceBox {
   /** Left, top, width, height as 1/1000 of the frame (0..1000). */
   x: number; y: number; w: number; h: number;
   /** Detector confidence, 0..1. */
   s: number;
+  /**
+   * How strongly this face was speaking, aloud, around this picture: the speaker model's score ×10, -100..100, above 0 =
+   * speaking. Absent = not judged (a face alone in the picture, a silent stretch, or a track made before there was a model).
+   */
+  v?: number;
 }
 export interface FaceFrame { t: number; faces: FaceBox[] }
 export interface FaceTrack {
@@ -54,7 +60,8 @@ export function parseFaceTrack(input: unknown): { ok: true; track: FaceTrack } |
     for (const b of f.faces as unknown[]) {
       if (!isRecord(b) || !isInt(b.x, -1000, 1000) || !isInt(b.y, -1000, 1000) || !isInt(b.w, 1, 1000) || !isInt(b.h, 1, 1000)) return bad("bad face box");
       if (typeof b.s !== "number" || !(b.s >= 0 && b.s <= 1)) return bad("bad face score");
-      faces.push({ x: b.x, y: b.y, w: b.w, h: b.h, s: b.s });
+      if (b.v !== undefined && !isInt(b.v, -100, 100)) return bad("bad speaking score");
+      faces.push({ x: b.x, y: b.y, w: b.w, h: b.h, s: b.s, ...(b.v === undefined ? {} : { v: b.v }) });
     }
     out.push({ t: f.t, faces });
   }
@@ -198,7 +205,9 @@ function jumps(track: FaceTrack, picks: ReadonlyArray<FaceBox | null>, acrossSha
  * The crop keys for a whole video, in source time, or null when no face was found at all. `srcW`/`srcH` are the picture's
  * size (the share of width the crop shows decides how far the camera may go and how large the dead zone is).
  */
-export function planReframe(track: FaceTrack, outW = 1080, outH = 1920): ReframeKey[] | null {
+export function planReframe(track: FaceTrack, outW = 1080, outH = 1920, speech: readonly Speech[] = []): ReframeKey[] | null {
+  // Once the speaker model has judged the faces, who is talking decides; otherwise the largest, steadiest face does.
+  if (hasSpeakerScores(track)) return planSpeakerReframe(track, speech, outW, outH)?.keys ?? null;
   const faces = pickMainFaces(track);
   if (!faces.some((f) => f !== null)) return null;
   const acrossShare = cropWidthShare(track.width, track.height, outW, outH);
@@ -216,7 +225,7 @@ export function planReframe(track: FaceTrack, outW = 1080, outH = 1920): Reframe
 }
 
 /** The virtual camera in one direction. `share` is how much of the picture the crop shows that way. */
-function follow(raw: Array<{ t: number; c: number | null; cut: boolean }>, share: number, durationMs: number, sampleMs: number): ReframeKey[] {
+export function follow(raw: Array<{ t: number; c: number | null; cut: boolean }>, share: number, durationMs: number, sampleMs: number): ReframeKey[] {
   const T = REFRAME_TUNING;
   const half = (share / 2) * X_SCALE;
   const lo = half;

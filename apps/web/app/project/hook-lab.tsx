@@ -149,7 +149,7 @@ function Still({ variant, template, fontEpoch, ratio }: { variant: Variant; temp
   const framing = picture ? stageFraming(at.keys, at.srcMs, picture.w, picture.h, size) : null;
   return (
     <div className="hook-still" data-testid="hook-still" data-picture={picture ? "true" : "false"} data-src-ms={at.srcMs} data-asset={at.assetId} style={{ aspectRatio: `${size.width} / ${size.height}` }} aria-hidden="true">
-      {picture && framing && <img src={picture.src} alt="" style={{ objectFit: framing.fit, objectPosition: framing.position, ...(at.punch ? { transform: "scale(1.15)" } : {}) }} />}
+      {picture && framing && <img src={picture.src} alt="" style={{ objectFit: framing.fit, objectPosition: framing.position, ...(framing.transform || at.punch ? { transform: [at.punch ? "scale(1.15)" : "", framing.transform].filter(Boolean).join(" ") } : {}) }} />}
       <canvas ref={canvas} width={size.width} height={size.height} />
       {zone && <ZoneOverlay zone={zone} />}
     </div>

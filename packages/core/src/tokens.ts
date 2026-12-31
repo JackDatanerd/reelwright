@@ -5,6 +5,8 @@ export const DEFAULT_GAP_MIN_MS = 200;
 /** Longest word a saved document accepts (code points). */
 export const MAX_WORD_CHARS = 100;
 
+export const MAX_SPEAKER_CHARS = 40;
+
 /** A provider can return one "word" longer than a saved project may hold (a web address, unspaced script). */
 export function clampWord(text: string): string {
   const chars = [...text];
@@ -16,6 +18,7 @@ export interface InputWord {
   startMs: number;
   endMs: number;
   conf?: number;
+  speaker?: string;
 }
 
 export interface BuildTokensOptions {
@@ -58,6 +61,7 @@ export function buildTokens(opts: BuildTokensOptions): Token[] {
     pushGap(prevEnd, start);
     const token: Token = { id: `${opts.assetId}-w${w++}`, assetId: opts.assetId, kind: "word", start, end, text };
     if (word.conf !== undefined) token.conf = word.conf;
+    if (word.speaker !== undefined && word.speaker !== "" && word.speaker.length <= MAX_SPEAKER_CHARS) token.speaker = word.speaker;
     out.push(token);
     prevEnd = end;
   }

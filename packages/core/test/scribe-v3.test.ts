@@ -20,9 +20,9 @@ describe("parseScribeResponse", () => {
 
   it("converts seconds to integer ms and drops spacing tokens", () => {
     expect(r.words.slice(0, 3)).toEqual([
-      { text: "Um,", startMs: 120, endMs: 380, conf: 0.951 },
-      { text: "so", startMs: 420, endMs: 610, conf: 0.98 },
-      { text: "today", startMs: 630, endMs: 1000, conf: 0.99 },
+      { text: "Um,", startMs: 120, endMs: 380, conf: 0.951, speaker: "speaker_0" },
+      { text: "so", startMs: 420, endMs: 610, conf: 0.98, speaker: "speaker_0" },
+      { text: "today", startMs: 630, endMs: 1000, conf: 0.99, speaker: "speaker_0" },
     ]);
     expect(r.words.every((w) => Number.isInteger(w.startMs) && Number.isInteger(w.endMs))).toBe(true);
     expect(r.words.some((w) => w.text.trim() === "")).toBe(false);

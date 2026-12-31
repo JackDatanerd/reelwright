@@ -1,7 +1,7 @@
 // Session 16: take the measurements the hook checks need, from the opening pieces and the last piece of the timeline.
 // The outside world is passed in (so the logic is tested with fakes), like findFaces. A measurement that cannot be taken
 // is left out (the check then says "unknown" and why); it is never guessed. Only footage that is in the video counts.
-import { FX, HOOK_CHECK_LIMITS as L, X_SCALE, firstFaceMs, firstSoundHit, outputMs, pathAt, pathYAt, unwarp, warp, type ReframeKey, type SpeedKey, meanAbsDiff, parseFaceTrack, type EndCardSpec, type FaceBox, type HookInput, type Project } from "@reelwright/core";
+import { FX, HOOK_CHECK_LIMITS as L, X_SCALE, firstFaceMs, firstSoundHit, outputMs, pathAt, pathYAt, zoomAt, unwarp, warp, type ReframeKey, type SpeedKey, meanAbsDiff, parseFaceTrack, type EndCardSpec, type FaceBox, type HookInput, type Project } from "@reelwright/core";
 import type { Grab } from "./frame-source";
 import { viewRect, type View } from "./view";
 
@@ -57,8 +57,9 @@ const PORTRAIT = { width: 1080, height: 1920 };
 
 /** What a piece puts on screen at a moment of its source. */
 export function viewOf(p: Pick<Piece, "keys" | "punch">, srcMs: number, out: View["out"] = PORTRAIT): View {
-  const keys = p.keys && p.keys.length ? p.keys : null;
-  return { centre: keys ? { x: pathAt(keys, srcMs), y: pathYAt(keys, srcMs) } : null, zoom: p.punch ? FX.punchZoom : 1, out };
+  const fill = p.keys && p.keys.length ? zoomAt(p.keys, srcMs) : 0;
+  const keys = fill ? p.keys! : null;
+  return { centre: keys ? { x: pathAt(keys, srcMs), y: pathYAt(keys, srcMs) } : null, ...(keys && fill !== 100 ? { fill } : {}), zoom: p.punch ? FX.punchZoom : 1, out };
 }
 
 /** Whether the framing keeps at least half of this face in the picture. */

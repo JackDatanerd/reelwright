@@ -1,4 +1,4 @@
-import { X_SCALE, cropHeightShare, cropWidthShare, nothingToCrop, pathAt, pathYAt, type ReframeKey } from "./reframe";
+import { X_SCALE, cropHeightShare, cropWidthShare, nothingToCrop, pathAt, pathYAt, zoomAt, type ReframeKey } from "./reframe";
 import { segmentSource, type Segment } from "./timemap";
 // Session 16 (SPEC 13.2): the checks. Every one is a RULE with a number written down here, shown as a rule, and none
 // is a score or a prediction of how a video will do. Pure: whatever has to be measured from a picture, the sound or the
@@ -148,6 +148,8 @@ export function summarize(checks: readonly Check[]): { pass: number; fail: numbe
 export interface PacingSegment { clipId: string; tlStart: number; tlEnd: number; /** Where the crop is during this piece, 0..10000 (5000 = the middle; no framing = 5000). */ centre: number;
   /** The same, up and down. Absent = the middle. */
   centreY?: number;
+  /** The crop's zoom in percent, when it is not 100. */
+  zoom?: number;
   /** The crop is gliding here from the piece before: the same shot, though the framing moves. */
   gliding?: boolean;
   /** The whole picture is shown (letterboxed), not a crop of it. */
@@ -181,14 +183,18 @@ export function framingSteps(s: Segment, keys: readonly ReframeKey[], look: { pu
   const held = (c: number, share: number) => Math.min(X_SCALE * (1 - share / 2), Math.max((X_SCALE * share) / 2, c));
   const shareX = size ? cropWidthShare(size.srcW, size.srcH, size.outW, size.outH) : 0;
   const shareY = size ? cropHeightShare(size.srcW, size.srcH, size.outW, size.outH) : 0;
-  const shown = (src: number) => ({ centre: held(pathAt(keys, src), shareX), centreY: held(pathYAt(keys, src), shareY) });
+  const shown = (src: number): { centre: number; centreY?: number; zoom?: number; whole?: boolean } => {
+    const z = zoomAt(keys, src);
+    if (z === 0) return { centre: X_SCALE / 2, centreY: X_SCALE / 2, ...(size && nothingToCrop(size.srcW, size.srcH, size.outW, size.outH) ? {} : { whole: true }) };
+    return { centre: held(pathAt(keys, src), (shareX * 100) / z), centreY: held(pathYAt(keys, src), (shareY * 100) / z), ...(z === 100 ? {} : { zoom: z }) };
+  };
   // Judged in the video's own time, so that speeding a clip up does not turn its pans into jumps.
   const glides = (a: number, b: number): boolean => {
     const n = Math.max(1, Math.ceil((b - a) / STEP_MS - 1e-6));
     let prev = shown(a);
     for (let i = 1; i <= n; i++) {
       const next = shown(a + ((b - a) * i) / n);
-      if (Math.abs(next.centre - prev.centre) > JUMP || Math.abs(next.centreY - prev.centreY) > JUMP) return false;
+      if (next.zoom !== prev.zoom || next.whole !== prev.whole || Math.abs(next.centre - prev.centre) > JUMP || Math.abs((next.centreY ?? X_SCALE / 2) - (prev.centreY ?? X_SCALE / 2)) > JUMP) return false;
       prev = next;
     }
     return true;
@@ -207,7 +213,7 @@ export function framingSteps(s: Segment, keys: readonly ReframeKey[], look: { pu
 
 /** The next clip shows the same video from where this one stopped (within a frame), framed the same way. */
 const carriesOn = (a: PacingSegment, b: PacingSegment): boolean =>
-  a.assetId !== undefined && a.assetId === b.assetId && !b.transition && !a.punch === !b.punch && Math.abs((b.srcStart ?? Infinity) - (a.srcEnd ?? -Infinity)) <= 34;
+  a.assetId !== undefined && a.assetId === b.assetId && !b.transition && !a.punch === !b.punch && a.zoom === b.zoom && Math.abs((b.srcStart ?? Infinity) - (a.srcEnd ?? -Infinity)) <= 34;
 
 /**
  * A SHOT is a stretch with no visible change: a new one starts where another part of the video follows, where the
@@ -220,7 +226,7 @@ export function pacingReport(segments: readonly PacingSegment[]): PacingReport {
   const shots: LongShot[] = [];
   const stills: LongShot[] = [];
   const y = (s: PacingSegment) => s.centreY ?? X_SCALE / 2;
-  const far = (a: PacingSegment, b: PacingSegment) => !a.whole !== !b.whole || Math.abs(a.centre - b.centre) > PACING_LIMITS.centreTolerance || Math.abs(y(a) - y(b)) > PACING_LIMITS.centreTolerance;
+  const far = (a: PacingSegment, b: PacingSegment) => !a.whole !== !b.whole || a.zoom !== b.zoom || Math.abs(a.centre - b.centre) > PACING_LIMITS.centreTolerance || Math.abs(y(a) - y(b)) > PACING_LIMITS.centreTolerance;
   const span = (from: number, to: number): LongShot => ({ startMs: from, endMs: to, lengthMs: to - from });
   // `anchor` is what a jump is measured from, `held` what "same framing" is measured from.
   let cur: { anchor: PacingSegment; held: PacingSegment; last: PacingSegment; start: number; still: number; end: number } | null = null;

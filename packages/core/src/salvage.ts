@@ -4,13 +4,14 @@
 import { BRAND_COLOR_KEYS, BRAND_LIMITS, parseBrand } from "./brand";
 import { MAX_OVERLAYS, overlayProblems } from "./broll";
 import {
-  DOCUMENT_LIMITS, DOCUMENT_SCHEMA_VERSION, parseClip, parseDocument, parseMusic, parseOverlay, parsePublish, parseSfx,
+  DOCUMENT_LIMITS, DOCUMENT_SCHEMA_VERSION, parseClip, parseDocument, parseMusic, parseOverlay, parsePublish, parseSavedClip, parseSfx, parseTimeline,
   parseToken, scrub, serializeDocument, unknownFields, upgradeDocument,
 } from "./document";
 import { PUBLISH_LIMITS } from "./publish";
 import { MAX_SFX, sfxProblems } from "./sfx";
+import { SAVED_LIMITS } from "./saved";
 import { cutUnits } from "./text";
-import type { Brand, Clip, Overlay, Project, Publish, Sfx, Token } from "./types";
+import type { Brand, Clip, Overlay, Project, Publish, SavedClip, Sfx, Token } from "./types";
 import { clipProblems } from "./validate";
 
 export interface Salvage {
@@ -304,6 +305,26 @@ function salvage(raw: unknown): Salvage | null {
     if (isRecord(p.audio) && typeof p.audio.loudness === "boolean" && typeof p.audio.denoise === "boolean") project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };
     else lost.push("the sound settings");
   }
+  // Saved clips, one by one. A damaged one costs only itself; the whole video's waiting timeline likewise.
+  if (p.saved !== undefined) {
+    const raw = isRecord(p.saved) ? p.saved : {};
+    const clips: SavedClip[] = [];
+    let badClips = 0;
+    list(raw.clips).forEach((value, i) => {
+      const c = parseSavedClip(value, i);
+      if (typeof c === "string" || clips.length >= SAVED_LIMITS.max || clips.some((x) => x.id === c.id)) badClips++;
+      else clips.push(c);
+    });
+    const main = typeof raw.open === "string" && clips.some((c) => c.id === raw.open) ? parseTimeline(raw.main, "saved.main") : null;
+    if (badClips) lost.push(many(badClips, "saved clip"));
+    else if (!isRecord(p.saved) || !Array.isArray(raw.clips)) lost.push("the saved clips");
+    if (typeof main === "string") lost.push("the whole video's timeline");
+    const open = main && typeof main !== "string" ? { open: raw.open as string, main } : {};
+    // An open clip's entry is empty on purpose; one that is no longer open and holds nothing is gone.
+    const kept = clips.filter((c) => c.sequence.length || ("open" in open && c.id === open.open));
+    if (kept.length || "open" in open) project.saved = { clips: kept, ...open };
+  }
+
   const named = [...new Set(list(p.excluded).filter(isId))];
   const excluded = named.slice(-DOCUMENT_LIMITS.maxExcluded);
   if (excluded.length) project.excluded = excluded;

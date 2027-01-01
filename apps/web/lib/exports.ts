@@ -11,7 +11,7 @@ export interface ExportView {
   docVersion: number;
   /** Session 17. Absent from a Worker that predates it: that is 9:16. */
   ratio?: string;
-  /** Session 24: the Hook lab opening this export is; null or absent = the project as it is. */
+  /** What this export is: a Hook lab opening (Session 24), "clip:<id>" for a saved clip, or null/absent for the timeline as it is. */
   opening?: string | null;
   durationMs: number | null;
   videoBytes: number | null;
@@ -48,6 +48,8 @@ export const EXPORT_ERROR_TEXT: Record<string, string> = {
   sfx_too_long: "A sound effect file is longer than 10 seconds. Remove that effect.",
   // from the API
   no_document: "Nothing is saved yet. Edit the script first.",
+  opening_in_clip: "A saved clip is on the timeline. Press Use on the opening, then export the clip.",
+  clip_unavailable: "That saved clip is not in the saved project, or its words are gone.",
   document_changed: "The project changed since the page loaded. Reload the page, then export again.",
   already_running: "An export of this project is already running.",
   daily_limit: "You have reached today's export limit. Try again tomorrow.",
@@ -67,6 +69,9 @@ export const isLive = (e: Pick<ExportView, "status"> | undefined | null): boolea
 
 /** A finished video whose files are gone (deleted, or replaced) is no longer one to show. */
 export const isListed = (e: Pick<ExportView, "status" | "expired">): boolean => !(e.status === "done" && e.expired);
+
+/** The value an export of a saved clip carries in `opening`. */
+export const clipKind = (id: string): `clip:${string}` => `clip:${id}`;
 
 /** One line saying where an export stands. */
 export function statusText(e: ExportView): string {

@@ -13,7 +13,7 @@ const project = (): Project => ({ ...addTranscript(emptyProject(), "A", words).p
 const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "content-type": "application/json" };
 
 for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
-  test(`find, preview, open and go back at ${size.width} wide`, async ({ page }) => {
+  test(`find, preview, save, edit and go back at ${size.width} wide`, async ({ page }) => {
     await page.setViewportSize(size);
     const puts: Array<{ document: { project: Project } }> = [];
     await fakeBackend(page, video, { tokens: words });
@@ -45,10 +45,18 @@ for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) 
     expect(puts).toHaveLength(0);
     await page.getByRole("button", { name: "Stop previewing" }).click();
 
-    await page.getByRole("button", { name: "Open The middle part as a clip" }).click();
+    await page.getByRole("button", { name: "Save The middle part as a clip" }).click();
+    await expect.poll(() => puts.at(-1)?.document.project.saved?.clips.map((c) => c.name)).toEqual(["The middle part"]);
+    await expect(page.getByRole("button", { name: "one", exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Edit The middle part", exact: true }).click();
     await expect.poll(() => puts.at(-1)?.document.project.sequence.map((c) => [c.firstTokenId, c.lastTokenId])).toEqual([["A-w2", "A-w3"]]);
     await expect(page.getByRole("button", { name: "one", exact: true })).toHaveCount(0);
+    await page.getByRole("region", { name: "Saved clips" }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `test-results/saved-${size.width}.png` });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     await page.getByRole("button", { name: "Back to the whole video" }).click();
     await expect(page.getByRole("button", { name: "one", exact: true })).toBeVisible();
+    await expect.poll(() => puts.at(-1)?.document.project.saved?.open).toBeUndefined();
   });
 }

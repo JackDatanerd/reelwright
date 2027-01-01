@@ -188,7 +188,7 @@ function fingerprint(project: Project, ratio: Ratio): string {
   const p = parsed.project;
   const tm = createTimeMap(p);
   // Everything not named here is compared as it is saved, so a new setting counts until it is known not to.
-  const { version: _v, publish: _p, excluded: _x, tokens, sequence, captionStyle: _c, brand: _b, audio: _a, overlays: _o, sfx: _s, music: _m, ...rest } = p;
+  const { version: _v, publish: _p, excluded: _x, saved: _k, tokens, sequence, captionStyle: _c, brand: _b, audio: _a, overlays: _o, sfx: _s, music: _m, ...rest } = p;
   const index = new Map(tokens.map((t, i) => [t.id, i]));
   // Captions are made from each line's words. A word that is cut or hidden shows nothing, but where it was still
   // decides where captions break and pause.
@@ -217,7 +217,7 @@ function previousFingerprint(project: Project, ratio: Ratio): string {
   };
   const parsed = parseDocument(serializeDocument(project));
   if (!parsed.ok) return "";
-  const { version: _v, publish: _p, excluded: _x, tokens, sequence, captionStyle: _c, brand: _b, ...rest } = parsed.project;
+  const { version: _v, publish: _p, excluded: _x, saved: _k, tokens, sequence, captionStyle: _c, brand: _b, ...rest } = parsed.project;
   return hash(stable({
     ...rest,
     ...lookOf(parsed.project, ratio),

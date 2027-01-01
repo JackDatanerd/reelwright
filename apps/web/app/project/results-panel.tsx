@@ -1,4 +1,5 @@
 "use client";
+import { clipKind } from "../../lib/exports";
 import type { BrollFile } from "../../lib/broll";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RESULT_RULES, countedPosts, evaluateResults, videoFeatures, type PostPlatform, type Project, type ResultPost } from "@reelwright/core";
@@ -106,7 +107,7 @@ export function ResultsPanel({ videos = NO_VIDEOS, projectId, project, platform,
           <p className="muted">Enter the {app} numbers a week or more after posting, so that posts can be compared.</p>
           <div className="field"><label htmlFor="result-export">Video posted (export made)</label>
             <select id="result-export" value={exportId} onChange={(e) => setChosen(e.currentTarget.value)}>
-              {exports.map((e) => <option key={e.id} value={e.id}>{when(e.createdAt)}{e.opening ? ` (${e.opening} opening)` : ""}{e.expired ? " (files removed)" : ""}</option>)}
+              {exports.map((e) => <option key={e.id} value={e.id}>{when(e.createdAt)}{e.opening?.startsWith("clip:") ? ` (${project.saved?.clips.find((c) => clipKind(c.id) === e.opening)?.name ?? "removed clip"})` : e.opening ? ` (${e.opening} opening)` : ""}{e.expired ? " (files removed)" : ""}</option>)}
             </select></div>
           <div className="field"><label htmlFor="result-date">Date posted</label>
             <input id="result-date" type="date" max={day(new Date())} value={postedOn} onChange={(e) => setPostedOn(e.currentTarget.value)} /></div>

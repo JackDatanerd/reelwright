@@ -511,6 +511,31 @@ describe("API hardening", () => {
     expect((await reserve(17)).code).toBe("storage_quota");
     expect((await reserve(16)).code).toBe("ok");
   });
+  it("knows a saved clip's export, and the files only a saved clip uses", async () => {
+    const G = "a7a7a7a7-a7a7-4a7a-8a7a-a7a7a7a7a7a7";
+    await db.exec(`insert into auth.users (id) values ('${G}')`);
+    const pid = await one(`insert into projects (owner_id,name) values ('${G}','clips') returning id as v`);
+    const add = (opening: string, age: string) => one<string>(
+      `insert into exports (project_id,owner_id,doc_version,document,status,ratio,opening,video_bytes,created_at,finished_at)
+       values ('${pid}','${G}',1,'{"schemaVersion":1}','done','9:16','${opening}',10,now() - interval '${age}',now() - interval '${age}') returning id as v`);
+    const oldA = await add("clip:aaa", "3 days");
+    await add("clip:aaa", "2 hours");
+    const onlyB = await add("clip:bbb", "3 days");
+    await expect(add("clip:", "1 day")).rejects.toThrow(/exports_opening_check/);
+    await expect(add("clip:a b", "1 day")).rejects.toThrow(/exports_opening_check/);
+    await expect(add("else", "1 day")).rejects.toThrow(/exports_opening_check/);
+    await rows(null, "service_role", `select prune_exports(now() - interval '1 hour', now() - interval '1 day', 20) as v`);
+    const gone = (await db.query<{ id: string }>(`select id from exports where project_id='${pid}' and files_removed_at is not null`)).rows.map((r) => r.id);
+    expect(gone).toEqual([oldA]);
+    expect(gone).not.toContain(onlyB);
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    const doc = { schemaVersion: 1, project: { sequence: [{ assetId: id(1) }], saved: {
+      main: { sequence: [{ assetId: id(2) }] },
+      clips: [{ id: "a", sequence: [{ assetId: id(3) }], overlays: [{ assetId: id(4) }], sfx: [{ assetId: id(5) }], publish: { cover: { assetId: id(6) } } }],
+    } } };
+    const found = await db.query<{ v: string }>(`select distinct x::text as v from unnest(array(select document_asset_ids($1::jsonb))) x order by 1`, [JSON.stringify(doc)]);
+    expect(found.rows.map((r) => r.v)).toEqual([1, 2, 3, 4, 5, 6].map(id));
+  });
   it("stops at 100 projects, and an update moves touched_at", async () => {
     const D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     await db.exec(`insert into auth.users (id) values ('${D}')`);

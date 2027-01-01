@@ -1,3 +1,21 @@
+# Saved clips (repurposing, stage 4) — SPEC 13.19
+
+Moments can be saved as clips ("Save as clip", "Save all as clips"). A "Saved clips" list edits, renames, removes and
+exports them, one or all.
+
+- `packages/core/src/saved.ts`. `Project.saved` holds the stored timelines; the project's own `sequence`, `overlays`,
+  `sfx` and `publish` are the one on screen, so editing code is unchanged.
+- API: `POST /api/projects/:id/exports` takes `clip`. The export is marked `clip:<id>`. A file used by any stored
+  clip cannot be deleted.
+- New migration `20270120000100_saved_clips.sql` (run before deploying).
+
+Limits: 30 clips. "Export all" runs in the open page. The Hook lab does not export openings while a clip is on the
+timeline (press Use, then export the clip). Cuts made in the whole video after a clip was saved do not reach the clip.
+Words removed or respelled do.
+
+NOT verified: a real render of a saved clip end to end on Cloudflare, the migration on real Supabase, a long project
+with many clips.
+
 # Moment finding (repurposing, stage 3) — SPEC 13.18
 
 A "Find moments" panel in the Script column: length (15-45 s, 30-90 s, 1-3 min), an optional "what are you looking

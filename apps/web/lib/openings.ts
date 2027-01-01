@@ -41,11 +41,11 @@ export function hookList(i: { captions: readonly Caption[]; /** When speech star
 // ---- export all three ------------------------------------------------------------------------------------------
 
 export type QueueState = "waiting" | "rendering" | "done" | "failed" | "not_started";
-export interface QueueUpdate { kind: OpeningKind; state: QueueState; text?: string }
+export interface QueueUpdate<K extends string = OpeningKind> { kind: K; state: QueueState; text?: string }
 
-export interface QueueDeps {
-  /** Start one export. Throws an error carrying the API's `code`. */
-  start(choice: OpeningChoice): Promise<{ exportId: string; opening?: string }>;
+export interface QueueDeps<C extends { kind: string } = OpeningChoice> {
+  /** Start one export. Throws an error carrying the API's `code`. `opening` echoes what the server took it to be. */
+  start(choice: C): Promise<{ exportId: string; opening?: string }>;
   list(): Promise<ExportView[]>;
   sleep(): Promise<void>;
   cancelled(): boolean;
@@ -62,7 +62,7 @@ const codeOf = (e: unknown): string => (typeof e === "object" && e !== null && "
  * Render the openings one after another: a project can hold one live export at a time. It runs in the browser, so
  * closing the tab stops what has not started.
  */
-export async function runQueue(choices: readonly OpeningChoice[], deps: QueueDeps, on: (u: QueueUpdate) => void): Promise<void> {
+export async function runQueue<C extends { kind: string } = OpeningChoice>(choices: readonly C[], deps: QueueDeps<C>, on: (u: QueueUpdate<C["kind"]>) => void): Promise<void> {
   for (const c of choices) on({ kind: c.kind, state: "waiting" });
   let stopped = "";
   for (const choice of choices) {

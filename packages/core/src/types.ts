@@ -213,6 +213,24 @@ export interface Project {
   publish?: Publish;
   /** Session 27: logo, colours, font and end card (brand.ts). Absent = none. */
   brand?: Brand;
+  /** Several short videos kept from the same material (saved.ts). Absent = none. */
+  saved?: SavedClips;
+}
+
+/** What differs between one video made from the project and another. */
+export interface Timeline {
+  sequence: Clip[];
+  overlays?: Overlay[];
+  sfx?: Sfx[];
+  publish?: Publish;
+}
+export interface SavedClip extends Timeline { id: string; name: string }
+export interface SavedClips {
+  clips: SavedClip[];
+  /** The clip whose timeline is the project's own right now. Its entry is empty meanwhile. */
+  open?: string;
+  /** The whole video's timeline, while a clip is open. */
+  main?: Timeline;
 }
 
 export interface BrandColors { text?: string; accent?: string; outline?: string; panel?: string }

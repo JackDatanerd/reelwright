@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../lib/api";
 import { RATIO_SIZE, loudnessCheck, parseExportLoudness, type ExportLoudness, type Ratio } from "@reelwright/core";
-import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
+import { OLD_SERVER } from "../../lib/openings";
+import { clipKind, explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
 import { exportIsStale, type FinishedExport } from "../../lib/publish";
 import { storageChanged } from "../storage-used";
 import { useFreshLinks } from "../../lib/use-fresh-links";
@@ -27,6 +28,8 @@ export interface ExportPanelProps {
   ratio?: Ratio;
   /** Session 26: the fingerprint of the project now, to tell whether a finished video is out of date. */
   keyNow?: (ratio?: Ratio) => string;
+  /** The saved clip on the timeline: Export makes that clip, and its files are the ones shown. */
+  clip?: string | undefined;
   /** Session 26: the finished export whose links are showing, or null when there is none. */
   onDone?: (e: FinishedExport | null) => void;
   /** Something in the project that the exported video would silently leave out. */
@@ -37,7 +40,7 @@ export interface ExportPanelProps {
 const LIST_RETRY_MS = 10_000;
 
 /** Start an export of the saved project, watch it, and download the video, SRT and VTT. */
-export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16", keyNow, onDone, warning = null }: ExportPanelProps) {
+export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3000, onMeasured, ratio = "9:16", keyNow, clip, onDone, warning = null }: ExportPanelProps) {
   const [list, setList] = useState<ExportView[] | null>(null);
   const [problem, setProblem] = useState(""); // a start or retry that was refused
   const [listProblem, setListProblem] = useState(""); // the list could not be read
@@ -63,10 +66,12 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
     lastCount.current = keptCount;
   }, [keptCount]);
 
-  // Hook lab openings have their own place (Session 24); this panel is about the project as it is.
-  const latest = list?.find((e) => isListed(e) && !e.opening && (e.ratio ?? "9:16") === ratio);
+  // Hook lab openings have their own place (Session 24); this panel is about the timeline as it is: the whole video,
+  // or the saved clip that is open.
+  const wanted = clip ? clipKind(clip) : null;
+  const latest = list?.find((e) => isListed(e) && (e.opening ?? null) === wanted && (e.ratio ?? "9:16") === ratio);
   // The newest finished video that is still there. A later attempt that is waiting, failed or cancelled does not replace it.
-  const kept = list?.find((e) => e.status === "done" && !e.expired && !e.opening && (e.ratio ?? "9:16") === ratio);
+  const kept = list?.find((e) => e.status === "done" && !e.expired && (e.opening ?? null) === wanted && (e.ratio ?? "9:16") === ratio);
   // One render per project at a time, whatever its shape, so the newest of all is what decides.
   const running = list?.find((e) => isLive(e));
   const live = !!running;
@@ -102,7 +107,9 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
     setBusy(true); setProblem(""); setLinks(null);
     try {
       const v = savedVersion();
-      await api(`/api/projects/${projectId}/exports`, { method: "POST", body: { ...(v === null ? {} : { expectedVersion: v }), ...(ratio === "9:16" ? {} : { ratio }) } });
+      const r = await api<{ clip?: string } | undefined>(`/api/projects/${projectId}/exports`, { method: "POST", body: { ...(v === null ? {} : { expectedVersion: v }), ...(ratio === "9:16" ? {} : { ratio }), ...(clip ? { clip } : {}) } });
+      // A Worker that predates saved clips ignores `clip` and renders whatever is on the timeline.
+      if (clip && r?.clip !== clip) setProblem(OLD_SERVER);
     } catch (e) { setProblem(explainExport(e instanceof ApiError ? e.code : "network")); }
     finally { setBusy(false); await refresh(); }
   }
@@ -143,7 +150,7 @@ export function ExportPanel({ projectId, ready, whyNot, savedVersion, pollMs = 3
           {warning.fix && <button className="secondary" onClick={warning.fix.run}>{warning.fix.label}</button>}
         </div>
       )}
-      {running && running !== latest && <p className="muted" data-testid="export-other">{running.opening ? "A Hook lab export" : `A ${running.ratio ?? "9:16"} export`} is running. You can start this one when it has finished.</p>}
+      {running && running !== latest && <p className="muted" data-testid="export-other">{running.opening?.startsWith("clip:") ? "A saved clip's export" : running.opening ? "A Hook lab export" : `A ${running.ratio ?? "9:16"} export`} is running. You can start this one when it has finished.</p>}
       {latest && (
         <p className={latest.status === "failed" ? "error" : "muted"} role="status" data-testid="export-status">{statusText(latest)}</p>
       )}

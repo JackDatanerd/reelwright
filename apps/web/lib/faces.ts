@@ -1,7 +1,7 @@
 "use client";
 // Session 14: ask for the faces of a clip, wait for the job, read the track. The outside world is passed in, so the
 // waiting logic is testable without a server; `liveDeps` is the real one.
-import { FACES_SEARCH_MAX_MS, mergeRanges, parseFaceTrack, rangesLength, searchedRanges, trackCovers, type FaceTrack, type Range } from "@reelwright/core";
+import { FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, mergeRanges, parseFaceTrack, rangesLength, searchedRanges, trackCovers, type FaceTrack, type Range } from "@reelwright/core";
 import { api, ApiError, signInState } from "./api";
 import { supabase } from "./supabase";
 import { REFRAME_TEXT, facesError } from "./reframe";
@@ -26,7 +26,7 @@ export const FACES_GIVE_UP_MS = 75 * 60 * 1000;
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
 
-export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false, onPercent?: (percent: number) => void, need?: Range[]): Promise<FacesOutcome> {
+export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false, onPercent?: (percent: number) => void, need?: Range[], also?: Range[]): Promise<FacesOutcome> {
   if (need && rangesLength(need) > FACES_SEARCH_MAX_MS) return { ok: false, text: REFRAME_TEXT.tooMuch };
   const read = async (): Promise<FacesOutcome> => {
     try {
@@ -48,6 +48,11 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
     }
   } catch (e) {
     if (!again && codeOf(e) !== "bad_track") return { ok: false, text: facesError(codeOf(e)) };
+  }
+  // Parts that will be wanted soon are looked at in the same search, when they fit in it.
+  if (ranges && also?.length) {
+    const wider = mergeRanges([...ranges, ...also]);
+    if (wider.length <= FACES_MAX_RANGES && rangesLength(wider) <= FACES_SEARCH_MAX_MS) ranges = wider;
   }
   // None yet, or the stored one cannot be read: look (again).
   try { await d.start(assetId, ranges); } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }

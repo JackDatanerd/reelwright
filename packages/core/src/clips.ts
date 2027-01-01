@@ -131,6 +131,12 @@ export function takenClipIds(p: Project): Set<string> {
   for (const s of p.sfx ?? []) if (s.anchor.on === "cut") used.add(s.anchor.clipId);
   for (const o of p.overlays ?? []) used.add(o.clipId);
   if (p.publish?.cover) used.add(p.publish.cover.clipId);
+  // A line id is never shared between the timeline on screen and a stored one.
+  for (const t of [...(p.saved?.clips ?? []), ...(p.saved?.main ? [p.saved.main] : [])]) {
+    for (const c of t.sequence) used.add(c.id);
+    for (const s of t.sfx ?? []) if (s.anchor.on === "cut") used.add(s.anchor.clipId);
+    for (const o of t.overlays ?? []) used.add(o.clipId);
+  }
   return used;
 }
 

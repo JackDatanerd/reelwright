@@ -1,9 +1,10 @@
 "use client";
 // Moments: the parts of a long recording that could stand alone as short videos. A model proposes them from the
-// transcript; the person previews, moves the start and end a line at a time, or picks their own, and opens one on the
-// timeline. Nothing changes until "Open as clip", and Undo takes that back.
+// transcript; the person previews, moves the start and end a line at a time, or picks their own, and keeps the ones
+// wanted as saved clips. Saving leaves the timeline as it is; "Save and edit" also puts the clip on it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MOMENT_LENGTHS, MOMENT_LIMITS, openMoment, transcriptLines, type Moment, type MomentLength, type Project, type TranscriptLine } from "@reelwright/core";
+import { MOMENT_LENGTHS, MOMENT_LIMITS, openMoment, openSaved, saveStretch, savedStretch, transcriptLines, type EditResult, type Moment, type MomentLength, type Project, type TranscriptLine } from "@reelwright/core";
+import { newClipId } from "./saved-panel";
 import { findMoments, momentError, savedMoments, type MomentSearch } from "../../lib/moments";
 
 export const MOMENTS_TEXT = {
@@ -11,7 +12,7 @@ export const MOMENTS_TEXT = {
   none: "Nothing was found that stands alone at this length. Try another length, or say what you are looking for.",
   unsaved: "Found, but they could not be saved: they will be gone after a reload.",
   gone: "The script no longer holds these words.",
-  oneAtATime: "Opening a moment puts it alone on the timeline. Export it before opening the next. Undo brings back what was there.",
+  keep: "Save the ones you want: each becomes a clip of its own under Saved clips, with its hook as the post title.",
   notReady: "Waiting for the project to save.",
 } as const;
 
@@ -22,7 +23,7 @@ const clock = (ms: number) => {
 
 interface Span { from: number; to: number }
 
-export function MomentsPanel({ projectId, project, videos, saved, disabled, previewing, preview, open, useTitle }: {
+export function MomentsPanel({ projectId, project, videos, saved, disabled, previewing, preview, open }: {
   projectId: string;
   project: Project;
   videos: readonly { id: string; filename: string }[];
@@ -31,8 +32,8 @@ export function MomentsPanel({ projectId, project, videos, saved, disabled, prev
   disabled: boolean;
   previewing: boolean;
   preview: (next: Project | null) => void;
-  open: (next: Project, note: string) => void;
-  useTitle: (title: string) => void;
+  /** One Undo step. `moved` = another timeline came on. */
+  open: (next: Project, note: string, moved: boolean) => void;
 }) {
   const [shown, setShown] = useState(false);
   const withWords = useMemo(() => [...new Set(project.tokens.filter((t) => t.kind === "word").map((t) => t.assetId))], [project.tokens]);
@@ -97,6 +98,8 @@ export function MomentsPanel({ projectId, project, videos, saved, disabled, prev
     return from === undefined || to === undefined ? null : { from, to };
   };
   const onTimeline = (a: TranscriptLine, b: TranscriptLine) => project.sequence.length === 1 && project.sequence[0]!.firstTokenId === a.firstTokenId && project.sequence[0]!.lastTokenId === b.lastTokenId;
+  const keep = (from: Project, a: TranscriptLine, b: TranscriptLine, title: string, hook: string): EditResult =>
+    saveStretch(from, { id: newClipId(), name: title, hook, assetId, firstTokenId: a.firstTokenId, lastTokenId: b.lastTokenId }, (base) => openMoment(base, assetId, a.firstTokenId, b.lastTokenId));
 
   const card = (key: string, span: Span | null, title: string, hook: string, why: string) => {
     if (!span) return <li key={key}><span>{title} <span className="muted">{MOMENTS_TEXT.gone}</span></span></li>;
@@ -106,11 +109,13 @@ export function MomentsPanel({ projectId, project, videos, saved, disabled, prev
     const nudge = (d: Partial<Span>) => { stop(); setMoved((m) => ({ ...m, [key]: { ...now, ...d } })); };
     const result = () => openMoment(project, assetId, a.firstTokenId, b.lastTokenId);
     const current = onTimeline(a, b);
+    const kept = savedStretch(project, a.firstTokenId, b.lastTokenId);
+    const editing = !!kept && project.saved?.open === kept;
     return (
       <li key={key}>
         <div className="moment">
           <strong>{title}</strong>
-          <span className="muted">{clock(a.startMs)} to {clock(b.endMs)}, {clock(b.endMs - a.startMs)} long{current ? ". On the timeline now." : ""}</span>
+          <span className="muted">{clock(a.startMs)} to {clock(b.endMs)}, {clock(b.endMs - a.startMs)} long{kept ? ". Saved." : ""}{current ? " On the timeline now." : ""}</span>
           {hook && <span>Hook: “{hook}”</span>}
           {why && <span className="muted">{why}</span>}
           <span className="moment-edge"><span className="muted">Starts:</span> {a.text}</span>
@@ -129,28 +134,48 @@ export function MomentsPanel({ projectId, project, videos, saved, disabled, prev
               const r = result();
               if (r.changed) { setPlaying(key); preview(r.project); } else setProblem(r.reason ?? "");
             }}>{playing === key && previewing ? "Stop" : "Preview"}</button>
-            <button disabled={disabled || current} aria-label={`Open ${title} as a clip`} onClick={() => {
-              const r = result();
-              if (r.changed) { setPlaying(null); open(r.project, `Opened “${title}”. Undo brings back what was there.`); } else setProblem(r.reason ?? "");
-            }}>Open as clip</button>
-            {hook && <button className="secondary" disabled={disabled} aria-label={`Use the hook of ${title} as the post title`} onClick={() => useTitle(hook)}>Use hook as post title</button>}
+            <button className="secondary" disabled={disabled || previewing || !!kept} aria-label={`Save ${title} as a clip`} onClick={() => {
+              const r = keep(project, a, b, title, hook);
+              if (r.changed) open(r.project, `Saved “${title}” as a clip.`, false); else setProblem(r.reason ?? "");
+            }}>{kept ? "Saved" : "Save as clip"}</button>
+            <button disabled={disabled || editing} aria-label={`Edit ${title} as a clip`} onClick={() => {
+              const made = kept ? null : keep(project, a, b, title, hook);
+              if (made && !made.changed) { setProblem(made.reason ?? ""); return; }
+              const from = made ? made.project : project;
+              const id = kept ?? from.saved!.clips.at(-1)!.id;
+              const r = openSaved(from, id);
+              if (r.changed) { setPlaying(null); open(r.project, `Editing “${title}”.`, true); } else setProblem(r.reason ?? "");
+            }}>{kept ? "Edit" : "Save and edit"}</button>
           </div>
         </div>
       </li>
     );
   };
 
+  /** Every suggestion not saved yet, with any start or end the person moved, as one Undo step. */
+  const saveAll = (items: readonly Moment[]) => {
+    let next = project, done = 0, why = "";
+    for (const m of items) {
+      const span = moved[`${assetId}:${m.firstTokenId}:${m.lastTokenId}`] ?? spanOf(m);
+      const a = span && lines[span.from], b = span && lines[span.to];
+      if (!a || !b || savedStretch(next, a.firstTokenId, b.lastTokenId)) continue;
+      const r = keep(next, a, b, m.title, m.hook);
+      if (r.changed) { next = r.project; done++; } else why = r.reason ?? "";
+    }
+    setProblem(why);
+    if (done) open(next, `Saved ${done} ${done === 1 ? "clip" : "clips"}.`, false);
+  };
   const words = project.tokens.filter((t) => t.assetId === assetId);
   const q = query.trim().toLowerCase();
   const hits = q.length >= 2 ? lines.map((l, i) => [l, i] as const).filter(([l]) => l.text.toLowerCase().includes(q)).slice(0, 12) : [];
   const whole = () => openMoment(project, assetId, words[0]!.id, words[words.length - 1]!.id);
-  const isMoment = project.sequence.length === 1 && project.sequence[0]!.id.startsWith("moment-") && project.sequence[0]!.assetId === assetId;
+  const isMoment = project.saved?.open === undefined && project.sequence.length === 1 && project.sequence[0]!.id.startsWith("moment-") && project.sequence[0]!.assetId === assetId;
 
   return (
     <div className="cleanup moments">
       <div className="row">
         <button className="secondary" aria-expanded={shown} onClick={() => { if (shown) stop(); setShown(!shown); }}>{shown ? "Close moments" : "Find moments"}</button>
-        {isMoment && <button className="secondary" disabled={disabled} onClick={() => { const r = whole(); if (r.changed) open(r.project, "The whole video is back on the timeline."); }}>Back to the whole video</button>}
+        {isMoment && <button className="secondary" disabled={disabled} onClick={() => { const r = whole(); if (r.changed) open(r.project, "The whole video is back on the timeline.", true); }}>Back to the whole video</button>}
       </div>
       {shown && (
         <>
@@ -179,10 +204,11 @@ export function MomentsPanel({ projectId, project, videos, saved, disabled, prev
               <ol className="list" aria-label="Suggested moments">
                 {found.items.map((m) => card(`${assetId}:${m.firstTokenId}:${m.lastTokenId}`, spanOf(m), m.title, m.hook, m.why))}
               </ol>
+              {found.items.length > 1 && <div className="row"><button className="secondary" disabled={disabled || previewing} onClick={() => saveAll(found.items)}>Save all as clips</button></div>}
             </>
           ))}
           </div>
-          <p className="muted">{MOMENTS_TEXT.oneAtATime}</p>
+          <p className="muted">{MOMENTS_TEXT.keep}</p>
           <details>
             <summary>Pick your own</summary>
             <label className="field">Search the transcript

@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, savedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, barIndex, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -72,6 +72,8 @@ import { useBeats } from "../../lib/use-beats";
 import { HookLab, type HookPicks } from "./hook-lab";
 import { hookList as buildHookList, lastCutOff, visibleMeasured, type Measured } from "../../lib/openings";
 import { useOpeningExports } from "../../lib/use-opening-exports";
+import { useSavedExports } from "../../lib/use-saved-exports";
+import { SavedPanel } from "./saved-panel";
 
 const SAVE_TEXT: Record<SaveState, string> = {
   saved: "All changes saved", unsaved: "Unsaved changes", saving: "Saving…", offline: "Can't save. Retrying…",
@@ -166,6 +168,12 @@ function download(document_: unknown, filename: string): void {
 function needFaces(p: Project, assetId: string, durations: Record<string, number | null>) {
   const ms = durations[assetId] ?? 0;
   return ms > FACES_WHOLE_MAX_MS ? usedRanges(p, assetId, ms) : undefined;
+}
+
+/** What saved clips use of the same recording, to be searched in the same go. */
+function alsoFaces(p: Project, assetId: string, durations: Record<string, number | null>) {
+  const ms = durations[assetId] ?? 0;
+  return ms > FACES_WHOLE_MAX_MS ? savedRanges(p, assetId, ms) : undefined;
 }
 
 /** The part of a face track that belongs to this line. */
@@ -1070,7 +1078,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     autoClip.current = clipId;
     autoAsset.current = targetClip.assetId;
     setAuto({ kind: "working", text: "" });
-    const r = await findFaces(targetClip.assetId, liveDeps, stop, again, (percent) => setAuto({ kind: "working", text: "", percent }), needFaces(history.present, targetClip.assetId, durations));
+    const r = await findFaces(targetClip.assetId, liveDeps, stop, again, (percent) => setAuto({ kind: "working", text: "", percent }), needFaces(history.present, targetClip.assetId, durations), alsoFaces(history.present, targetClip.assetId, durations));
     if (stop.cancelled) return;
     setMeasureAgain((n) => n + 1); // the face check can run now
     if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
@@ -1107,7 +1115,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     for (const assetId of new Set(todo.map((c) => c.assetId))) {
       autoAsset.current = assetId;
       setAuto({ kind: "working", text: "" }); // the next file starts from nothing
-      const r = await findFaces(assetId, liveDeps, stop, false, (percent) => setAuto({ kind: "working", text: "", percent }), needFaces(history.present, assetId, durations));
+      const r = await findFaces(assetId, liveDeps, stop, false, (percent) => setAuto({ kind: "working", text: "", percent }), needFaces(history.present, assetId, durations), alsoFaces(history.present, assetId, durations));
       if (stop.cancelled) return;
       if (!r.ok) { problem = r.text; continue; }
       keepTrack(assetId, r.track);
@@ -1199,6 +1207,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const [labOpen, setLabOpen] = useState(false);
   const [labPicks, setLabPicks] = useState<HookPicks>({});
   const openingExports = useOpeningExports(projectId);
+  const savedExports = useSavedExports(projectId, !!history?.present.saved);
   const openLab = () => { player.pause(); setPreview(null); setPick(null); setRaw(null); setExportOpen(false); setLabOpen(true); };
   const useOpening = (kind: OpeningKind, next: Project) => {
     if (!history) return;
@@ -1218,6 +1227,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // Export for posting (Session 26, 26b). The post details are part of the project; they never change the video.
   const [postOpen, setPostOpen] = useState(false);
   const exportButton = useRef<HTMLButtonElement>(null);
+  // An export started from the Export menu or the posting screen shows in the saved clips too.
+  const refreshSaved = savedExports.refresh;
+  const hasSaved = !!history?.present.saved;
+  useEffect(() => { if (hasSaved && !exportOpen && !postOpen) void refreshSaved(); }, [exportOpen, postOpen, hasSaved, refreshSaved]);
   const openPost = () => { player.pause(); setPick(null); setRaw(null); setExportOpen(false); if (previewing) stopPreview(); setPostOpen(true); };
   const closePost = () => { setPostOpen(false); setTimeout(() => exportButton.current?.focus()); };
   // An edit that would have made the project too big to save was not made (history.ts): say so, not that it was done.
@@ -1261,12 +1274,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setPreview({ id: "moment", of: project, project: next });
     afterSegments.current = () => void player.seek(0).then(() => player.play());
   };
-  const openMomentClip = (next: Project, done: string) => {
+  /** Saved clips. `moved` = another timeline came on, so nothing picked or half done on the old one carries over. */
+  const applyClips = (next: Project, done: string, moved: boolean) => {
     if (!history) return;
-    player.pause(); setPreview(null); setPick(null); setRaw(null); setMsg("");
+    if (moved) { player.pause(); setPreview(null); setPick(null); setClipPick(null); setTrimLine(null); setRaw(null); setDraftInfo(null); setLastExport(null); if (auto.kind === "working") cancelAuto(); }
+    setMsg("");
     setHistory(commit(history, { ...next, version: history.present.version + 1 }));
     setNote(done);
-    afterSegments.current = () => void player.seek(0);
+    if (moved) afterSegments.current = () => void player.seek(0);
   };
   const previewKind = previewing?.id.startsWith("opening:") ? (previewing.id.slice(8) as OpeningKind) : null;
 
@@ -1466,7 +1481,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
         {/* Not while the posting screen is open: it has its own, and this one reads the list afresh afterwards. */}
         {ready && history && !postOpen && (
           <div id="export-pop" className="export-pop" hidden={!exportOpen}>
-            <ExportPanel ratio={ratio} onMeasured={setLastExport} projectId={projectId} ready={save === "saved" && !raw && !derived.error && !!derived.timeMap}
+            <ExportPanel ratio={ratio} clip={history.present.saved?.open} key={history.present.saved?.open ?? "whole"} onMeasured={setLastExport} projectId={projectId} ready={save === "saved" && !raw && !derived.error && !!derived.timeMap}
               whyNot={raw ? "Go back to the script to export." : derived.error ? "The preview is not available for this project." : save !== "saved" ? "Waiting for your changes to be saved." : "Nothing to export yet."}
               savedVersion={() => saver.current?.version() ?? null} keyNow={keyNow}
               warning={history && missingTriggers(history.present) ? (history.present.music
@@ -1519,6 +1534,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
             <SetAside path={path} disabled={!history || !!raw || !!previewing} download={download} putBack={putBackSetAside} />
             {history && <ScriptVideos project={history.present} videos={videos} transcribed={transcribed} fullPercent={fullPercent} disabled={!!raw || !!previewing} remove={removeScript} add={(id) => void addScript(id)} />}
             {history && <PastePanel project={history.present} targets={pasteTargets} disabled={!!raw || !!previewing} apply={applyPaste} />}
+            {history && <SavedPanel project={history.present} disabled={!!raw || !!previewing} ready={save === "saved" && !raw && !previewing} ratio={ratio}
+              savedVersion={() => saver.current?.version() ?? null} apply={applyClips} exports={savedExports} />}
             {history && items.length > 0 && (
               <>
                 <div className="row word-row">
@@ -1535,7 +1552,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                     hookProblem={draftInfo.problem} onUndoDraft={undoDraft} onAcceptHook={useHook} onRejectHook={rejectHook} onDismiss={() => setDraftInfo(null)} />
                 )}
                 <MomentsPanel projectId={projectId} project={history.present} videos={videos} saved={save === "saved"} disabled={!!raw || (!!previewing && previewing.id !== "moment")} previewing={previewing?.id === "moment"}
-                  preview={previewMoment} open={openMomentClip} useTitle={(title) => { changePublish({ title }); setNote("Set as the post title (see Post)."); }} />
+                  preview={previewMoment} open={applyClips} />
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip} actions={phone ? lineActions : undefined}
                   word={scriptWord} />

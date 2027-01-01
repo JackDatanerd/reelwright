@@ -184,7 +184,7 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
       <div className="hook-grid">
         <section className="hook-card" aria-label="Video">
           <h2>1. Video</h2>
-          <ExportPanel ratio="9:16" projectId={projectId} ready={ready} whyNot={whyNot} savedVersion={savedVersion} keyNow={keyNow} onMeasured={onMeasured} onDone={setDone} />
+          <ExportPanel ratio="9:16" clip={project.saved?.open} key={project.saved?.open ?? "whole"} projectId={projectId} ready={ready} whyNot={whyNot} savedVersion={savedVersion} keyNow={keyNow} onMeasured={onMeasured} onDone={setDone} />
           {done && (
             <video key={`${done.exportId} ${readable}`} ref={video} className="post-video" controls playsInline preload="metadata" src={done.videoUrl}
               {...(readable ? { crossOrigin: "anonymous" as const } : {})} onError={() => (readable ? setUnreadable(url) : setPlain({ url, plays: false }))}

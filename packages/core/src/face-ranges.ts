@@ -1,5 +1,6 @@
 import { clipSourceRange } from "./reframe-edit";
 import type { FaceTrack } from "./reframe-plan";
+import { savedTimeline, withTimeline } from "./saved";
 import type { Project } from "./types";
 
 // A long recording is not searched for faces from end to end: that would take longer than the recording itself.
@@ -40,6 +41,14 @@ export function usedRanges(p: Project, assetId: string, durationMs: number): Ran
     if (e > s) out.push([s, e]);
   }
   return mergeRanges(out);
+}
+
+/**
+ * What the saved clips use of one recording. Searched along with the clip on screen when it all fits in one search, so
+ * that switching between clips does not mean waiting for faces again.
+ */
+export function savedRanges(p: Project, assetId: string, durationMs: number): Range[] {
+  return mergeRanges((p.saved?.clips ?? []).flatMap((c) => usedRanges(withTimeline(p, savedTimeline(p, c.id)!), assetId, durationMs)));
 }
 
 /** Runs of pictures with no hole in them, as [first index, last index]. */

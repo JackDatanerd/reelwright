@@ -28,7 +28,7 @@ vi.mock("../lib/api", async () => {
 afterEach(() => { cleanup(); server.saved = []; server.asked = []; server.reply = null; });
 
 function show(over: Partial<Parameters<typeof MomentsPanel>[0]> = {}) {
-  const props = { projectId: "p", project, videos: [{ id: "A", filename: "call.mp4" }], saved: true, disabled: false, previewing: false, preview: vi.fn(), open: vi.fn(), useTitle: vi.fn(), ...over };
+  const props = { projectId: "p", project, videos: [{ id: "A", filename: "call.mp4" }], saved: true, disabled: false, previewing: false, preview: vi.fn(), open: vi.fn(), ...over };
   render(<MomentsPanel {...props} />);
   fireEvent.click(screen.getByRole("button", { name: "Find moments" }));
   return props;
@@ -45,20 +45,39 @@ describe("the moments panel", () => {
     expect(server.asked).toEqual([{ assetId: "A", length: "medium", focus: "tips" }]);
     expect(screen.getByText(MOMENTS_TEXT.opinion)).toBeTruthy();
     expect(screen.getByText(/0:20 to 0:50, 0:30 long/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Use the hook of Big idea as the post title" }));
-    expect(p.useTitle).toHaveBeenCalledWith("Watch this");
+    fireEvent.click(screen.getByRole("button", { name: "Save Big idea as a clip" }));
+    const next = opened(p.open);
+    expect(next.sequence).toEqual(project.sequence); // the timeline is left alone
+    expect(next.saved!.clips).toMatchObject([{ name: "Big idea", publish: { title: "Watch this" } }]);
+    expect((p.open as ReturnType<typeof vi.fn>).mock.calls.at(-1)![2]).toBe(false);
   });
 
-  it("moves the end by a line, previews and opens it", async () => {
+  it("moves the end by a line, previews, saves and opens it", async () => {
     server.saved = [{ assetId: "A", length: "medium", items: [moment] }];
     const p = show();
     await screen.findByText("Big idea");
     fireEvent.click(screen.getByRole("button", { name: "End Big idea one line later" }));
     fireEvent.click(screen.getByRole("button", { name: "Preview Big idea" }));
     expect(opened(p.preview).sequence[0]!.lastTokenId).toBe(lines[10]!.lastTokenId);
-    fireEvent.click(screen.getByRole("button", { name: "Open Big idea as a clip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Big idea as a clip" }));
     expect(opened(p.open).sequence[0]).toMatchObject({ firstTokenId: lines[4]!.firstTokenId, lastTokenId: lines[10]!.lastTokenId });
+    expect(opened(p.open).saved).toMatchObject({ open: expect.any(String), clips: [{ name: "Big idea" }] });
     expect(server.asked).toEqual([]);
+  });
+
+  it("saves every suggestion at once, and knows which are saved", async () => {
+    const second = { firstTokenId: lines[12]!.firstTokenId, lastTokenId: lines[14]!.lastTokenId, title: "Second", hook: "", why: "" };
+    server.saved = [{ assetId: "A", length: "medium", items: [moment, second] }];
+    const p = show();
+    await screen.findByText("Second");
+    fireEvent.click(screen.getByRole("button", { name: "Save all as clips" }));
+    expect(opened(p.open).saved!.clips.map((c) => c.name)).toEqual(["Big idea", "Second"]);
+    expect(p.open).toHaveBeenCalledTimes(1);
+    cleanup();
+    show({ project: opened(p.open) });
+    await screen.findByText("Second");
+    expect((screen.getByRole("button", { name: "Save Big idea as a clip" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Edit Big idea as a clip" }).textContent).toBe("Edit");
   });
 
   it("offers the whole video back, and says when a moment's words are gone", async () => {
@@ -78,7 +97,7 @@ describe("the moments panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start at 0:15" }));
     find("w30 ");
     fireEvent.click(screen.getByRole("button", { name: "End at 0:30" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open Your moment 1 as a clip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Your moment 1 as a clip" }));
     await waitFor(() => expect(opened(p.open).sequence[0]).toMatchObject({ firstTokenId: lines[3]!.firstTokenId, lastTokenId: lines[6]!.lastTokenId }));
   });
 

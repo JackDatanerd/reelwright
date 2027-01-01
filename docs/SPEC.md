@@ -217,7 +217,14 @@ transcript and proposes up to twelve stretches that could stand alone, strongest
 title, a suggested hook and a reason. The order is shown as the model's opinion, never as a score or a
 prediction (13.15). The reply only names lines of the transcript; it cannot change the project. The
 person previews, moves the start or end a line at a time, or picks their own from a search of the
-transcript, and "Open as clip" puts that stretch alone on the timeline in one undo step, keeping cuts
-made inside it. One moment is on the timeline at a time: export it before opening the next.
+transcript, and the person keeps the ones wanted as saved clips (13.19), one at a time or all at once. Cuts
+made inside a stretch come with it.
+13.19 Saved clips (2027-01-01). A project holds up to 30 short videos besides the whole one. Each has
+its own lines, B-roll, sound effects and post text; words, caption style, brand, music and sound
+settings are shared, so a change to one of those reaches every clip. One timeline is on screen at a
+time and every editing tool works on it. The whole video is set aside unchanged while a clip is open.
+Clips are exported one at a time or all in a row from the open page; each keeps its own finished video,
+and removing a clip leaves its video. A Hook lab opening of a saved clip is applied with Use and then
+exported as the clip. Exports by an "Export all" that has not started stop if the page is closed.
 13.17 Not planned. Payments, collaboration, graph editor, extra workspaces, translation,
 stabilisation, video enhancement, the Share button.

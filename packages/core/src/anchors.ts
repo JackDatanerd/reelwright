@@ -74,7 +74,8 @@ const soundOf = (s: Sfx): string => s.builtin ?? s.assetId ?? "";
 
 /** `after` is `before` with one edit made. Returns `after` itself when nothing hung on a cut needs to change. */
 export function reconcileCuts(before: Project, after: Project): Project {
-  if (before === after) return after;
+  // Another timeline came on screen: nothing was edited, so there is nothing to carry over.
+  if (before === after || before.saved?.open !== after.saved?.open) return after;
   if (!after.sfx?.some((s) => s.anchor.on === "cut") && !after.sequence.some((c) => c.cutAt)) return after;
   const reader = (p: Project, read: typeof pieceEnds = pieceEnds) => {
     const index = indexOf(p);

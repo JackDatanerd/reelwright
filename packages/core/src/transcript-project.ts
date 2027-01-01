@@ -4,7 +4,8 @@ import { CoreError } from "./errors";
 import { DOCUMENT_LIMITS, documentAssetIds, fitsDocument } from "./document";
 import { buildTokens, clampWord, type BuildTokensOptions } from "./tokens";
 import { assertValidProject } from "./validate";
-import type { Project, Token } from "./types";
+import { fitSaved } from "./saved";
+import type { Project, Timeline, Token } from "./types";
 
 // Session 5: turning a transcript into project content.
 //
@@ -41,8 +42,9 @@ export function removeTranscript(p: Project, assetId: string): EditResult {
     const { cover: _c, ...rest } = p.publish;
     if (rest.title || rest.caption || rest.hashtags.length || rest.coverTitle) next.publish = rest; else delete next.publish;
   }
-  assertValidProject(next);
-  return { project: next, changed: true };
+  const fitted = fitSaved(next);
+  assertValidProject(fitted);
+  return { project: fitted, changed: true };
 }
 
 /**
@@ -63,8 +65,24 @@ export function withoutMissingAssets(p: Project, existing: ReadonlySet<string>):
       const { cover: _c, ...publish } = next.publish;
       next.publish = publish;
     }
+    if (next.saved) next = withoutStored(next, id);
   }
   return { project: next, removed: missing.length };
+}
+
+/** What hangs on one file in the stored timelines. */
+function withoutStored(p: Project, assetId: string): Project {
+  const strip = <T extends Timeline>(t: T): T => {
+    const out: T = { ...t, sequence: t.sequence.filter((c) => c.assetId !== assetId) };
+    const overlays = t.overlays?.filter((o) => o.assetId !== assetId);
+    if (overlays?.length) out.overlays = overlays; else delete out.overlays;
+    const sfx = t.sfx?.filter((s) => s.assetId !== assetId);
+    if (sfx?.length) out.sfx = sfx; else delete out.sfx;
+    if (t.publish?.cover?.assetId === assetId) { const { cover: _c, ...rest } = t.publish; out.publish = rest; }
+    return out;
+  };
+  const { clips, main } = p.saved!;
+  return fitSaved({ ...p, saved: { ...p.saved!, clips: clips.map(strip), ...(main ? { main: strip(main) } : {}) } });
 }
 
 /**
@@ -85,7 +103,11 @@ export function addTranscript(p: Project, assetId: string, tokens: readonly Toke
     if (rest.length) withTokens.excluded = rest;
     else delete withTokens.excluded;
   }
-  const next = createClip(withTokens, { id: clipIdForAsset(assetId), firstTokenId: tokens[0]!.id, lastTokenId: tokens[tokens.length - 1]!.id });
+  const line = { id: clipIdForAsset(assetId), firstTokenId: tokens[0]!.id, lastTokenId: tokens[tokens.length - 1]!.id };
+  // While a saved clip is open the new video's line joins the whole video, which is waiting, not the short clip.
+  const next: Project = withTokens.saved?.open !== undefined && withTokens.saved.main
+    ? { ...withTokens, version: withTokens.version + 1, saved: { ...withTokens.saved, main: { ...withTokens.saved.main, sequence: [...withTokens.saved.main.sequence.filter((c) => c.id !== line.id), { ...line, assetId, removed: [] }] } } }
+    : createClip(withTokens, line);
   if (verify) {
     assertValidProject(next);
     if (!fitsDocument(next)) return { project: p, changed: false, reason: SCRIPT_FULL };

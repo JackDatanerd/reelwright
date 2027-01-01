@@ -6,13 +6,14 @@ import { MUSIC_BOUNDS } from "./music";
 import { OTHER_RATIOS, RATIOS, isRatio } from "./ratio";
 import { BUILTIN_SFX, LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from "./sfx";
 import { parseBrand, isDamagedLogo } from "./brand";
+import { SAVED_LIMITS, fitSaved, isSavedId, savedAssetIds } from "./saved";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
 import { TEMPO_CHOICES, type TempoChoice } from "./beats";
 import { MAX_SPEAKER_CHARS, MAX_WORD_CHARS } from "./tokens";
-import type { AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, MusicSettings, Project, Publish, PublishCover, Token, Overlay, Sfx } from "./types";
+import type { SavedClip, SavedClips, Timeline, AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, MusicSettings, Project, Publish, PublishCover, Token, Overlay, Sfx } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
 // browser through the API with an optimistic version check, so it must be parsed as UNTRUSTED input:
@@ -294,7 +295,7 @@ export function scrub(v: unknown, depth: number): unknown {
 // A field added to one of these types must be added to its list here, or the build fails.
 type Keys<T> = Record<keyof Required<T>, true>;
 type Part<K extends keyof Project> = NonNullable<Project[K]>;
-const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true };
+const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true, saved: true };
 const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
@@ -314,6 +315,9 @@ type EachKey<T> = T extends unknown ? keyof T : never;
 const ANCHOR_KEYS: Record<EachKey<Sfx["anchor"]>, true> = { on: true, clipId: true, wordId: true, atMs: true };
 const PUBLISH_KEYS: Keys<Publish> = { title: true, caption: true, hashtags: true, cover: true, coverTitle: true };
 const COVER_KEYS: Keys<PublishCover> = { clipId: true, assetId: true, srcMs: true, card: true };
+const SAVED_KEYS: Keys<SavedClips> = { clips: true, open: true, main: true };
+const TIMELINE_KEYS: Keys<Timeline> = { sequence: true, overlays: true, sfx: true, publish: true };
+const SAVED_CLIP_KEYS: Keys<SavedClip> = { ...TIMELINE_KEYS, id: true, name: true };
 const BRAND_KEYS: Keys<Brand> = { colors: true, font: true, logo: true, endCard: true };
 const COLOR_KEYS: Keys<BrandColors> = { text: true, accent: true, outline: true, panel: true };
 const END_CARD_KEYS: Keys<BrandEndCard> = { lines: true, ms: true };
@@ -350,43 +354,110 @@ export function unknownFields(raw: unknown): string[] {
     choice(t.kind, ["word", "gap"], "tokens.kind");
     choice(t.break, ["force", "forbid"], "tokens.break");
   });
-  each(p.sequence, (raw) => {
-    const c = look(raw, CLIP_KEYS, "sequence.");
-    const fx = look(c.fx, FX_KEYS, "sequence.fx.");
-    // A word where there is only "on" or "off" today, or a named framing, is a choice this code does not have yet.
-    choice(fx.punch, [], "sequence.fx.punch");
-    choice(fx.punchOn, ["beat", "hit"], "sequence.fx.punchOn");
-    choice(fx.whip, [], "sequence.fx.whip");
-    choice(c.reframe, [], "sequence.reframe");
-    choice(fx.shake, ["beat", "hit"], "sequence.fx.shake");
-    choice(fx.flash, ["beat", "hit"], "sequence.fx.flash");
-    each(c.speed, (k) => look(k, SPEED_KEYS, "sequence.speed."));
-    each(c.followed, (r) => choice(r, RATIOS, "sequence.followed"));
-    keyList(c.reframe, "sequence.reframe.");
-    if (isRecord(c.reframeAt)) for (const framing of Object.values(look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt."))) {
-      choice(framing, ["fit"], "sequence.reframeAt");
-      keyList(framing, "sequence.reframeAt.");
-    }
-  });
   const music = look(p.music, MUSIC_KEYS, "music.");
   look(music.duck, DUCK_KEYS, "music.duck.");
   look(music.triggers, TRIGGER_KEYS, "music.triggers.");
   choice(music.tempo, TEMPO_CHOICES, "music.tempo");
   look(p.audio, AUDIO_KEYS, "audio.");
-  each(p.overlays, (raw) => {
-    const o = look(raw, OVERLAY_KEYS, "overlays.");
-    choice(o.fit, [], "overlays.fit");
-  });
-  each(p.sfx, (raw) => {
-    const x = look(raw, SFX_KEYS, "sfx.");
-    choice(x.builtin, BUILTIN_SFX, "sfx.builtin");
-    choice(look(x.anchor, ANCHOR_KEYS, "sfx.anchor.").on, ["cut", "beat", "start"], "sfx.anchor.on");
-  });
-  look(look(p.publish, PUBLISH_KEYS, "publish.").cover, COVER_KEYS, "publish.cover.");
+  const timeline = (t: Record<string, unknown>) => {
+    each(t.sequence, (raw) => {
+      const c = look(raw, CLIP_KEYS, "sequence.");
+      const fx = look(c.fx, FX_KEYS, "sequence.fx.");
+      // A word where there is only "on" or "off" today, or a named framing, is a choice this code does not have yet.
+      choice(fx.punch, [], "sequence.fx.punch");
+      choice(fx.punchOn, ["beat", "hit"], "sequence.fx.punchOn");
+      choice(fx.whip, [], "sequence.fx.whip");
+      choice(c.reframe, [], "sequence.reframe");
+      choice(fx.shake, ["beat", "hit"], "sequence.fx.shake");
+      choice(fx.flash, ["beat", "hit"], "sequence.fx.flash");
+      each(c.speed, (k) => look(k, SPEED_KEYS, "sequence.speed."));
+      each(c.followed, (r) => choice(r, RATIOS, "sequence.followed"));
+      keyList(c.reframe, "sequence.reframe.");
+      if (isRecord(c.reframeAt)) for (const framing of Object.values(look(c.reframeAt, Object.fromEntries(OTHER_RATIOS.map((r) => [r, true])), "sequence.reframeAt."))) {
+        choice(framing, ["fit"], "sequence.reframeAt");
+        keyList(framing, "sequence.reframeAt.");
+      }
+    });
+    each(t.overlays, (raw) => {
+      const o = look(raw, OVERLAY_KEYS, "overlays.");
+      choice(o.fit, [], "overlays.fit");
+    });
+    each(t.sfx, (raw) => {
+      const x = look(raw, SFX_KEYS, "sfx.");
+      choice(x.builtin, BUILTIN_SFX, "sfx.builtin");
+      choice(look(x.anchor, ANCHOR_KEYS, "sfx.anchor.").on, ["cut", "beat", "start"], "sfx.anchor.on");
+    });
+    look(look(t.publish, PUBLISH_KEYS, "publish.").cover, COVER_KEYS, "publish.cover.");
+  };
+  timeline(p);
+  const saved = look(p.saved, SAVED_KEYS, "saved.");
+  each(saved.clips, (raw) => timeline(look(raw, SAVED_CLIP_KEYS, "saved.clips.")));
+  timeline(look(saved.main, TIMELINE_KEYS, "saved.main."));
   const brand = look(p.brand, BRAND_KEYS, "brand.");
   look(brand.colors, COLOR_KEYS, "brand.colors.");
   look(brand.endCard, END_CARD_KEYS, "brand.endCard.");
   return [...out];
+}
+
+/** One stored timeline, checked field by field. Whether it fits the words is fitTimeline's business, not an error. */
+export function parseTimeline(raw: unknown, name: string): Timeline | string {
+  if (!isRecord(raw)) return `${name} is not an object`;
+  if (!Array.isArray(raw.sequence) || raw.sequence.length > DOCUMENT_LIMITS.maxClips) return `${name}.sequence is invalid`;
+  const sequence: Clip[] = [];
+  for (let i = 0; i < raw.sequence.length; i++) {
+    const c = parseClip(raw.sequence[i], i);
+    if (typeof c === "string") return `${name}.${c}`;
+    sequence.push(c);
+  }
+  const out: Timeline = { sequence };
+  if (raw.overlays !== undefined) {
+    if (!Array.isArray(raw.overlays) || raw.overlays.length > MAX_OVERLAYS) return `${name}.overlays are invalid`;
+    const overlays: Overlay[] = [];
+    for (let i = 0; i < raw.overlays.length; i++) {
+      const o = parseOverlay(raw.overlays[i], i);
+      if (typeof o === "string") return `${name}.${o}`;
+      overlays.push(o);
+    }
+    if (overlays.length) out.overlays = overlays;
+  }
+  if (raw.sfx !== undefined) {
+    if (!Array.isArray(raw.sfx) || raw.sfx.length > MAX_SFX) return `${name}.sfx are invalid`;
+    const sfx: Sfx[] = [];
+    for (let i = 0; i < raw.sfx.length; i++) {
+      const x = parseSfx(raw.sfx[i], i);
+      if (typeof x === "string") return `${name}.${x}`;
+      sfx.push(x);
+    }
+    if (sfx.length) out.sfx = sfx;
+  }
+  if (raw.publish !== undefined) {
+    const publish = parsePublish(raw.publish);
+    if (typeof publish === "string") return `${name}.${publish}`;
+    out.publish = publish;
+  }
+  return out;
+}
+
+export function parseSavedClip(raw: unknown, i: number): SavedClip | string {
+  const name = `saved.clips[${i}]`;
+  if (!isRecord(raw) || !isSavedId(raw.id) || typeof raw.name !== "string" || raw.name.length > SAVED_LIMITS.maxName) return `${name} is invalid`;
+  const t = parseTimeline(raw, name);
+  return typeof t === "string" ? t : { id: raw.id, name: raw.name, ...t };
+}
+
+function parseSaved(raw: unknown): SavedClips | string {
+  if (!isRecord(raw) || !Array.isArray(raw.clips) || raw.clips.length > SAVED_LIMITS.max) return "saved is invalid";
+  const clips: SavedClip[] = [];
+  for (let i = 0; i < raw.clips.length; i++) {
+    const c = parseSavedClip(raw.clips[i], i);
+    if (typeof c === "string") return c;
+    if (clips.some((x) => x.id === c.id)) return "saved.clips repeat an id";
+    clips.push(c);
+  }
+  if (raw.open === undefined) return raw.main === undefined ? { clips } : "saved.main without an open clip";
+  if (!clips.some((c) => c.id === raw.open)) return "saved.open names no clip";
+  const main = parseTimeline(raw.main, "saved.main");
+  return typeof main === "string" ? main : { clips, open: raw.open as string, main };
 }
 
 /** Why this project cannot be saved, or null. The very check the server runs. */
@@ -466,6 +537,12 @@ export function parseDocument(raw: unknown, maxBytes: number = DOCUMENT_LIMITS.m
     if (!Array.isArray(p.excluded) || p.excluded.length > DOCUMENT_LIMITS.maxExcluded || !p.excluded.every(isId)) return bad("excluded is invalid");
     if (p.excluded.length) project.excluded = [...new Set(p.excluded)];
   }
+  if (p.saved !== undefined) {
+    const saved = parseSaved(p.saved);
+    if (typeof saved === "string") return bad(saved);
+    if (saved.clips.length || saved.open !== undefined) project.saved = fitSaved({ ...project, saved }).saved!;
+    if (project.saved === undefined) delete project.saved;
+  }
   const issues = validateProject(project);
   if (issues.length > 0) return bad(`inconsistent project: ${issues[0]}`);
   if (documentBytes(project) > maxBytes) return bad("document_too_big");
@@ -484,5 +561,5 @@ export const overfills = (before: Project, after: Project): boolean => !fitsDocu
  * The database reads the same places (document_asset_ids, Section 1 migration): a new one must be added there too.
  */
 export function documentAssetIds(p: Project): string[] {
-  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : []), ...(p.publish?.cover ? [p.publish.cover.assetId] : []), ...(p.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : []))])];
+  return [...new Set([...p.tokens.map((t) => t.assetId), ...p.sequence.map((c) => c.assetId), ...(p.overlays ?? []).map((o) => o.assetId), ...(p.music ? [p.music.assetId] : []), ...(p.publish?.cover ? [p.publish.cover.assetId] : []), ...(p.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : [])), ...savedAssetIds(p)])];
 }

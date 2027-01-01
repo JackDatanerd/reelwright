@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, isSavedId, viewSaved, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
 import { dropVideo, planFor } from "./export";
@@ -873,8 +873,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     let expected: number | undefined;
     let ratio: Ratio = "9:16";
     let opening: OpeningChoice | null = null;
+    let clip: string | null = null;
     if (raw.trim() !== "") {
-      let body: { expectedVersion?: unknown; ratio?: unknown; opening?: unknown };
+      let body: { expectedVersion?: unknown; ratio?: unknown; opening?: unknown; clip?: unknown };
       try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
       if (typeof body !== "object" || body === null || Array.isArray(body)) return c.json({ error: "bad_request" }, 400);
       if (body.expectedVersion !== undefined) {
@@ -889,6 +890,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (body.opening !== undefined) {
         opening = parseOpeningChoice(body.opening);
         if (!opening) return c.json({ error: "bad_request" }, 400);
+      }
+      if (body.clip !== undefined) {
+        if (!isSavedId(body.clip) || opening) return c.json({ error: "bad_request" }, 400);
+        clip = body.clip;
       }
     }
     const project = await d.db.userProject(c.get("token"), projectId);
@@ -914,6 +919,16 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       toRender = checked.project;
       document = serializeDocument(toRender);
     }
+    // Exports of openings are told apart by kind only, so one made from a saved clip would take the whole video's place.
+    if (opening && parsed.project.saved?.open !== undefined) return c.json({ error: "opening_in_clip" }, 422);
+    // A saved clip is likewise cut out of the saved project here.
+    if (clip) {
+      const view = viewSaved(parsed.project, clip);
+      if (!view) return c.json({ error: "clip_unavailable" }, 422);
+      toRender = view;
+      document = serializeDocument(view);
+    }
+    const kind = opening ? opening.kind : clip ? `clip:${clip}` : null;
     const built = planFor(toRender, ratio);
     if (!built.ok) return c.json({ error: built.error }, 422);
     for (const id of planAssetIds(built.plan)) {
@@ -928,7 +943,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
     let created: ExportRow | null;
-    try { created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(opening ? { opening: opening.kind } : {}), spendId: spent, reserveBytes })); } catch (e) {
+    try { created = await refundOnError(d, spent, () => d.db.createExportIfNone({ projectId, ownerId: project.owner_id, docVersion: row.version, document, ratio, ...(kind ? { opening: kind } : {}), spendId: spent, reserveBytes })); } catch (e) {
       if (e instanceof StorageFull) return c.json({ error: "storage_quota" }, 403);
       throw e;
     }
@@ -937,8 +952,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       return c.json({ error: "already_running" }, 409);
     }
     await dispatch(d, { exportId: created.id });
-    // `opening` is echoed so a new web app can tell it is not talking to an older Worker, which would ignore it.
-    return c.json({ exportId: created.id, status: created.status, ...(opening ? { opening: opening.kind } : {}) }, 202);
+    // `opening` and `clip` are echoed so a new web app can tell it is not talking to an older Worker, which would ignore them.
+    return c.json({ exportId: created.id, status: created.status, ...(opening ? { opening: opening.kind } : {}), ...(clip ? { clip } : {}) }, 202);
   });
 
   app.get("/api/projects/:projectId/exports", async (c) => {
@@ -1050,17 +1065,23 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (e.files_removed_at) return c.json({ error: "files_removed" }, 410);
     const prefix = exportPrefix(e.owner_id, e.project_id, e.id);
     const ttl = LIMITS.playbackTtlSec;
-    const shape = `${e.opening ? `-${e.opening}-opening` : ""}${e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`}`;
+    const saved = e.opening?.startsWith("clip:") ? e.opening.slice(5) : null;
+    const shape = `${e.opening && !saved ? `-${e.opening}-opening` : ""}${e.ratio === "9:16" ? "" : `-${e.ratio.replace(":", "x")}`}`;
     // Session 26: a fingerprint of what THIS video shows, so the browser can tell whether the project's picture or sound
     // has changed since (editing the post text has not). The snapshot is read with the service role, after the owner check above.
     const madeFrom = async (): Promise<string | null> => {
-      if (e.opening) return null;
+      if (e.opening && !saved) return null;
       const row = await d.db.getExport(exportId);
       const parsed = row ? parseDocument(row.document) : null;
       return parsed?.ok ? renderKey(parsed.project, isRatio(e.ratio) ? e.ratio : "9:16") || null : null;
     };
     // Named after the project, so that videos from different projects can be told apart once saved.
-    const stem = `${fileStem((await d.db.userProject(c.get("token"), e.project_id).catch(() => null))?.name)}${shape}`;
+    // A saved clip's file carries the clip's name as it is now; a removed one, its id.
+    const clipName = saved ? await d.db.userDocument(c.get("token"), e.project_id).then((row) => {
+      const doc = row ? parseDocument(row.document) : null;
+      return (doc?.ok ? doc.project.saved?.clips.find((x) => x.id === saved)?.name : undefined) ?? saved;
+    }).catch(() => saved) : null;
+    const stem = `${fileStem((await d.db.userProject(c.get("token"), e.project_id).catch(() => null))?.name)}${clipName ? `-${fileStem(clipName)}` : ""}${shape}`;
     const [videoUrl, srtUrl, vttUrl, loudBytes, key] = await Promise.all([
       d.storage.presignGet(keys.exportVideo(prefix), ttl, `${stem}.mp4`),
       d.storage.presignGet(keys.exportSrt(prefix), ttl, `${stem}.srt`),
@@ -1223,7 +1244,10 @@ function sameJson(a: unknown, b: unknown): boolean {
 
 /** The project without an asset's leftover words; "in_use" if the asset is on screen or heard; null if it is not named. */
 function withoutAsset(p: Project, assetId: string): Project | "in_use" | null {
-  if (p.music?.assetId === assetId || p.sequence.some((x) => x.assetId === assetId) || (p.overlays ?? []).some((x) => x.assetId === assetId) || (p.sfx ?? []).some((x) => x.assetId === assetId)) return "in_use";
+  if (p.music?.assetId === assetId) return "in_use";
+  // On screen or in any stored clip.
+  const timelines = [p, ...(p.saved?.clips ?? []), ...(p.saved?.main ? [p.saved.main] : [])];
+  if (timelines.some((t) => t.sequence.some((x) => x.assetId === assetId) || (t.overlays ?? []).some((x) => x.assetId === assetId) || (t.sfx ?? []).some((x) => x.assetId === assetId))) return "in_use";
   if (!documentAssetIds(p).includes(assetId)) return null;
   const next: Project = { ...p, tokens: p.tokens.filter((t) => t.assetId !== assetId), version: p.version + 1 };
   // A cover picked from this video points at nothing now: every line that showed it is gone.

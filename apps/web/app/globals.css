@@ -150,6 +150,9 @@ details.help summary { cursor: pointer; color: var(--fg-muted); }
 .left .row { margin-bottom: var(--space-2); }
 .left .row button { font-size: var(--text-sm); padding: 4px 10px; }
 .left .cleanup { margin-bottom: var(--space-3); }
+.moments .field { display: grid; gap: var(--space-1); margin-bottom: var(--space-2); font-size: var(--text-sm); }
+.moment { display: grid; gap: var(--space-1); min-width: 0; font-size: var(--text-sm); }
+.moment-edge { overflow-wrap: anywhere; }
 .left .script { margin-top: var(--space-3); }
 
 /* Session 13: the music lane under the clip strip */

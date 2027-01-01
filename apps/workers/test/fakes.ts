@@ -1,5 +1,5 @@
 import { StorageFull } from "../src/env";
-import type { AssetRow, NewAsset, CommandLog, Db, Deps, DocumentBackupRow, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
+import type { AssetRow, NewAsset, CommandLog, MomentsRow, Db, Deps, DocumentBackupRow, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, Pending } from "@reelwright/media";
 import { LIMITS, TRANSIENT_JOB_ERRORS } from "@reelwright/media";
 import type { TranscribeRequest, TranscriptResult } from "@reelwright/core";
@@ -41,6 +41,7 @@ export function makeWorld() {
   const uidOf = (token: string) => (token.startsWith("tok-") ? token.slice(4) : null);
 
   const commandLog: Array<CommandLog & { id: string; created_at: string }> = [];
+  const moments: MomentsRow[] = [];
   const consents = new Set<string>();
   const postResults: PostResultRow[] = [];
   const spends: { id: string; owner: string; kind: string; amount: number }[] = [];
@@ -81,6 +82,8 @@ export function makeWorld() {
     async deletePostResult(owner, rid) { const i = postResults.findIndex((r) => r.id === rid && r.owner_id === owner); if (i >= 0) postResults.splice(i, 1); },
     async addCommandLog(a, createdAt) { const row = { ...a, id: id(), created_at: createdAt }; commandLog.push(row); return row.id; },
     async updateCommandLog(rowId, patch) { Object.assign(commandLog.find((x) => x.id === rowId)!, patch); },
+    async saveMoments(row) { const i = moments.findIndex((x) => x.asset_id === row.asset_id); if (i >= 0) moments.splice(i, 1); moments.unshift(structuredClone(row)); },
+    async projectMoments(pid) { return moments.filter((x) => x.project_id === pid); },
     async commandCountSince(owner, kind, since) { return commandLog.filter((x) => x.owner_id === owner && x.kind === kind && x.created_at >= since && x.outcome !== "limit" && x.outcome !== "unavailable").length; },
     // Stand-in for row-level security: the user token decides which rows exist.
     async userProject(token, pid) { const u = uidOf(token); return projects.find((p) => p.id === pid && p.owner_id === u) ?? null; },
@@ -314,9 +317,10 @@ export function makeWorld() {
     },
     transcriber: { transcribe: (r) => { transcribeCalls.push(r); return transcribeImpl(r); } },
     planner: null,
+    momentsPlanner: null,
   };
   return {
-    consents, postResults, commandLog, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, setAside, reads, writes, transcribeCalls,
+    consents, postResults, commandLog, moments, deps, projects, assets, jobs, queue, objects, blobs, deleted, signed, runs, transcripts, documents, backups, setAside, reads, writes, transcribeCalls,
     costs, arrivals, multiparts, exportRows, exportRuns, faceRuns, addAsset, spends, stale, deletions, listed, claimed, cursors, deletedUsers, prunes, etags, stopped,
     setFaceRunner: (f: typeof faceRunner) => { faceRunner = f; },
     setRunner: (f: typeof runner) => { runner = f; },

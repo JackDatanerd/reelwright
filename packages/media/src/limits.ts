@@ -2,6 +2,7 @@
 export const LIMITS = {
   maxUploadBytes: 5 * 1024 * 1024 * 1024, // 5 GB per clip
   maxDurationSec: 2 * 60 * 60, // 2 hours: a long recording to cut clips from
+  maxMomentSearchesPerDay: 20,
   maxUserStorageBytes: 20 * 1024 * 1024 * 1024, // 20 GB per user
   maxAssetsPerProject: 50,
   maxProjectsPerUser: 100,

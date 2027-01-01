@@ -1,5 +1,5 @@
 import { LIMITS } from "@reelwright/media";
-import { StorageFull, type AssetRow, type Db, type DocumentBackupRow, SetAsideRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
+import { StorageFull, type AssetRow, type Db, type DocumentBackupRow, SetAsideRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type MomentsRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
 
 /** What create_export and requeue_export answer. */
 const exportOutcome = (r: unknown): ExportRow | null => {
@@ -264,6 +264,15 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       const r = await fetchImpl(rest(`command_log?owner_id=eq.${enc(ownerId)}&kind=eq.${kind}&created_at=gte.${enc(since)}&outcome=not.in.(limit,unavailable)&select=id&limit=1000`), { headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);
       return ((await r.json()) as unknown[]).length;
+    },
+    async saveMoments(row, createdAt) {
+      const r = await fetchImpl(rest("moments?on_conflict=asset_id"), { method: "POST", headers: { ...svc, prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ ...row, created_at: createdAt }) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+    },
+    async projectMoments(projectId) {
+      const r = await fetchImpl(rest(`moments?project_id=eq.${enc(projectId)}&select=asset_id,owner_id,project_id,length,items&order=created_at.desc&limit=100`), { headers: svc });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+      return (await r.json()) as MomentsRow[];
     },
     // ---- Session 29 ----
     async userResultConsent(token) {

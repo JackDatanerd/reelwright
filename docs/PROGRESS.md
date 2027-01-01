@@ -1,3 +1,27 @@
+# Moment finding (repurposing, stage 3) — SPEC 13.18
+
+A "Find moments" panel in the Script column: length (15-45 s, 30-90 s, 1-3 min), an optional "what are you looking
+for", up to 12 suggestions with title, hook and reason, preview, start/end moved a line at a time, "Open as clip",
+"Back to the whole video", and picking your own start and end from a transcript search.
+
+- `packages/core/src/moments.ts`: transcript lines, prompt, reply checking, `openMoment`.
+- API: `POST`/`GET /api/projects/:id/moments`. 20 searches a person a day, logged in `command_log` like commands.
+- New migration `20270119000100_moments.sql`. Optional setting `MOMENTS_MODEL` (GitHub variable
+  `STAGING_MOMENTS_MODEL`); without it the command bar's model is used. `claude-sonnet-5-6` added to the price list
+  (read from the provider's pricing page on 2027-01-01).
+
+Verified here: core, media, workers, database (PGlite), web and the browser tests against the fake backend.
+
+NOT verified: any real model's choice of moments (every test uses a made-up reply), so quality is unknown; a real
+hour-long transcript through a real provider; how long that takes on Cloudflare; the migration on real Supabase.
+
+Limits: one moment on the timeline at a time. Opening one replaces the timeline, including lines from other videos,
+B-roll and sound effects tied to cuts (Undo brings them back). Cuts made outside the moment are not carried to the
+next one opened.
+
+Your checks: run the migration; set `STAGING_MOMENTS_MODEL`; deploy; on a real recording, search, open one, reframe,
+export. Judge the suggestions against what you would have picked yourself.
+
 # Staging check brought up to date
 
 No migration, no app code. Only `apps/workers/scripts/e2e-staging.ts` changed.

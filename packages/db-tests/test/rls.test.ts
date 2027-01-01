@@ -357,6 +357,20 @@ describe("Session 25 migration: command log", () => {
   });
 });
 
+describe("moments migration", () => {
+  it("is written by the Worker only, logs the search, and goes with its video", async () => {
+    const pid = (await rows(A, "authenticated", "insert into public.projects (name) values ('m') returning id"))[0]!.id as string;
+    const asset = (await rows(null, "service_role", `insert into public.assets (project_id, owner_id, filename, ext, content_type, size_bytes, status) values ('${pid}', '${A}', 'a.mp4', 'mp4', 'video/mp4', 1, 'ready') returning id`))[0]!.id as string;
+    await as(null, "service_role", `insert into public.command_log (owner_id, project_id, kind, provider, model, outcome) values ('${A}', '${pid}', 'moments', 'anthropic', 'm', 'ok')`);
+    await as(null, "service_role", `insert into public.moments (asset_id, owner_id, project_id, length, items) values ('${asset}', '${A}', '${pid}', 'medium', '[]')`);
+    await expect(as(null, "service_role", `update public.moments set length = 'huge'`)).rejects.toThrow(/check/);
+    await expect(as(A, "authenticated", "select * from public.moments")).rejects.toThrow(/permission denied/);
+    await expect(as(A, "authenticated", "delete from public.moments")).rejects.toThrow(/permission denied/);
+    await as(null, "service_role", `delete from public.assets where id = '${asset}'`);
+    expect((await db.query("select count(*)::int as n from public.moments")).rows[0]).toEqual({ n: 0 });
+  });
+});
+
 describe("Session 29 migration: post results", () => {
   let project = "", exportId = "";
   const insert = (owner: string) => `insert into public.post_results (owner_id, project_id, export_id, platform, render_key, posted_on, views, avg_watch_ms, features)

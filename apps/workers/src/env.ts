@@ -20,6 +20,8 @@ export interface Env {
   PLANNER_PROVIDER?: string;
   PLANNER_MODEL?: string;
   PLANNER_API_KEY?: string; // secret
+  /** A stronger model of the same provider for finding moments. Absent: PLANNER_MODEL does it. */
+  MOMENTS_MODEL?: string;
   /** Requests per caller address (wrangler "ratelimits"). Absent in local runs: nothing is limited. */
   RATE_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> };
 }
@@ -59,12 +61,16 @@ export interface Deps {
   transcriber: Transcriber;
   /** Session 25: the command bar's model; null until the owner has chosen one. */
   planner: Planner | null;
+  /** The model that finds moments: MOMENTS_MODEL when set, otherwise the planner. */
+  momentsPlanner: Planner | null;
 }
 
 export type CommandOutcomeCode = "pending" | "ok" | "refused" | "bad_output" | "provider_error" | "limit" | "timeout" | "unavailable";
 /** Session 25: one row per command-bar request, for cost and the daily limit. No command text is stored. */
+export interface MomentsRow { asset_id: string; owner_id: string; project_id: string; length: string; items: unknown[] }
+
 export interface CommandLog {
-  owner_id: string; project_id: string; kind: "command" | "voice"; provider: string; model: string; outcome: CommandOutcomeCode;
+  owner_id: string; project_id: string; kind: "command" | "voice" | "moments"; provider: string; model: string; outcome: CommandOutcomeCode;
   input_tokens: number | null; output_tokens: number | null; audio_ms: number | null; cost_usd: number | null;
 }
 
@@ -249,6 +255,10 @@ export interface Db {
   updateCommandLog(id: string, patch: Partial<CommandLog>): Promise<void>;
   /** Requests of this user since a time, not counting those refused for the limit or never served by the provider. */
   commandCountSince(ownerId: string, kind: CommandLog["kind"], since: string): Promise<number>;
+
+  // Moment finding. Service role; the caller has checked ownership.
+  saveMoments(row: MomentsRow, createdAt: string): Promise<void>;
+  projectMoments(projectId: string): Promise<MomentsRow[]>;
 
   // Session 29. Reads with the USER's token; writes as the service role, after the caller has checked ownership.
   userResultConsent(token: string): Promise<boolean>;

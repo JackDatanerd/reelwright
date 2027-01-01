@@ -24,6 +24,7 @@ import { SetAside } from "./set-aside";
 import { PostScreen } from "./post-screen";
 import { exportIsStale } from "../../lib/publish";
 import { CommandBar } from "./command-bar";
+import { MomentsPanel } from "./moments-panel";
 import { EffectsPanel, type FxChange } from "./effects-panel";
 import { SpeedPanel } from "./speed-panel";
 import { BrandPanel } from "./brand-panel";
@@ -1253,6 +1254,20 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setNote(after === history ? "Those changes cancel each other out, so nothing changed." : `Applied ${count} ${count === 1 ? "change" : "changes"}. Undo takes ${count === 1 ? "it" : "them all"} back.`);
     setHistory(after);
   };
+  /** A moment from a long recording, alone on the timeline. Preview shows it without saving; opening is one Undo step. */
+  const previewMoment = (next: Project | null) => {
+    if (!next || !project) { if (preview?.id === "moment") stopPreview(); return; }
+    player.pause(); setPick(null); setRaw(null);
+    setPreview({ id: "moment", of: project, project: next });
+    afterSegments.current = () => void player.seek(0).then(() => player.play());
+  };
+  const openMomentClip = (next: Project, done: string) => {
+    if (!history) return;
+    player.pause(); setPreview(null); setPick(null); setRaw(null); setMsg("");
+    setHistory(commit(history, { ...next, version: history.present.version + 1 }));
+    setNote(done);
+    afterSegments.current = () => void player.seek(0);
+  };
   const previewKind = previewing?.id.startsWith("opening:") ? (previewing.id.slice(8) as OpeningKind) : null;
 
   /** A word edit, optionally followed by a caption split or join where the text cursor was. */
@@ -1519,6 +1534,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   <DraftCard report={draftInfo.report} note={draftInfo.note} hook={hook} canUndoDraft={!!draftInfo.result && history.present === draftInfo.result} disabled={!!raw || !!previewing}
                     hookProblem={draftInfo.problem} onUndoDraft={undoDraft} onAcceptHook={useHook} onRejectHook={rejectHook} onDismiss={() => setDraftInfo(null)} />
                 )}
+                <MomentsPanel projectId={projectId} project={history.present} videos={videos} saved={save === "saved"} disabled={!!raw || (!!previewing && previewing.id !== "moment")} previewing={previewing?.id === "moment"}
+                  preview={previewMoment} open={openMomentClip} useTitle={(title) => { changePublish({ title }); setNote("Set as the post title (see Post)."); }} />
                 <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip} actions={phone ? lineActions : undefined}
                   word={scriptWord} />
@@ -1550,6 +1567,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
               <span><strong>Previewing “{OPENING_NAME[previewKind]}”.</strong> Not saved.</span>
               <button onClick={() => useOpening(previewKind, previewing!.project)}>Use this opening</button>
               <button className="secondary" onClick={() => { stopPreview(); setLabOpen(true); }}>Back to the Hook lab</button>
+              <button className="secondary" onClick={stopPreview}>Stop previewing</button>
+            </div>
+          )}
+          {previewing?.id === "moment" && (
+            <div className="row preview-bar" role="status" data-testid="moment-preview">
+              <span><strong>Previewing a moment.</strong> Not saved.</span>
               <button className="secondary" onClick={stopPreview}>Stop previewing</button>
             </div>
           )}

@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
 import { dropVideo, planFor } from "./export";
@@ -640,10 +640,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     return { input_tokens: input, output_tokens: output, cost_usd: price ? planCostUsd(price, input, output) : null };
   };
   /** Writes the log row first, then counts, so that requests sent together cannot slip past the daily limit. */
-  async function startCommand(d: Deps, entry: Omit<CommandLog, "outcome" | "input_tokens" | "output_tokens" | "audio_ms" | "cost_usd">): Promise<string | null> {
+  async function startCommand(d: Deps, entry: Omit<CommandLog, "outcome" | "input_tokens" | "output_tokens" | "audio_ms" | "cost_usd">, perDay: number = LIMITS.maxCommandsPerDay): Promise<string | null> {
     const now = d.now();
     const id = await d.db.addCommandLog({ ...entry, outcome: "pending", input_tokens: null, output_tokens: null, audio_ms: null, cost_usd: null }, new Date(now).toISOString());
-    if ((await d.db.commandCountSince(entry.owner_id, entry.kind, new Date(now - 86_400_000).toISOString())) <= LIMITS.maxCommandsPerDay) return id;
+    if ((await d.db.commandCountSince(entry.owner_id, entry.kind, new Date(now - 86_400_000).toISOString())) <= perDay) return id;
     await d.db.updateCommandLog(id, { outcome: "limit" });
     return null;
   }
@@ -651,6 +651,90 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
   const finishCommand = async (d: Deps, id: string, patch: Partial<CommandLog>) => {
     try { await d.db.updateCommandLog(id, patch); } catch (e) { console.error("command log", e instanceof Error ? e.message : "unknown"); }
   };
+
+  /** Closes the log row of a model call that gave no reply, and says what to tell the person. */
+  async function plannerFailed(d: Deps, id: string, planner: Planner, prompt: PlanRequest, e: unknown) {
+    // Only the code and status: a provider's error body can repeat the script.
+    console.error("planner", e instanceof PlannerError ? `${e.code} ${e.status ?? ""}` : "unknown");
+    const failed = e instanceof PlannerError ? e : null;
+    // Billed, or possibly billed, with no count from the provider: the input is estimated at four characters a token.
+    const estimate = () => costOf(planner, Math.ceil((prompt.system.length + prompt.user.length) / 4), 0);
+    if (failed?.code === "timeout") {
+      await finishCommand(d, id, { outcome: "timeout", ...estimate() });
+      return { code: "planner_timeout", status: 504 } as const;
+    }
+    if (failed?.code === "lost" || (failed?.code === "bad_response" && !failed.usage)) {
+      await finishCommand(d, id, { outcome: "provider_error", ...estimate() });
+      return { code: "planner_lost", status: 502 } as const;
+    }
+    const keyRefused = failed?.status === 401 || failed?.status === 402 || failed?.status === 403 || failed?.reason === "quota";
+    // Any other refusal of the request itself is the setup (a model name, a setting): nothing was done or billed.
+    const misSet = !keyRefused && failed?.code === "http" && failed.status !== undefined && failed.status < 500 && ![408, 425, 429].includes(failed.status);
+    const unserved = keyRefused || misSet || failed?.code === "network" || (failed?.status !== undefined && (failed.status === 429 || failed.status >= 500));
+    await finishCommand(d, id, { outcome: unserved ? "unavailable" : "provider_error", ...(failed?.usage ? costOf(planner, failed.usage.inputTokens, failed.usage.outputTokens) : {}) });
+    return { code: keyRefused ? "planner_auth" : misSet ? "planner_setup" : "planner_unavailable", status: 502 } as const;
+  }
+
+  // The parts of a long recording that could stand alone. The model only reads; nothing in the project changes here.
+  app.post("/api/projects/:projectId/moments", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const raw = await readLimited(c.req.raw, 4096);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 400);
+    let body: { assetId?: unknown; length?: unknown; focus?: unknown } | null;
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    const assetId = typeof body?.assetId === "string" ? body.assetId : "";
+    const length = body?.length;
+    const focus = typeof body?.focus === "string" ? body.focus.trim() : "";
+    if (!isUuid(assetId) || !isMomentLength(length) || focus.length > MOMENT_LIMITS.maxFocus) return c.json({ error: "bad_request" }, 400);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    if (!d.momentsPlanner) return c.json({ error: "moments_not_configured" }, 503);
+    const row = await d.db.userDocument(c.get("token"), projectId);
+    if (!row || row.owner_id !== c.get("userId")) return c.json({ error: "no_script" }, 409);
+    const parsed = parseDocument(row.document);
+    if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
+    const lines = transcriptLines(parsed.project, assetId);
+    if (lines.length === 0) return c.json({ error: "no_script" }, 409);
+    if (lines.reduce((n, l) => n + l.text.split(" ").length, 0) > MOMENT_LIMITS.maxWords) return c.json({ error: "script_too_long" }, 422);
+
+    const planner = d.momentsPlanner;
+    const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "moments", provider: planner.provider, model: planner.model }, LIMITS.maxMomentSearchesPerDay);
+    if (!id) return c.json({ error: "moments_limit" }, 429);
+    // An hour of talk is read in one go, which takes far longer than a command and answers at greater length.
+    const prompt: PlanRequest = { ...momentsPrompt(lines, length, focus), maxOutputTokens: 16_000, effort: "medium", timeoutMs: MOMENTS_TIMEOUT_MS };
+    let reply;
+    try { reply = await planner.plan(prompt); } catch (e) {
+      const { code, status } = await plannerFailed(d, id, planner, prompt, e);
+      return c.json({ error: code }, status);
+    }
+    const usage = costOf(planner, reply.inputTokens, reply.outputTokens);
+    if (reply.stopped) {
+      await finishCommand(d, id, { ...usage, outcome: "bad_output" });
+      return c.json({ error: reply.stopped === "length" ? "moments_cut_off" : "moments_refused" }, 422);
+    }
+    const items = parseMoments(reply.text, lines, length);
+    await finishCommand(d, id, { ...usage, outcome: !items ? "bad_output" : items.length ? "ok" : "refused" });
+    if (!items) return c.json({ error: "bad_moments" }, 422);
+    // Saved so a reload does not mean paying again. A failed save must not lose the answer that was just paid for.
+    let saved = true;
+    try { await d.db.saveMoments({ asset_id: assetId, owner_id: project.owner_id, project_id: projectId, length, items }, new Date(d.now()).toISOString()); } catch (e) {
+      saved = false;
+      console.error("moments save", e instanceof Error ? e.message : "unknown");
+    }
+    return c.json({ assetId, length, items, saved });
+  });
+
+  app.get("/api/projects/:projectId/moments", async (c) => {
+    const d = getDeps();
+    const projectId = c.req.param("projectId");
+    if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
+    const project = await d.db.userProject(c.get("token"), projectId);
+    if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
+    const rows = await d.db.projectMoments(projectId);
+    return c.json({ searches: rows.map((r) => ({ assetId: r.asset_id, length: r.length, items: r.items })) });
+  });
 
   // A sentence becomes a list of operations. Nothing is changed here: the browser shows them for review and applies them.
   app.post("/api/projects/:projectId/command", async (c) => {
@@ -678,28 +762,11 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const planner = d.planner;
     const id = await startCommand(d, { owner_id: project.owner_id, project_id: projectId, kind: "command", provider: planner.provider, model: planner.model });
     if (!id) return c.json({ error: "command_limit" }, 429);
-    let reply;
     const prompt = commandPrompt(command, context.context);
+    let reply;
     try { reply = await planner.plan(prompt); } catch (e) {
-      // Only the code and status: a provider's error body can repeat the script.
-      console.error("planner", e instanceof PlannerError ? `${e.code} ${e.status ?? ""}` : "unknown");
-      const failed = e instanceof PlannerError ? e : null;
-      // Billed, or possibly billed, with no count from the provider: the input is estimated at four characters a token.
-      const estimate = () => costOf(planner, Math.ceil((prompt.system.length + prompt.user.length) / 4), 0);
-      if (failed?.code === "timeout") {
-        await finishCommand(d, id, { outcome: "timeout", ...estimate() });
-        return c.json({ error: "planner_timeout" }, 504);
-      }
-      if (failed?.code === "lost" || (failed?.code === "bad_response" && !failed.usage)) {
-        await finishCommand(d, id, { outcome: "provider_error", ...estimate() });
-        return c.json({ error: "planner_lost" }, 502);
-      }
-      const keyRefused = failed?.status === 401 || failed?.status === 402 || failed?.status === 403 || failed?.reason === "quota";
-      // Any other refusal of the request itself is the setup (a model name, a setting): nothing was done or billed.
-      const misSet = !keyRefused && failed?.code === "http" && failed.status !== undefined && failed.status < 500 && ![408, 425, 429].includes(failed.status);
-      const unserved = keyRefused || misSet || failed?.code === "network" || (failed?.status !== undefined && (failed.status === 429 || failed.status >= 500));
-      await finishCommand(d, id, { outcome: unserved ? "unavailable" : "provider_error", ...(failed?.usage ? costOf(planner, failed.usage.inputTokens, failed.usage.outputTokens) : {}) });
-      return c.json({ error: keyRefused ? "planner_auth" : misSet ? "planner_setup" : "planner_unavailable" }, 502);
+      const { code, status } = await plannerFailed(d, id, planner, prompt, e);
+      return c.json({ error: code }, status);
     }
     const usage = costOf(planner, reply.inputTokens, reply.outputTokens);
     if (reply.stopped) {
@@ -1110,6 +1177,7 @@ async function refundOnError<T>(d: Deps, spent: string, work: () => Promise<T>):
 }
 
 /** A spoken command has a person waiting on it. */
+const MOMENTS_TIMEOUT_MS = 150_000;
 const VOICE_TIMEOUT_MS = 45_000;
 /** What a minute of speech adds to a saved project, a little above what was measured (about 33 KB). */
 const TRANSCRIPT_BYTES_PER_MINUTE = 35_000;

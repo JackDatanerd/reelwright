@@ -183,7 +183,7 @@ Why no publishing (TikTok developer docs, read 2026-12-26): Direct Post rules li
 uploads to the owner's own accounts as not acceptable; app review rules say apps must not be for
 private or personal use; without the audit every Direct Post is private.
 13.13 Brand (built in Session 27). Project.brand? holds four optional colours (text,
-accent, outline, panel), one of the eight bundled fonts, a logo (PNG data URL, 512 px
+accent, outline, panel), one of the bundled fonts, a logo (PNG data URL, 512 px
 and about 100 KB at most, inside the document) and an end card (up to two lines, 1 to
 5 s). Colours and font override the chosen template; unset parts stay the template's.
 Panel colours the end card and the box of templates that have one. The logo is on the
@@ -212,5 +212,12 @@ Scopes, Loop beat, preview speed buttons: yes. TikTok first. Dark and light them
 Name: Reelwright. Still open [O]: the command-bar provider (13.11, decided by the test);
 the Share button (nothing defined; a private review link for feedback would need a
 cross-user access rule, so it waits until I say what it is for).
+13.18 Moments (2027-01-01). For long recordings. A language model reads one video's whole
+transcript and proposes up to twelve stretches that could stand alone, strongest first, each with a
+title, a suggested hook and a reason. The order is shown as the model's opinion, never as a score or a
+prediction (13.15). The reply only names lines of the transcript; it cannot change the project. The
+person previews, moves the start or end a line at a time, or picks their own from a search of the
+transcript, and "Open as clip" puts that stretch alone on the timeline in one undo step, keeping cuts
+made inside it. One moment is on the timeline at a time: export it before opening the next.
 13.17 Not planned. Payments, collaboration, graph editor, extra workspaces, translation,
 stabilisation, video enhancement, the Share button.

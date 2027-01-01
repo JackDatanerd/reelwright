@@ -53,6 +53,9 @@ export function checkDeployEnv(env: Env): string[] {
   // A model without a listed price is not used, and the command bar would only say it is not set up.
   const models = PLANNER_MODELS.filter((m) => m.provider === provider).map((m) => m.model);
   if (models.length && env.STAGING_PLANNER_MODEL && !models.includes(env.STAGING_PLANNER_MODEL.trim())) out.push(`STAGING_PLANNER_MODEL must be one of ${models.join(", ")} for that provider`);
+  // Optional. A name with no listed price would quietly fall back to the command bar's model.
+  const moments = env.STAGING_MOMENTS_MODEL?.trim();
+  if (moments && !models.includes(moments)) out.push(models.length ? `STAGING_MOMENTS_MODEL must be one of ${models.join(", ")} for that provider` : "STAGING_MOMENTS_MODEL needs the command bar's settings too");
   return out;
 }
 

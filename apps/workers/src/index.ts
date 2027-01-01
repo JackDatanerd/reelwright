@@ -1,6 +1,6 @@
 import { isExportMessage, type QueueMessage } from "@reelwright/media";
 import { ScribeV3Transcriber } from "@reelwright/core";
-import { plannerFor } from "./planner";
+import { momentsPlannerFor, plannerFor } from "./planner";
 import { createApi } from "./api";
 import { handleJob } from "./consumer";
 import { handleExport } from "./export";
@@ -27,6 +27,7 @@ function depsFor(env: Env): Deps {
     removeOrphans: env.ORPHAN_CLEANUP === "delete",
     transcriber: new ScribeV3Transcriber({ apiKey: env.ELEVENLABS_API_KEY, timeoutMs: 12 * 60 * 1000 }),
     planner: plannerFor(env),
+    momentsPlanner: momentsPlannerFor(env),
   };
 }
 

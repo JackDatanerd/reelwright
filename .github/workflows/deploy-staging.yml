@@ -33,6 +33,7 @@ jobs:
       STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL }}
       STAGING_PLANNER_PROVIDER: ${{ vars.STAGING_PLANNER_PROVIDER }}
       STAGING_PLANNER_MODEL: ${{ vars.STAGING_PLANNER_MODEL }}
+      STAGING_MOMENTS_MODEL: ${{ vars.STAGING_MOMENTS_MODEL }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -80,6 +81,7 @@ jobs:
             --var R2_BUCKET_NAME:"reelwright-staging" \
             --var PLANNER_PROVIDER:"$STAGING_PLANNER_PROVIDER" \
             --var PLANNER_MODEL:"$STAGING_PLANNER_MODEL" \
+            --var MOMENTS_MODEL:"$STAGING_MOMENTS_MODEL" \
             --var ALLOWED_ORIGINS:"$STAGING_WEB_URL"
 
       - name: Build and deploy web

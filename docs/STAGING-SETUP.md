@@ -78,6 +78,7 @@ but it cannot see a migration that only changes rules (policies, grants, limits)
    - `20270116000100_background_jobs_round4.sql` (run it **before** deploying: without it a clip that fails with the new `unavailable` code loses its file)
    - `20270117000100_storage_round4.sql` (run it **before** deploying the API Worker: it writes a new column when an upload begins)
    - `20270118000100_sound_tracks_and_mkv.sql` (run it **before** deploying: the new Worker reads and writes these columns, and MKV uploads are refused without it)
+   - `20270119000100_moments.sql` (run it **before** deploying: finding moments needs it, and the deploy check stops without it)
 3. Authentication > URL configuration: Site URL = your staging web URL (see step 4), and add the same URL to Redirect URLs.
 4. Authentication > Providers: Email is on. The built-in email sender has a very low hourly limit; for more than a couple of sign-ins configure custom SMTP. The e2e script does not send email.
 5. Project settings > API Keys: copy the project URL, the **publishable** key (`sb_publishable_...`) and a **secret** key (`sb_secret_...`). Older projects may show `anon` and `service_role` instead, which also work, but Supabase is retiring them. The publishable key goes in the `..._ANON_KEY` settings below and the secret key in `..._SERVICE_ROLE_KEY`; the secret one goes only into GitHub secrets.
@@ -162,3 +163,7 @@ Until these three are set, the command bar says it is not set up. Choose them af
 In the GitHub "staging" environment: variables `STAGING_PLANNER_PROVIDER` (`anthropic`, `openai` or `google`) and
 `STAGING_PLANNER_MODEL` (a model listed in `packages/core/src/planner-models.ts`), and the secret `STAGING_PLANNER_API_KEY`.
 For Google use a paid key: the unpaid tier's data is used by Google and may be read by people.
+
+Finding moments in long recordings uses the same provider and key. Optional variable `STAGING_MOMENTS_MODEL` picks a
+stronger model for it; without it, `STAGING_PLANNER_MODEL` is used. With Anthropic, `claude-sonnet-5-6` is the better
+choice: an hour of talk costs roughly US$0.05 to 0.10 a search at the list price, and each person has 20 searches a day.

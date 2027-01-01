@@ -10,6 +10,8 @@ export interface PlannerModel { provider: PlannerProvider; model: string; inputU
 
 export const PLANNER_MODELS: readonly PlannerModel[] = [
   { provider: "anthropic", model: "claude-haiku-5-5", inputUsdPerMTok: 0.1, outputUsdPerMTok: 0.5 },
+  // Read on 2027-01-01 from the provider's own pricing page. Listed for moment finding (MOMENTS_MODEL).
+  { provider: "anthropic", model: "claude-sonnet-5-6", inputUsdPerMTok: 2, outputUsdPerMTok: 10 },
   { provider: "openai", model: "gpt-6-luna", inputUsdPerMTok: 0.1, outputUsdPerMTok: 0.5 },
   { provider: "google", model: "gemini-3.5-flash-lite", inputUsdPerMTok: 0.3, outputUsdPerMTok: 2.5 },
 ];

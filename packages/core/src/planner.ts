@@ -6,7 +6,14 @@ import { LATE_FAILURE_MS } from "./transcriber";
 export const PLANNER_PROVIDERS = ["anthropic", "openai", "google"] as const;
 export type PlannerProvider = (typeof PLANNER_PROVIDERS)[number];
 
-export interface PlanRequest { system: string; user: string }
+export interface PlanRequest {
+  system: string;
+  user: string;
+  /** For a reply longer than a command's, and a task that needs more than a quick answer. */
+  maxOutputTokens?: number;
+  effort?: "low" | "medium";
+  timeoutMs?: number;
+}
 export interface PlanReply { text: string; inputTokens: number; outputTokens: number; /** Why there is no complete answer. */ stopped?: "length" | "refused" }
 
 export interface Planner {
@@ -64,7 +71,7 @@ const WIRES: Record<PlannerProvider, Wire> = {
     url: () => "https://api.anthropic.com/v1/messages",
     headers: (key) => ({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
     // Haiku 5.5 thinks at "medium" effort by default; turning one sentence into operations needs less.
-    body: (model, r) => ({ model, max_tokens: MAX_OUTPUT_TOKENS, ...(model === "claude-haiku-5-5" ? { output_config: { effort: "low" } } : {}), system: r.system, messages: [{ role: "user", content: r.user }] }),
+    body: (model, r) => ({ model, max_tokens: r.maxOutputTokens ?? MAX_OUTPUT_TOKENS, ...(model === "claude-haiku-5-5" || r.effort ? { output_config: { effort: r.effort ?? "low" } } : {}), system: r.system, messages: [{ role: "user", content: r.user }] }),
     read: (j) => ({
       text: Array.isArray(j.content) ? j.content.filter((b: Json) => b?.type === "text").map((b: Json) => b.text).join("") : undefined,
       input: j.usage?.input_tokens, output: j.usage?.output_tokens,
@@ -75,7 +82,7 @@ const WIRES: Record<PlannerProvider, Wire> = {
     url: () => "https://api.openai.com/v1/chat/completions",
     headers: (key) => ({ authorization: `Bearer ${key}` }),
     // The same low effort as Anthropic's, so that the comparison of providers is even.
-    body: (model, r) => ({ model, max_completion_tokens: MAX_OUTPUT_TOKENS, ...(model === "gpt-6-luna" ? { reasoning_effort: "low" } : {}), response_format: { type: "json_object" }, messages: [{ role: "system", content: r.system }, { role: "user", content: r.user }] }),
+    body: (model, r) => ({ model, max_completion_tokens: r.maxOutputTokens ?? MAX_OUTPUT_TOKENS, ...(model === "gpt-6-luna" ? { reasoning_effort: r.effort ?? "low" } : {}), response_format: { type: "json_object" }, messages: [{ role: "system", content: r.system }, { role: "user", content: r.user }] }),
     read: (j) => {
       const choice = j.choices?.[0];
       return {
@@ -87,7 +94,7 @@ const WIRES: Record<PlannerProvider, Wire> = {
   google: {
     url: (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     headers: (key) => ({ "x-goog-api-key": key }),
-    body: (_model, r) => ({ systemInstruction: { parts: [{ text: r.system }] }, contents: [{ role: "user", parts: [{ text: r.user }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: MAX_OUTPUT_TOKENS } }),
+    body: (_model, r) => ({ systemInstruction: { parts: [{ text: r.system }] }, contents: [{ role: "user", parts: [{ text: r.user }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: r.maxOutputTokens ?? MAX_OUTPUT_TOKENS } }),
     read: (j) => {
       const parts = j.candidates?.[0]?.content?.parts;
       const u = j.usageMetadata;
@@ -124,7 +131,7 @@ export function createPlanner(provider: PlannerProvider, opts: PlannerOptions): 
             method: "POST",
             headers: { "content-type": "application/json", ...wire.headers(opts.apiKey) },
             body: JSON.stringify(wire.body(opts.model, req)),
-            signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+            signal: AbortSignal.timeout(req.timeoutMs ?? opts.timeoutMs ?? 30_000),
           });
         } catch (e) { throw failed(e, (opts.now ?? Date.now)() - sentAt >= LATE_FAILURE_MS ? "lost" : "network"); }
         try {

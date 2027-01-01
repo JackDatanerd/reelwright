@@ -261,7 +261,7 @@ describe("every other request", () => {
     expect(await db.createTranscript(transcript)).toBe("created");
     expect(await db.createTranscript(transcript)).toBe("exists");
     expect(await db.createTranscript({ ...transcript, main_language: "sw", secondary_languages: ["en"] }, true)).toBe("created");
-    expect(await db.transcriptLanguages({ assetId: up })).toEqual({ main_language: "sw", secondary_languages: ["en"] });
+    expect(await db.transcriptLanguages({ assetId: up })).toEqual({ main_language: "sw", secondary_languages: ["en"], sound_track: null });
     expect(await db.transcriptLanguages({ projectId: project })).not.toBeNull();
     expect(await db.transcribedInProject(project)).toEqual(expect.any(Array));
     expect(await db.assetIdsInProject(project)).toContain(up);

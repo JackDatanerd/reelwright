@@ -1,3 +1,18 @@
+# Staging check brought up to date
+
+No migration, no app code. Only `apps/workers/scripts/e2e-staging.ts` changed.
+
+A staging run passed 31 of 33 checks. Both failures were the check expecting behaviour the app had changed on purpose:
+- The same save sent twice now succeeds (API hardening). The check now expects 200 for that, and 409 for a different
+  document written from the same starting point.
+- Downloads are now named after the project (storage audit). The check now expects `e2e.mp4`, `.srt` and `.vtt`.
+
+Verified here: workers typecheck; the three saves against the API with a fake database.
+
+NOT verified: the script against real staging. The SRT and VTT downloads were not reached in that run.
+
+Your checks: push to staging; the end-to-end step should report 33/33.
+
 # Long recordings (repurposing, stage 3)
 
 No migration. Redeploy the API Worker (with its container class), the media worker image and the web app, together.

@@ -26,6 +26,8 @@ const WEB = need("STAGING_WEB_URL");
 /** New secret keys (sb_secret_...) go on `apikey` alone; legacy keys are tokens too. */
 const admin: Record<string, string> = { apikey: SERVICE, ...(SERVICE.startsWith("sb_") ? {} : { authorization: `Bearer ${SERVICE}` }) };
 
+/** Downloads are named after the project. Plain letters and digits, so the file name is the name itself. */
+const PROJECT_NAME = "e2e";
 const results: { name: string; ok: boolean; note?: string }[] = [];
 class Stop extends Error {}
 async function check(name: string, fn: () => Promise<void | string>, opts: { needed?: boolean } = {}) {
@@ -81,7 +83,7 @@ try {
     if (r.headers.get("access-control-allow-origin") !== WEB) throw new Error("ALLOWED_ORIGINS does not match STAGING_WEB_URL");
   });
   await check("A creates a project (RLS insert)", async () => {
-    const r = await rest("projects", A.token, { method: "POST", headers: { prefer: "return=representation" }, body: JSON.stringify({ name: "e2e" }) });
+    const r = await rest("projects", A.token, { method: "POST", headers: { prefer: "return=representation" }, body: JSON.stringify({ name: PROJECT_NAME }) });
     expectStatus(r, 201);
     projectId = ((await r.json()) as { id: string }[])[0]!.id;
   }, { needed: true });
@@ -226,11 +228,15 @@ try {
   });
   const doc = `/api/projects/${projectId}/document`;
   const body = JSON.stringify({ expectedVersion: null, document: { schemaVersion: 1, project: { tokens: [], sequence: [], music: null, captionStyle: {}, version: 1 } } });
-  await check("document saves, reloads, and refuses a stale write", async () => {
+  await check("document saves, reloads, takes the same save again, and refuses a stale write", async () => {
     expectStatus(await api(doc, A.token, { method: "PUT", body }), 200);
     const r = await api(doc, A.token);
     if (((await r.json()) as { version: number }).version !== 1) throw new Error("saved version not returned");
-    expectStatus(await api(doc, A.token, { method: "PUT", body }), 409);
+    // The same save sent again (its first answer was lost) is already there, so it succeeds.
+    expectStatus(await api(doc, A.token, { method: "PUT", body }), 200);
+    // Something else written from the same starting point would overwrite that save, so it is refused.
+    const other = JSON.stringify({ expectedVersion: null, document: { schemaVersion: 1, project: { tokens: [], sequence: [], music: null, captionStyle: { templateId: "subtitle" }, version: 1 } } });
+    expectStatus(await api(doc, A.token, { method: "PUT", body: other }), 409);
   });
   await check("B cannot read or write A's document or transcript", async () => {
     expectStatus(await api(doc, B.token), 404);
@@ -306,7 +312,7 @@ try {
     const r = await api(`/api/exports/${exportId}/downloads`, A.token);
     expectStatus(r, 200);
     const links = (await r.json()) as { videoUrl: string; srtUrl: string; vttUrl: string };
-    for (const [url, name] of [[links.videoUrl, "reelwright-export.mp4"], [links.srtUrl, "reelwright-captions.srt"], [links.vttUrl, "reelwright-captions.vtt"]] as const) {
+    for (const [url, name] of [[links.videoUrl, `${PROJECT_NAME}.mp4`], [links.srtUrl, `${PROJECT_NAME}.srt`], [links.vttUrl, `${PROJECT_NAME}.vtt`]] as const) {
       const file = await fetch(url);
       expectStatus(file, 200);
       const as = file.headers.get("content-disposition") ?? "";

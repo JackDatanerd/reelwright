@@ -35,6 +35,8 @@ export interface CaptionLayout {
   overflow: boolean;
   /** A word was too long for one line even at the smallest size, so it is cut into pieces. */
   brokenWord: boolean;
+  /** The block before it is turned; the same as `block` when there is no rotation. The words are placed in it. */
+  frame: Block;
 }
 
 const EMPTY_BLOCK: Block = { left: 0, top: 0, right: 0, bottom: 0 };
@@ -44,17 +46,25 @@ const EMPTY_BLOCK: Block = { left: 0, top: 0, right: 0, bottom: 0 };
  * Greedy wrap, centred. A word wider than a line shrinks the whole caption; so does a block taller than the
  * safe zone allows. Never smaller than the template's minPx: a word still too wide then is cut across lines rather than
  * off the picture. The block is then moved inside the safe zone, as close to the wanted place as it can (placementFor).
+ * A turned block is held in the zone by the upright rectangle around it. Letter spacing and the lean of italics are
+ * added here, so `measure` only ever measures plain text.
  */
-export function layoutCaption(measure: Measure, texts: readonly string[], size: Size, t: Template): CaptionLayout {
+export function layoutCaption(plain: Measure, texts: readonly string[], size: Size, t: Template): CaptionLayout {
+  const spacing = t.letterSpacing ?? 0;
+  const measure: Measure = spacing === 0 ? plain : (text, px) => plain(text, px) + spacing * graphemes(text).length;
+  const turn = ((t.rotation ?? 0) * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(turn));
+  const sin = Math.abs(Math.sin(turn));
   const items = texts.map((text, index) => ({ text, index })).filter((w) => w.text !== "");
-  if (items.length === 0) return { fontPx: t.font.px, step: t.font.px * t.lineHeight, lines: [], block: EMPTY_BLOCK, overflow: false, brokenWord: false };
+  if (items.length === 0) return { fontPx: t.font.px, step: t.font.px * t.lineHeight, lines: [], block: EMPTY_BLOCK, frame: EMPTY_BLOCK, overflow: false, brokenWord: false };
 
   const { cx, cy, w: maxW, zone } = placementFor(t, size);
   const maxBlockW = Math.min(size.width * maxW, size.width * (1 - zone.left - zone.right));
   // The box behind the word being spoken sticks out sideways by its padding; that room is part of the block,
   // so a boxed word at the start or end of a line still stays inside the safe zone.
   const wordBoxPadX = t.activeWord.mode === "box" ? t.activeWord.boxPadX : 0;
-  const padX = Math.max(t.box.enabled ? t.box.padX : t.strokePx / 2, wordBoxPadX);
+  const lean = t.italic ? (ITALIC_SKEW * t.font.px) / 2 : 0;
+  const padX = Math.max(t.box.enabled ? t.box.padX : t.strokePx / 2, wordBoxPadX) + lean;
   const padY = t.box.enabled ? t.box.padY : t.strokePx / 2;
   const maxTextW = Math.max(1, maxBlockW - 2 * padX);
   const availH = size.height * (1 - zone.top - zone.bottom);
@@ -82,7 +92,14 @@ export function layoutCaption(measure: Measure, texts: readonly string[], size: 
   };
 
   let w = wrap(fontPx);
-  while (w.rows.length * w.step + 2 * padY > availH && fontPx > t.font.minPx) {
+  const availW = size.width * (1 - zone.left - zone.right);
+  /** Width and height of the upright rectangle around the block once turned. */
+  const around = (bw: number, bh: number) => ({ w: bw * cos + bh * sin, h: bw * sin + bh * cos });
+  const tooBig = () => {
+    const a = around(Math.max(...w.rows.map((r) => r.width)) + 2 * padX, w.rows.length * w.step + 2 * padY);
+    return a.h > availH || (turn !== 0 && a.w > availW + 0.5);
+  };
+  while (tooBig() && fontPx > t.font.minPx) {
     fontPx = Math.max(t.font.minPx, Math.floor(fontPx * 0.92));
     w = wrap(fontPx);
   }
@@ -90,27 +107,79 @@ export function layoutCaption(measure: Measure, texts: readonly string[], size: 
   const textW = Math.max(...w.rows.map((r) => r.width));
   const blockW = textW + 2 * padX;
   const blockH = w.rows.length * w.step + 2 * padY;
+  const outer = around(blockW, blockH);
   const minTop = size.height * zone.top;
-  const maxTop = size.height * (1 - zone.bottom) - blockH;
-  const wanted = size.height * cy - blockH / 2;
-  const top = maxTop >= minTop ? Math.min(maxTop, Math.max(minTop, wanted)) : minTop;
+  const maxTop = size.height * (1 - zone.bottom) - outer.h;
+  const wanted = size.height * cy - outer.h / 2;
+  const outerTop = maxTop >= minTop ? Math.min(maxTop, Math.max(minTop, wanted)) : minTop;
   // Held inside the left and right margins. With even margins and no placed box this is exactly centred.
   const minLeft = size.width * zone.left;
-  const maxLeft = size.width * (1 - zone.right) - blockW;
-  const left = maxLeft >= minLeft ? Math.min(maxLeft, Math.max(minLeft, size.width * cx - blockW / 2)) : minLeft;
-  const centreX = left + blockW / 2;
+  const maxLeft = size.width * (1 - zone.right) - outer.w;
+  const outerLeft = maxLeft >= minLeft ? Math.min(maxLeft, Math.max(minLeft, size.width * cx - outer.w / 2)) : minLeft;
+  const centreX = outerLeft + outer.w / 2;
+  const left = centreX - blockW / 2;
+  const top = outerTop + outer.h / 2 - blockH / 2;
+  const rtl = isRightToLeft(items.map((i) => i.text));
 
   const lines: LinePlacement[] = w.rows.map((r, i) => {
-    let x = centreX - r.width / 2;
-    const words = r.words.map((it) => {
+    let x = t.align === "left" ? left + padX : t.align === "right" ? left + blockW - padX - r.width : centreX - r.width / 2;
+    const words = visualOrder(r.words, rtl).map((it) => {
       const p = { index: it.index, text: it.text, x, width: it.width };
       x += it.width + w.space;
       return p;
     });
     return { y: top + padY + (i + 0.5) * w.step, width: r.width, words };
   });
-  const overflow = blockW > maxBlockW + 0.5 || blockH > availH + 0.5;
-  return { fontPx, step: w.step, lines, block: { left, top, right: left + blockW, bottom: top + blockH }, overflow, brokenWord: w.broke };
+  const overflow = outer.w > maxBlockW + 0.5 && turn === 0 ? true : outer.h > availH + 0.5 || outer.w > availW + 0.5;
+  return {
+    fontPx, step: w.step, lines, overflow, brokenWord: w.broke,
+    block: { left: outerLeft, top: outerTop, right: outerLeft + outer.w, bottom: outerTop + outer.h },
+    frame: { left, top, right: left + blockW, bottom: top + blockH },
+  };
+}
+
+/** How far italic letters lean, as a share of their height. Done with a skew, so preview and export lean alike. */
+export const ITALIC_SKEW = 0.2;
+
+const RTL_LETTER = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
+const ANY_LETTER = /\p{L}/u;
+
+/** Which way a word reads, from its first letter; null for numbers and signs, which go with their neighbours. */
+export function wordDirection(text: string): "rtl" | "ltr" | null {
+  for (const ch of text) if (ANY_LETTER.test(ch)) return RTL_LETTER.test(ch) ? "rtl" : "ltr";
+  return null;
+}
+
+/** A caption reads the way its first word with a letter does. */
+export function isRightToLeft(texts: readonly string[]): boolean {
+  for (const text of texts) {
+    const d = wordDirection(text);
+    if (d !== null) return d === "rtl";
+  }
+  return false;
+}
+
+/**
+ * The words of one line from left to right on screen. In a right-to-left caption the line is mirrored, and each run
+ * of words going the other way (an English name, a number beside it) keeps its own order; and the same the other way
+ * round for a few right-to-left words in a left-to-right line.
+ */
+export function visualOrder<W extends { text: string }>(words: readonly W[], rtl: boolean): W[] {
+  const base = rtl ? "rtl" : "ltr";
+  const dirs = words.map((w) => wordDirection(w.text) ?? (rtl && /\d/u.test(w.text) ? "ltr" : null));
+  // A word with no direction goes with a run only when the run continues on the other side of it.
+  const settled = dirs.map((d, i) => {
+    if (d !== null) return d;
+    const before = dirs.slice(0, i).reverse().find((x) => x !== null) ?? base;
+    const after = dirs.slice(i + 1).find((x) => x !== null) ?? base;
+    return before === after ? before : base;
+  });
+  const runs: W[][] = [];
+  words.forEach((w, i) => {
+    if (i > 0 && settled[i] === settled[i - 1] && settled[i] !== base) runs[runs.length - 1]!.push(w);
+    else runs.push([w]);
+  });
+  return (rtl ? runs.reverse() : runs.map((run) => [...run].reverse())).flat();
 }
 
 /** Cut a word into the longest leading pieces that fit `max`, never splitting a letter from its accents or an emoji. */
@@ -136,7 +205,9 @@ export function activeWordIndex(words: readonly { start: number }[], timeMs: num
   return found;
 }
 
-export interface Paint { alpha: number; scale: number }
+export interface Paint { alpha: number; scale: number; /** Pixels below its place. */ dy?: number }
+
+const SLIDE_PX = 60;
 
 /** Session 20: "Pop on stress". */
 export const STRESS_POP = { durationMs: 220, grow: 0.2 } as const;
@@ -157,5 +228,8 @@ export function animationAt(a: Template["animation"], elapsedMs: number): Paint 
   if (a.kind === "none" || a.durationMs <= 0) return { alpha: 1, scale: 1 };
   const p = Math.min(1, Math.max(0, elapsedMs / a.durationMs));
   if (a.kind === "fade") return { alpha: p, scale: 1 };
+  if (a.kind === "slide") return { alpha: Math.min(1, p * 2), scale: 1, dy: SLIDE_PX * (1 - p) ** 3 };
+  if (a.kind === "zoom") return { alpha: Math.min(1, p * 4), scale: 1 + 0.3 * (1 - p) ** 3 };
+  if (a.kind === "reveal") return { alpha: 1, scale: 1 };
   return { alpha: Math.min(1, p * 4), scale: 0.7 + 0.3 * easeOutBack(p) };
 }

@@ -1,3 +1,27 @@
+# Caption editor, stage 2a: full style controls and many fonts (repurposing)
+
+No migration. Redeploy the media worker (new fonts in its image), the API Worker and the web app, together.
+
+Built:
+- Any template can be changed: font (56 families, all OFL), thickness, size, italic, underline, letter and line spacing,
+  alignment, rotation, text / spoken word / marked word / outline colours, outline width, shadow and glow, background box
+  (colour, opacity, padding, corners), spoken-word style, entrance animation (adds slide, zoom, word by word). Saved in
+  `captionStyle.custom`; it wins over the brand kit; "Reset to the template" removes it.
+- Fixed: a spoken-word colour equal to the text colour hid the word being spoken.
+- Fixed: right-to-left captions drew their words in reverse order, and Arabic and Hebrew had no bundled font.
+- Each font weight has its own canvas name ("RW Inter 600"): the export canvas does not pick by weight otherwise.
+
+Verified here: tests of templates, renderer (including preview-versus-export pixel comparison in real Chromium), core,
+media, web and workers; a rendered sample sheet looked at by eye.
+
+NOT verified: the controls in a running browser (component tests only); Safari (letter spacing on canvas depends on the
+browser); Cloudflare. Italic is a computed lean, not a font's true italic. No independent review ran.
+
+Your checks: open a project, try each control, export, and compare the video with the preview.
+
+Not built yet (asked for): styling single words or single captions, free text and hook titles on screen, uploading your
+own font, saved style presets, editing caption timing by dragging; videos over 10 minutes; finding and ranking moments.
+
 # Reframe follows who is talking (repurposing, stage 1)
 
 No migration. Redeploy the media worker (its image gains the model and `onnxruntime-node`), the API Worker (transcription

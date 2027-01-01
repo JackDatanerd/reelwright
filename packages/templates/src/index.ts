@@ -2,6 +2,7 @@ export * from "./schema";
 export * from "./fonts";
 export * from "./text";
 export * from "./builtin";
+export * from "./custom";
 export * from "./resolve";
 export * from "./zones";
 export * from "./placement";

@@ -13,8 +13,7 @@ import {
   beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice, STEP_TOO_BIG, type HistoryMerge } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, ACCENT_SWATCHES, MAX_WORDS_CHOICES, captionOptionsOf, withActiveColor, withMaxWords, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
-  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor,
-} from "@reelwright/templates";
+  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor, looksSame } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, goneText, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
@@ -57,6 +56,7 @@ import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useEmojiFont, useTemplateFont } from "../../lib/use-template-font";
+import { StylePanel } from "./style-panel";
 import { projectMissingLetters } from "../../lib/letters";
 import { BOX_TEXT, boxKey, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
 import { CaptionFrame, ZoneOverlay, ZoneSwitch } from "./stage-overlay";
@@ -1644,10 +1644,16 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                   <div className="field"><span id="cap-active">Active word colour</span>
                     <span className="swatches" role="group" aria-labelledby="cap-active">
                       <button className="secondary" aria-pressed={normalizeCaptionStyle(history.present.captionStyle).activeColor === undefined} onClick={() => chooseStyle(withActiveColor(history.present.captionStyle, null))}>Template's own</button>
-                      {ACCENT_SWATCHES.map((c) => <button key={c.hex} className="swatch" style={{ background: c.hex }} aria-label={c.name} title={c.name} aria-pressed={normalizeCaptionStyle(history.present.captionStyle).activeColor === c.hex} onClick={() => chooseStyle(withActiveColor(history.present.captionStyle, c.hex))} />)}
+                      {ACCENT_SWATCHES.map((c) => {
+                        // The text's own colour would hide the word being spoken instead of showing it.
+                        const hidden = template.activeWord.mode === "color" && !normalizeCaptionStyle(history.present.captionStyle).custom?.textColor && looksSame(c.hex, template.fill);
+                        return <button key={c.hex} className="swatch" style={{ background: c.hex }} aria-label={c.name} title={hidden ? `${c.name}: same as the text` : c.name} disabled={hidden} aria-pressed={normalizeCaptionStyle(history.present.captionStyle).activeColor === c.hex} onClick={() => chooseStyle(withActiveColor(history.present.captionStyle, c.hex))} />;
+                      })}
+                      <input type="color" className="swatch" aria-label="Any colour for the active word" title="Any colour" value={(template.activeWord.mode === "box" ? template.activeWord.boxFill : template.activeWord.fill).slice(0, 7)} onChange={(e) => chooseStyle(withActiveColor(history.present.captionStyle, e.currentTarget.value), { key: "caption-active", at: Date.now() })} />
                     </span></div>
                 )}
                 <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
+                <StylePanel style={history.present.captionStyle} shown={template} disabled={!!raw || !!previewing} choose={chooseStyle} />
               </section>
               <section aria-label="Keywords" data-tab="captions">
                 <h2>Keywords</h2>

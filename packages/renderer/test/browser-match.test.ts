@@ -180,6 +180,34 @@ const moments = [100, 130, 200, 600, 1000, 1300, 2100, 2600];
   }
 });
 
+describe("the person's own settings look the same in the preview and the export", () => {
+  const styles: Record<string, object> = {
+    "font, size, italic, underline": { custom: { font: "lobster", size: 110, italic: true, underline: true, textColor: "#ffffff", strokeColor: "#101010", strokeWidth: 10 } },
+    "shadow and letter spacing": { custom: { font: "bebas-neue", size: 120, letterSpacing: 8, shadow: true, shadowBlur: 10, shadowY: 8, align: "left" } },
+    "turned, with a box": { custom: { font: "roboto", weight: 900, rotation: -12, box: true, boxColor: "#7c3aed", boxOpacity: 80, boxRadius: 24 } },
+  };
+  const rtl = [{ start: 0, end: 1600, words: [{ text: "שלום", start: 100, end: 500 }, { text: "مرحبا", start: 500, end: 900 }, { text: "2027", start: 900, end: 1200 }] }];
+  const check = async (name: string, style: object, words: typeof captions, ms: number) => {
+    const node = drawFrame(words, style, ms);
+    const box = boxOf(node.rgba)!;
+    const r = compare(node.rgba, box, await browserCrop(style, ms, box, words));
+    console.log(`${name} @${ms}ms mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}%`);
+    expect.soft(r.coverage).toBeGreaterThan(0.01);
+    expect.soft(r.mean, `${name} mean difference`).toBeLessThan(MEAN_LIMIT);
+    expect.soft(r.bigFraction, `${name} share of clearly different pixels`).toBeLessThan(BIG_LIMIT);
+  };
+  for (const [name, style] of Object.entries(styles)) {
+    it(name, async (ctx) => {
+      if (!page) { if (process.env.RW_REQUIRE_BROWSER) throw new Error(`browser-match needs Chromium: ${launchError}`); ctx.skip(); return; }
+      for (const ms of [600, 1300]) await check(name, style, captions, ms);
+    }, 120_000);
+  }
+  it("Arabic and Hebrew", async (ctx) => {
+    if (!page) { ctx.skip(); return; }
+    await check("rtl", { templateId: "subtitle" }, rtl, 1000);
+  }, 120_000);
+});
+
 describe("the comparison can fail (negative controls)", () => {
   it("a different template, or a caption two pixels off, is outside the limits", async (ctx) => {
     if (!page) { ctx.skip(); return; }

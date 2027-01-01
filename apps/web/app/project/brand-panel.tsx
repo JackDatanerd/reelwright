@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { BRAND_LIMITS, endCardSpec, type Brand, type BrandChange, type BrandColors, type Project } from "@reelwright/core";
-import { FONT_FILES, hasEmoji, resolveTemplate, type FontFamilyId } from "@reelwright/templates";
+import { FONT_FAMILIES, hasEmoji, resolveTemplate, type FontFamilyId } from "@reelwright/templates";
 import { drawEndCard, type EndCardCtx } from "@reelwright/renderer";
 import { forgetBrand, logoFromFile, saveBrand, savedBrand } from "../../lib/brand";
 import { supabase } from "../../lib/supabase";
@@ -120,7 +120,7 @@ export function BrandPanel({ project, disabled, size, change }: BrandPanelProps)
       <label htmlFor="brand-font">Font</label>
       <select id="brand-font" value={brand.font ?? ""} disabled={disabled} onChange={(e) => change({ font: e.currentTarget.value || undefined })}>
         <option value="">The template’s own</option>
-        {FONT_FILES.map((f) => <option key={f.id} value={f.id}>{f.family}</option>)}
+        {FONT_FAMILIES.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
       </select>
 
       <label htmlFor="brand-logo">Logo (shown on the end card)</label>

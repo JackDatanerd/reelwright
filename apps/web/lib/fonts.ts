@@ -22,7 +22,9 @@ function browserFonts(): FontApi | null {
 const requests = new Map<string, Promise<boolean>>();
 
 function ensureFace(family: string, file: string, weight: number, api: FontApi): Promise<boolean> {
-  const hit = requests.get(file);
+  // One file can stand behind two names (Inter's extended letters do), and each name has to be registered.
+  const key = `${family}|${file}`;
+  const hit = requests.get(key);
   if (hit) return hit;
   const p = (async () => {
     try {
@@ -31,11 +33,11 @@ function ensureFace(family: string, file: string, weight: number, api: FontApi):
       api.add(face);
       return true;
     } catch {
-      requests.delete(file);
+      requests.delete(key);
       return false;
     }
   })();
-  requests.set(file, p);
+  requests.set(key, p);
   return p;
 }
 

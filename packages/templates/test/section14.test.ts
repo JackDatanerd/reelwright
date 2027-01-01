@@ -74,8 +74,8 @@ describe("bundled faces", () => {
     expect(existsSync(join(dir, EMOJI_FONT.file))).toBe(true);
   });
   it("the canvas font list names them before any system fallback", () => {
-    expect(cssFont("anton", 400, 50)).toContain('"Anton", "Anton Ext", "Inter Ext", "Inter Viet", "Reelwright Emoji", ');
-    expect(cssFont("inter", 600, 50)).toContain('"Inter", "Inter Ext", "Inter Viet", "Reelwright Emoji", ');
+    expect(cssFont("anton", 400, 50)).toContain('"RW Anton 400", "RW Anton 400 Ext", "Inter Ext", "Inter Viet", "Noto Sans Arabic", "Noto Sans Hebrew", "Reelwright Emoji", ');
+    expect(cssFont("inter", 600, 50)).toContain('"RW Inter 600", "RW Inter 600 Ext", "Inter Ext", "Inter Viet", "Noto Sans Arabic", "Noto Sans Hebrew", "Reelwright Emoji", ');
     for (const f of FALLBACK_FONTS) expect(existsSync(join(dir, f.file)), f.file).toBe(true);
   });
   it("knows which text needs the emoji face", () => {

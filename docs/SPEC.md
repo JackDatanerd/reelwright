@@ -63,6 +63,8 @@ Timeline: trim, split, ripple delete, reorder, snapping, undo.
 Reframe follows who is talking where several people are in the picture, shows the whole picture when it cannot tell, with manual override. Export 1080x1920 H.264/AAC.
 One-click draft opens a reviewable project, with an optional hook suggestion.
 Shortcuts: J K L, S split clip, Enter split caption, Delete cut, Ctrl/Cmd+Z.
+Every part of a template can be changed per project (see `packages/templates/src/custom.ts`); these settings win over
+the brand kit and never change words or breaks.
 
 ## 8. Architecture
 Next.js editor; Cloudflare Workers, R2, Queues; Supabase with row-level security;

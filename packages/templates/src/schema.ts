@@ -1,3 +1,4 @@
+import type { CaptionCustom } from "./custom";
 import { FONT_FAMILY_IDS, type FontFamilyId } from "./fonts";
 
 // SPEC 7: a template is the whole look of the captions: font, size, colours, stroke, box, position,
@@ -12,11 +13,15 @@ export type CaseMode = (typeof CASE_MODES)[number];
 export const PUNCTUATION_MODES = ["keep", "strip", "trim_end"] as const;
 export type PunctuationMode = (typeof PUNCTUATION_MODES)[number];
 
-export const ANIMATION_KINDS = ["none", "pop", "fade"] as const;
+/** slide: up into place. zoom: from large. reveal: each word appears as it is spoken. */
+export const ANIMATION_KINDS = ["none", "pop", "fade", "slide", "zoom", "reveal"] as const;
 export type AnimationKind = (typeof ANIMATION_KINDS)[number];
 
 export const ACTIVE_WORD_MODES = ["none", "color", "box"] as const;
 export type ActiveWordMode = (typeof ACTIVE_WORD_MODES)[number];
+
+export const ALIGN_MODES = ["left", "center", "right"] as const;
+export type AlignMode = (typeof ALIGN_MODES)[number];
 
 /** "#rrggbb" or "#rrggbbaa". */
 export type Color = string;
@@ -56,6 +61,16 @@ export interface Template {
   animation: { kind: AnimationKind; durationMs: number };
   /** Session 20: how words the user marked look. Set by resolveTemplate from the user's two switches, never by a built-in. */
   emphasis?: { fill: Color | null; pop: boolean };
+  // The rest are the user's own additions; no built-in sets them and absent means off.
+  italic?: boolean;
+  underline?: boolean;
+  /** Extra pixels after each letter. */
+  letterSpacing?: number;
+  /** Absent = centred. */
+  align?: AlignMode;
+  /** Degrees, clockwise, about the middle of the block. */
+  rotation?: number;
+  shadow?: { color: Color; blur: number; x: number; y: number };
 }
 
 /**
@@ -78,6 +93,8 @@ export interface CaptionStyleSetting {
   maxWords?: number;
   /** "#rrggbb" for the word being spoken; absent = the template's (or the brand's). */
   activeColor?: string;
+  /** Everything else the user changed: font, size, colours, outline, shadow, box, animation and so on. */
+  custom?: CaptionCustom;
 }
 
 /** The shapes that may have their own caption box. The same list as core's OTHER_RATIOS (a test keeps them equal). */

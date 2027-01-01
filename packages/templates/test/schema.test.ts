@@ -138,7 +138,7 @@ describe("fonts", () => {
   it("every listed font file is really there, with its licence", () => {
     for (const f of FONT_FILES) {
       expect(existsSync(join(dir, f.file)), f.file).toBe(true);
-      expect(existsSync(join(dir, `${f.family.replace(/ /g, "")}-OFL.txt`)), `${f.family} licence`).toBe(true);
+      expect(existsSync(join(dir, `${f.name.replace(/ /g, "")}-OFL.txt`)), `${f.name} licence`).toBe(true);
     }
   });
   it("every template's font resolves to a listed file of its own family", () => {
@@ -149,11 +149,11 @@ describe("fonts", () => {
     }
   });
   it("an odd weight snaps to the nearest weight we have", () => {
-    expect(fontFileFor("montserrat", 100).weight).toBe(800);
-    expect(fontFileFor("inter", 900).weight).toBe(600);
+    expect(fontFileFor("montserrat", 100).weight).toBe(400);
+    expect(fontFileFor("inter", 900).weight).toBe(800);
   });
   it("builds a canvas font value with the family and a fallback", () => {
-    expect(cssFont("poppins", 700, 80)).toMatch(/^700 80px "Poppins", /u);
+    expect(cssFont("poppins", 700, 80)).toMatch(/^700 80px "RW Poppins 700", /u);
     expect(cssFont("poppins", 700, 80)).toContain("sans-serif");
   });
 });

@@ -400,3 +400,14 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .swatches button { min-height: 28px; font-size: var(--text-sm); padding: 2px 8px; }
 .swatches button.swatch { width: 28px; padding: 0; border: 1px solid var(--line); border-radius: 50%; }
 .swatches button[aria-pressed="true"] { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+
+/* Caption style controls */
+.stylepanel { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); }
+.stylepanel summary { cursor: pointer; font-size: var(--text-sm); padding: var(--space-1) 0; }
+.stylepanel .row { flex-wrap: wrap; margin-bottom: var(--space-2); }
+.stylepanel button[aria-pressed="true"] { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.colourfield { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); }
+.colourfield input { width: 36px; height: 28px; padding: 0; border: 1px solid var(--line); background: none; }
+.swatches input.swatch { width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); background: none; }
+.fontgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); max-height: 240px; overflow-y: auto; margin-bottom: var(--space-2); }
+.fontgrid button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

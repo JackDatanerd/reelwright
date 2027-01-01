@@ -44,6 +44,8 @@ export function recorder() {
     restore: () => { calls.push({ op: "restore" }); },
     translate: (x, y) => { calls.push({ op: "translate", arg: `${x.toFixed(1)},${y.toFixed(1)}` }); },
     scale: (x) => { calls.push({ op: "scale", arg: x.toFixed(3) }); },
+    rotate: (a) => { calls.push({ op: "rotate", arg: a.toFixed(3) }); },
+    transform: (a, b, c) => { calls.push({ op: "transform", arg: `${a},${b},${c}` }); },
     clearRect: (x, y, w, h) => { calls.push({ op: "clear", arg: `${x},${y},${w},${h}` }); },
     beginPath: () => { calls.push({ op: "beginPath" }); },
     moveTo: () => {},

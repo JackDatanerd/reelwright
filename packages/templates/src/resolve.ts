@@ -1,4 +1,5 @@
 import { TEMPLATES, DEFAULT_TEMPLATE_ID, templateById } from "./builtin";
+import { applyCustom, CUSTOM_RULES, normalizeCustom, type CaptionCustom, type CustomKey } from "./custom";
 import { isFontFamilyId } from "./fonts";
 import { BOUNDS, isColor, BOX_RATIOS, CASE_MODES, PUNCTUATION_MODES, type BoxRatio, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type Template } from "./schema";
 
@@ -35,6 +36,8 @@ export function normalizeCaptionStyle(raw: unknown): CaptionStyleSetting {
   if (o.popStress === true) out.popStress = true;
   if (typeof o.maxWords === "number" && MAX_WORDS_CHOICES.includes(o.maxWords)) out.maxWords = o.maxWords;
   if (isColor(o.activeColor) && o.activeColor.length === 7) out.activeColor = o.activeColor.toLowerCase();
+  const custom = normalizeCustom(o.custom);
+  if (custom) out.custom = custom;
   return out;
 }
 
@@ -79,10 +82,37 @@ export function resolveTemplate(raw: unknown): Template {
     const room = (n: number) => Math.max(n, Math.round((n * s.maxWords!) / base.limits.maxWords));
     t.limits = { ...t.limits, maxWords: s.maxWords, maxChars: Math.min(MAX_CHARS, room(t.limits.maxChars)), idealChars: Math.min(MAX_CHARS, room(t.limits.idealChars)) };
   }
-  // The person's own choice for this project wins over the brand's accent, unless the letters could not be read on the
-  // brand's outline or panel.
-  if (s.activeColor && !(isObj(raw) && raw.brand && vanishes(t, s.activeColor))) paintActive(t, s.activeColor);
+  const custom = s.custom ?? {};
+  applyCustom(t, custom);
+  settleColours(t, s, isObj(raw) && !!raw.brand);
   return t;
+}
+
+/**
+ * The colours of the word being spoken and of marked words, once everything else is in place. The person's own
+ * choice wins, but the spoken word must never turn out the same as the words around it unless they chose both.
+ */
+function settleColours(t: Template, s: CaptionStyleSetting, branded: boolean): void {
+  const c = s.custom ?? {};
+  const own = s.activeColor;
+  // A swatch that equals the text the person did not choose (white on a white-text template), or that the brand's
+  // outline or panel would swallow, is not used.
+  const hidden = own !== undefined && ((t.activeWord.mode === "color" && !c.textColor && looksSame(own, t.fill)) || (branded && vanishes(t, own)));
+  if (own !== undefined && !hidden) paintActive(t, own);
+  else if (t.activeWord.mode === "box") {
+    // A template that had no box for the spoken word gets one that can be seen.
+    // Nor one the colour of the box behind the whole caption, or of the text they chose.
+    const behind = t.box.enabled ? t.box.fill.slice(0, 7) : null;
+    const lost = (x: string): boolean => looksSame(x, t.fill) || (behind !== null && looksSame(x, behind));
+    if ((c.wordStyle || c.boxColor || c.textColor) && lost(t.activeWord.boxFill)) t.activeWord.boxFill = ["#ffd60a", "#00e5ff", "#ff5a1f", "#7c3aed"].find((x) => !lost(x))!;
+    if (c.wordStyle || c.textColor || c.boxColor) t.activeWord.fill = textOn(t.activeWord.boxFill);
+  } else if (t.activeWord.mode === "color" && looksSame(t.activeWord.fill, t.fill) && (own !== undefined || c.textColor || c.wordStyle)) {
+    t.activeWord.fill = ["#ffd60a", "#00e5ff", "#ff5a1f", "#7c3aed"].find((x) => !looksSame(x, t.fill))!;
+  }
+  if (t.emphasis?.fill) {
+    if (c.markColor) t.emphasis.fill = c.markColor;
+    else if (looksSame(t.emphasis.fill, t.fill)) t.emphasis.fill = ["#ffd60a", "#00e5ff", "#ff5a1f"].find((x) => !looksSame(x, t.fill))!;
+  }
 }
 
 /** Black or white, whichever reads better on `hex`. The same rule as core's readableOn (a test keeps them equal). */
@@ -242,10 +272,27 @@ export function captionOptionsOf(t: Template): { maxWords: number; maxChars: num
   return { maxWords: t.limits.maxWords, maxChars: t.limits.maxChars, maxDurationMs: t.limits.maxDurationMs, idealChars: t.limits.idealChars };
 }
 
+/** Change some of the user's own settings; `null` puts one back to what the template says. A refused value changes nothing. */
+export function withCustom(raw: unknown, change: { [K in CustomKey]?: CaptionCustom[K] | null }): CaptionStyleSetting {
+  const { custom, ...rest } = normalizeCaptionStyle(raw);
+  const next: Record<string, unknown> = { ...custom };
+  for (const [key, value] of Object.entries(change)) {
+    if (!(key in CUSTOM_RULES)) continue;
+    if (value === null) delete next[key];
+    else if (normalizeCustom({ [key]: value })) next[key] = value;
+  }
+  const cleaned = normalizeCustom(next);
+  return cleaned ? { ...rest, custom: cleaned } : rest;
+}
+
+/** Back to the template (and brand): every setting of the user's own look, with the word colour. */
+export function withoutCustom(raw: unknown): CaptionStyleSetting {
+  const { custom: _a, activeColor: _b, ...rest } = normalizeCaptionStyle(raw);
+  return rest;
+}
+
 /** True when two saved styles would look the same: `{}` and `{ templateId: "subtitle" }` are the same setting. */
 export function sameStyle(a: unknown, b: unknown): boolean {
-  const x = normalizeCaptionStyle(a);
-  const y = normalizeCaptionStyle(b);
-  return x.templateId === y.templateId && x.maxWords === y.maxWords && x.activeColor === y.activeColor && x.highlight === y.highlight && x.popStress === y.popStress && x.case === y.case && x.punctuation === y.punctuation && JSON.stringify(x.box ?? null) === JSON.stringify(y.box ?? null)
-    && BOX_RATIOS.every((r) => JSON.stringify(x.boxes?.[r] ?? null) === JSON.stringify(y.boxes?.[r] ?? null));
+  // normalizeCaptionStyle builds the setting in one fixed order, so equal settings are equal strings.
+  return JSON.stringify(normalizeCaptionStyle(a)) === JSON.stringify(normalizeCaptionStyle(b));
 }

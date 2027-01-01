@@ -1,32 +1,16 @@
-// The caption fonts that ship with Reelwright (all SIL OFL 1.1, see fonts/). A template names a family
-// by id; the weight it asks for is snapped to one of these, so a template can never name a file that is missing.
+// The rules about the caption fonts; the list itself is font-list.ts. A template names a family by id; the weight it
+// asks for is snapped to one that exists, so a template can never name a file that is missing.
+import { FONT_FILES, type FontFamilyId, type FontFile } from "./font-list";
 
-export type FontFamilyId = "montserrat" | "poppins" | "inter" | "anton" | "dm-serif-display" | "space-grotesk" | "space-mono" | "caveat-brush";
+export { FONT_CATEGORY, FONT_FILES, type FontCategory, type FontFamilyId, type FontFile } from "./font-list";
 
-export interface FontFile {
-  id: FontFamilyId;
-  /** The CSS family name used on the canvas and registered with FontFace / registerFromPath. */
-  family: string;
-  weight: number;
-  /** File name inside packages/templates/fonts. */
-  file: string;
-  /** Used while the font loads or if it fails, and for characters the font does not have. */
-  fallback: string;
-}
+export const FONT_FAMILY_IDS: readonly FontFamilyId[] = [...new Set(FONT_FILES.map((f) => f.id))];
 
-export const FONT_FILES: readonly FontFile[] = [
-  { id: "montserrat", family: "Montserrat", weight: 800, file: "montserrat-latin-800-normal.woff2", fallback: "system-ui, 'Segoe UI', Arial, sans-serif" },
-  { id: "poppins", family: "Poppins", weight: 700, file: "poppins-latin-700-normal.woff2", fallback: "system-ui, 'Segoe UI', Arial, sans-serif" },
-  { id: "inter", family: "Inter", weight: 600, file: "inter-latin-600-normal.woff2", fallback: "system-ui, 'Segoe UI', Arial, sans-serif" },
-  // Session 13
-  { id: "anton", family: "Anton", weight: 400, file: "anton-latin-400-normal.woff2", fallback: "Impact, 'Arial Narrow', Arial, sans-serif" },
-  { id: "dm-serif-display", family: "DM Serif Display", weight: 400, file: "dm-serif-display-latin-400-normal.woff2", fallback: "Georgia, 'Times New Roman', serif" },
-  { id: "space-grotesk", family: "Space Grotesk", weight: 700, file: "space-grotesk-latin-700-normal.woff2", fallback: "system-ui, 'Segoe UI', Arial, sans-serif" },
-  { id: "space-mono", family: "Space Mono", weight: 700, file: "space-mono-latin-700-normal.woff2", fallback: "ui-monospace, Menlo, Consolas, monospace" },
-  { id: "caveat-brush", family: "Caveat Brush", weight: 400, file: "caveat-brush-latin-400-normal.woff2", fallback: "'Comic Sans MS', 'Marker Felt', cursive" },
-];
-
-export const FONT_FAMILY_IDS: readonly FontFamilyId[] = FONT_FILES.map((f) => f.id);
+/** One entry per family, with the weights it has, lightest first. For pickers. */
+export const FONT_FAMILIES: ReadonlyArray<{ id: FontFamilyId; name: string; weights: readonly number[] }> = FONT_FAMILY_IDS.map((id) => {
+  const mine = FONT_FILES.filter((f) => f.id === id);
+  return { id, name: mine[0]!.name, weights: mine.map((f) => f.weight).sort((a, b) => a - b) };
+});
 
 export const isFontFamilyId = (v: unknown): v is FontFamilyId => typeof v === "string" && (FONT_FAMILY_IDS as readonly string[]).includes(v);
 
@@ -46,6 +30,9 @@ export const EMOJI_FONT = { family: "Reelwright Emoji", weight: 400, file: "noto
 export const FALLBACK_FONTS = [
   { family: "Inter Ext", weight: 600, file: "inter-latin-ext-600-normal.woff2" },
   { family: "Inter Viet", weight: 600, file: "inter-vietnamese-600-normal.woff2" },
+  // Right-to-left scripts, so Arabic and Hebrew captions are drawn and not left blank in the export.
+  { family: "Noto Sans Arabic", weight: 700, file: "noto-sans-arabic-arabic-700-normal.woff2" },
+  { family: "Noto Sans Hebrew", weight: 700, file: "noto-sans-hebrew-hebrew-700-normal.woff2" },
 ] as const;
 /** The bundled families behind `family`, in the order they are tried, as a CSS font list. */
 export const fontList = (family: string): string =>
@@ -53,7 +40,7 @@ export const fontList = (family: string): string =>
 /** Does `text` need the emoji face? The browser loads that (large) file only then. */
 export const hasEmoji = (text: string): boolean => /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(text.replace(/[©®™]/gu, ""));
 
-/** The file to use for a family and wanted weight: the closest weight we have (each family has one today). */
+/** The file to use for a family and wanted weight: the closest weight we have. */
 export function fontFileFor(id: FontFamilyId, weight: number): FontFile {
   const mine = FONT_FILES.filter((f) => f.id === id);
   let best = mine[0]!;

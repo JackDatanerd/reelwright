@@ -2,7 +2,7 @@
 import type { BrollFile } from "../../lib/broll";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, EDIT_TOO_BIG, brandedStyle, coverAt, coverTime, endCardMs, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover, type Ratio } from "@reelwright/core";
-import { coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
+import { fontFileFor, coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { formatBytes } from "../../lib/exports";
 import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
@@ -79,7 +79,8 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
   useEffect(() => { setFrameAt(null); setCoverProblem(""); }, [url]);
   const cover: PublishCover | undefined = project.publish?.cover;
   const coverMs = cover && state === "current" ? coverTime(tm, cover, endCardMs(project)) : null;
-  const family = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16"))).font;
+  const titleFont = resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, "9:16"))).font;
+  const family = fontFileFor(titleFont.family, titleFont.weight); // the name the canvas knows it by
 
   // The cover's frame is read from a second, hidden copy of the finished video, so scrubbing the player does not move it.
   const source = useRef<HTMLVideoElement>(null);

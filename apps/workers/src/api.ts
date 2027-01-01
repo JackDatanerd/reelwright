@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES } from "@reelwright/templates";
 import { dropVideo, planFor } from "./export";
@@ -27,6 +27,28 @@ const UPLOAD_ACTIVE_MS = 3 * 60 * 1000;
 export function fileStem(name: string | null | undefined): string {
   const stem = Array.from((name ?? "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")).slice(0, 60).join("").replace(/^-+|-+$/g, "");
   return stem || "reelwright";
+}
+
+/**
+ * The parts of a recording to search for faces, from the request. null = all of it, which only a recording short enough
+ * to be searched whole may ask for.
+ */
+async function faceRanges(req: Request, durationMs: number): Promise<{ ranges: Range[] } | null | "bad" | "too_long"> {
+  const raw = await readLimited(req, 4096);
+  if (raw === "too_large") return "bad";
+  let list: unknown;
+  if (raw.trim() !== "") {
+    try { list = (JSON.parse(raw) as { ranges?: unknown } | null)?.ranges; } catch { return "bad"; }
+  }
+  if (list === undefined) return durationMs > FACES_SEARCH_MAX_MS ? "too_long" : null;
+  if (!Array.isArray(list) || !list.length || list.length > FACES_MAX_RANGES) return "bad";
+  let end = 0;
+  for (const r of list as unknown[]) {
+    if (!Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] < end || r[1] <= r[0] || r[1] > durationMs) return "bad";
+    end = r[1] as number;
+  }
+  const ranges = list as Range[];
+  return rangesLength(ranges) > Math.max(FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS) ? "too_long" : { ranges };
 }
 
 export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], opts: ApiOptions = {}) {
@@ -404,11 +426,14 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     if (asset.status !== "ready") return c.json({ error: "not_ready", status: asset.status }, 409);
     if (asset.kind === "audio") return c.json({ error: "not_a_clip" }, 409);
+    const asked = await faceRanges(c.req.raw, asset.duration_ms ?? 0);
+    if (asked === "bad") return c.json({ error: "bad_request" }, 400);
+    if (asked === "too_long") return c.json({ error: "choose_part" }, 422);
     // Both report how far they are in the same place, so one at a time.
     if (await d.db.liveJob(asset.id, "process_media")) return c.json({ error: "asset_busy" }, 409);
     const spent = await d.db.spend(asset.owner_id, "faces", 1, LIMITS.maxFaceRunsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
-    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces", undefined, spent));
+    const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces", asked ?? undefined, spent));
     if (!job) {
       await d.db.unspend(spent);
       return c.json({ status: "already_running", jobId: null }, 202);

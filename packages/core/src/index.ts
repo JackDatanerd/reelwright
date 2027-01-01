@@ -30,6 +30,7 @@ export * from "./music";
 export * from "./ratio";
 export * from "./reframe";
 export * from "./face-tracks";
+export * from "./face-ranges";
 export * from "./reframe-plan";
 export * from "./speaker-plan";
 export * from "./reframe-edit";

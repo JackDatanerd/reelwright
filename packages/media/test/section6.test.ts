@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assetPrefix, chunkFilterGraph, handleStorageGate, keys, parseAudioProbe, parseProbe, proxyArgs, type BucketLike } from "../src";
+import { LIMITS, assetPrefix, chunkFilterGraph, handleStorageGate, keys, parseAudioProbe, parseProbe, proxyArgs, type BucketLike } from "../src";
 
 const video = (format: Record<string, string>, stream: Record<string, unknown> = {}) => parseProbe({
   format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", ...format },
@@ -9,15 +9,16 @@ const sound = (duration: string, format = "wav") => parseAudioProbe({ format: { 
 
 describe("the early length check", () => {
   it("allows the same margin as the check on what decoded", () => {
-    expect(video({ duration: "600.200000" }).ok).toBe(true);
-    expect(video({ duration: "600.600000" })).toEqual({ ok: false, error: "too_long" });
-    expect(sound("600.200000").ok).toBe(true);
+    const max = LIMITS.maxDurationSec;
+    expect(video({ duration: `${max}.200000` }).ok).toBe(true);
+    expect(video({ duration: `${max}.600000` })).toEqual({ ok: false, error: "too_long" });
+    expect(sound("600.200000").ok).toBe(true); // music has its own, shorter limit
     expect(sound("600.600000")).toEqual({ ok: false, error: "too_long" });
   });
   it("takes off the time a file's clock starts at", () => {
     const r = video({ duration: "1003.000000", start_time: "1000.000000" });
     expect(r.ok && r.info.durationMs).toBe(3000);
-    expect(video({ duration: "1700.000000", start_time: "1000.000000" })).toEqual({ ok: false, error: "too_long" });
+    expect(video({ duration: `${1000 + LIMITS.maxDurationSec + 100}.000000`, start_time: "1000.000000" })).toEqual({ ok: false, error: "too_long" });
     // A negative start (priming) takes nothing off.
     const p = video({ duration: "3.000000", start_time: "-0.023000" });
     expect(p.ok && p.info.durationMs).toBe(3000);

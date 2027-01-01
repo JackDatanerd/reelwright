@@ -1,8 +1,8 @@
 /** Upload and processing limits. Single source of truth for web, workers and media-worker. */
 export const LIMITS = {
-  maxUploadBytes: 2 * 1024 * 1024 * 1024, // 2 GB per clip
-  maxDurationSec: 10 * 60, // 10 minutes
-  maxUserStorageBytes: 5 * 1024 * 1024 * 1024, // 5 GB per user (staging default)
+  maxUploadBytes: 5 * 1024 * 1024 * 1024, // 5 GB per clip
+  maxDurationSec: 2 * 60 * 60, // 2 hours: a long recording to cut clips from
+  maxUserStorageBytes: 20 * 1024 * 1024 * 1024, // 20 GB per user
   maxAssetsPerProject: 50,
   maxProjectsPerUser: 100,
   presignTtlSec: 15 * 60, // upload URL lifetime
@@ -27,17 +27,17 @@ export const LIMITS = {
   maxStartRefusals: 30,
   /** Seconds before work that is waiting for a container asks again. */
   startAgainSec: 30,
-  /** One attempt of a job or export, across all its deliveries. */
-  maxJobSec: 45 * 60,
+  /** One attempt of a job or export, across all its deliveries. Long enough to process a two-hour recording. */
+  maxJobSec: 4 * 60 * 60,
   /** A "running" row older than this has no consumer left (15-minute limit plus a margin). */
   runningLeaseSec: 16 * 60,
   /** Daily limits per user (rolling 24 hours) for work that costs money. */
-  maxTranscribeMsPerDay: 120 * 60 * 1000,
+  maxTranscribeMsPerDay: 240 * 60 * 1000,
   /**
    * Audio a user may lose in a day to paid calls that gave nothing back (too late, unreadable, interrupted, not
    * stored). Those minutes are returned to the allowance above, so this is what stops the same money going round again.
    */
-  maxLostTranscribeMsPerDay: 60 * 60 * 1000,
+  maxLostTranscribeMsPerDay: 120 * 60 * 1000,
   maxFaceRunsPerDay: 40,
   maxExportsPerDay: 40,
   maxMediaRetriesPerDay: 20,
@@ -53,6 +53,9 @@ export const LIMITS = {
   voiceReserveMs: 20_000,
   maxVoiceMsPerDay: 50 * 20_000,
 } as const;
+
+/** How long the first processing of an upload may take: a long recording gets one and a half times its own length. */
+export const workTimeoutSec = (durationMs: number): number => Math.max(LIMITS.ffmpegTimeoutSec, Math.ceil((durationMs / 1000) * 1.5));
 
 export const ALLOWED_EXTENSIONS = ["mp4", "mov", "webm", "mkv"] as const;
 export const ALLOWED_CONTENT_TYPES = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/matroska"] as const;

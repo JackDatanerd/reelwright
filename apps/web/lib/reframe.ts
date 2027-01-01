@@ -62,10 +62,12 @@ export const REFRAME_TEXT = {
   short: "This line is longer than when the crop was made, so over the new part the crop stands still. Press Auto-reframe to follow the face again.",
   noFace: "No face was found in this clip, so nothing was changed. You can still set the position yourself.",
   slow: "Finding faces is taking longer than expected. Try again in a few minutes.",
+  tooMuch: "More than 20 minutes of this recording is on the timeline. Cut it down first, then find the faces.",
 } as const;
 
 /** Why a face job failed, in words. Anything unknown gets the last line. */
 export const FACES_ERROR_TEXT: Record<string, string> = {
+  choose_part: "This recording is too long to search all at once. Cut the timeline down to the part you want first.",
   daily_limit: "You have reached today's limit for finding faces. Try again tomorrow.",
   not_ready: "This clip is still being prepared. Try again in a moment.",
   not_a_clip: "Only video clips can be reframed.",

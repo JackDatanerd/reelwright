@@ -1,3 +1,4 @@
+import { LIMITS } from "@reelwright/media";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,7 +115,7 @@ describe.skipIf(!hasFfmpeg)("processMedia with real ffmpeg", () => {
   it("rejects audio-only files and files that are too long", async () => {
     const aud = synth("only.mp4", ["-f", "lavfi", "-i", "sine=f=440:d=2", "-c:a", "aac", "-f", "mp4"]);
     expect(await go(aud)).toEqual({ ok: false, error: "no_video_stream" });
-    const long = synth("long.mp4", ["-f", "lavfi", "-i", "color=c=black:s=64x64:r=1:d=700", "-c:v", "libx264", "-preset", "ultrafast"]);
+    const long = synth("long.mp4", ["-f", "lavfi", "-i", `color=c=black:s=64x64:r=1:d=${LIMITS.maxDurationSec + 100}`, "-c:v", "libx264", "-preset", "ultrafast"]);
     expect(await go(long)).toEqual({ ok: false, error: "too_long" });
   }, 120_000);
 

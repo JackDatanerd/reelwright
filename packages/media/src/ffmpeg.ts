@@ -142,9 +142,16 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
   ];
 }
 
+/**
+ * 96 kb/s, less for a very long recording: the whole file is sent to the transcriber in one piece and has to stay
+ * under its size limit. Speech is still clear at the lowest this gives for the longest recording allowed.
+ */
+export const audioKbps = (durationMs: number): number =>
+  durationMs > 0 ? Math.max(32, Math.min(96, Math.floor((LIMITS.maxTranscribeAudioBytes * 0.9 * 8) / durationMs))) : 96;
+
 /** Audio for transcription and later processing: 48 kHz mono AAC. No loudness change yet (Session 10). */
-export function audioArgs(input: string, output: string, o: SoundPick = {}): string[] {
-  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, 48000), "-ac", "1", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1", output];
+export function audioArgs(input: string, output: string, o: SoundPick = {}, durationMs = 0): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, 48000), "-ac", "1", "-ar", "48000", ...CAP, "-c:a", "aac", "-b:a", `${audioKbps(durationMs)}k`, "-map_metadata", "-1", output];
 }
 
 /** Session 13: a playable copy of a music file for the preview: 48 kHz stereo AAC (the picture of a cover, if any, is dropped). */

@@ -1,3 +1,27 @@
+# Long recordings (repurposing, stage 3)
+
+No migration. Redeploy the API Worker (with its container class), the media worker image and the web app, together.
+
+Changed limits (`packages/media/src/limits.ts`): video length 10 min -> 2 hours; upload 2 GB -> 5 GB; storage per user
+5 GB -> 20 GB; transcription per user per day 120 -> 240 min (ElevenLabs bills by the minute: check this is what you want);
+lost paid calls per day 60 -> 120 min; one job attempt 45 min -> 4 hours. Export stays capped at 15 minutes.
+
+Built:
+- Processing timeouts grow with the length of the file.
+- The sound sent for transcription is encoded lower for long files, so it stays under the 40 MB the Worker can hold.
+- Face finding on a recording over 10 minutes searches only the parts the timeline uses (at most 20 minutes at once),
+  and Auto-reframe plans each part on its own.
+
+Verified here: unit tests; a real 65-minute file (tiny picture) through processing and face finding over parts. Measured
+on 2 cores: a 1080p file processes at about 4.6x real time (synthetic footage).
+
+NOT verified: Cloudflare (container disk and run time, streaming a multi-GB original through the storage gate, queue
+redelivery over hours), ElevenLabs on an hour-long file, a real 1080p or 4K hour, editor speed with a transcript of
+10,000+ words, upload of several GB from a browser.
+
+Your checks on staging: upload a real hour-long recording, transcribe it, check the editor stays usable, trim to one
+section, Auto-reframe it and export.
+
 # Caption editor, stage 2a: full style controls and many fonts (repurposing)
 
 No migration. Redeploy the media worker (new fonts in its image), the API Worker and the web app, together.

@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, barIndex, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -159,6 +159,18 @@ function download(document_: unknown, filename: string): void {
   const a = document.createElement("a");
   a.href = href; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
+
+/** The parts of a long recording to search for faces; a short one is searched whole (undefined). */
+function needFaces(p: Project, assetId: string, durations: Record<string, number | null>) {
+  const ms = durations[assetId] ?? 0;
+  return ms > FACES_WHOLE_MAX_MS ? usedRanges(p, assetId, ms) : undefined;
+}
+
+/** The part of a face track that belongs to this line. */
+function segmentFor(track: FaceTrack, p: Project, clip: Project["sequence"][number]): FaceTrack {
+  const range = clipSourceRange(p, clip);
+  return range ? segmentOf(track, range.start, range.end) : track;
 }
 
 export function Editor({ projectId, transcribed, durations, request, name, media, music: musicFiles = NO_MUSIC, videos = NO_VIDEOS, draft = null, pasteTargets = NO_TARGETS, onScript }: EditorProps) {
@@ -1057,7 +1069,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     autoClip.current = clipId;
     autoAsset.current = targetClip.assetId;
     setAuto({ kind: "working", text: "" });
-    const r = await findFaces(targetClip.assetId, liveDeps, stop, again, (percent) => setAuto({ kind: "working", text: "", percent }));
+    const r = await findFaces(targetClip.assetId, liveDeps, stop, again, (percent) => setAuto({ kind: "working", text: "", percent }), needFaces(history.present, targetClip.assetId, durations));
     if (stop.cancelled) return;
     setMeasureAgain((n) => n + 1); // the face check can run now
     if (!r.ok) { setAuto({ kind: "problem", text: r.text }); return; }
@@ -1065,7 +1077,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const shape = shapeToFollow(history.present, targetClip, ratio);
     const out = RATIO_SIZE[shape];
     if (nothingToCrop(r.track.width, r.track.height, out.width, out.height)) { setAuto({ kind: "done", text: REFRAME_TEXT.nothingToCrop }); return; }
-    const path = planReframe(r.track, out.width, out.height, speechOf(history.present, targetClip.assetId));
+    const path = planReframe(segmentFor(r.track, history.present, targetClip), out.width, out.height, speechOf(history.present, targetClip.assetId));
     if (!path) { setAuto({ kind: "problem", text: REFRAME_TEXT.noFace }); return; }
     // The newest history (the edit may have moved on while the faces were being found), read now, not inside an updater.
     const h = histRef.current;
@@ -1074,7 +1086,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     if (res?.changed) setAuto({ kind: "done", text: hasSpeakerScores(r.track) ? REFRAME_TEXT.followsTalker : REFRAME_TEXT.followsFace });
     else if (res?.note === "no_change") setAuto({ kind: "done", text: REFRAME_TEXT.unchanged });
     else setAuto({ kind: "problem", text: res?.note === "unknown_clip" || !res?.note ? "That clip is no longer in the timeline." : REFRAME_MESSAGE[res.note] });
-  }, [targetClip, history, raw, previewing, auto.kind, ratio, keepTrack]);
+  }, [targetClip, history, raw, previewing, auto.kind, ratio, keepTrack, durations]);
 
   // Every clip that has no crop of its own in this shape; a position set by hand is never overwritten. One undo step.
   const autoReframeAll = useCallback(async () => {
@@ -1088,19 +1100,25 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setAuto({ kind: "working", text: "" });
     const paths = new Map<string, ReturnType<typeof planReframe>>(); // by video and shape
     const shapeOf = new Map(todo.map((c) => [c.id, shapeToFollow(history.present, c, ratio)]));
+    const pathKey = new Map<string, string>(); // a long video is searched, and planned, in parts
     let problem = "";
     let shaped = 0; // clips of a video that is already this shape
     for (const assetId of new Set(todo.map((c) => c.assetId))) {
       autoAsset.current = assetId;
       setAuto({ kind: "working", text: "" }); // the next file starts from nothing
-      const r = await findFaces(assetId, liveDeps, stop, false, (percent) => setAuto({ kind: "working", text: "", percent }));
+      const r = await findFaces(assetId, liveDeps, stop, false, (percent) => setAuto({ kind: "working", text: "", percent }), needFaces(history.present, assetId, durations));
       if (stop.cancelled) return;
       if (!r.ok) { problem = r.text; continue; }
       keepTrack(assetId, r.track);
       for (const c of todo.filter((c) => c.assetId === assetId)) {
         const shape = shapeOf.get(c.id)!, out = RATIO_SIZE[shape];
         if (nothingToCrop(r.track.width, r.track.height, out.width, out.height)) shaped++;
-        else if (!paths.has(`${assetId} ${shape}`)) paths.set(`${assetId} ${shape}`, planReframe(r.track, out.width, out.height, speechOf(history.present, assetId)));
+        else {
+          const part = segmentFor(r.track, history.present, c);
+          const key = `${assetId} ${shape} ${part.frames[0]?.t ?? 0}`;
+          if (!paths.has(key)) paths.set(key, planReframe(part, out.width, out.height, speechOf(history.present, assetId)));
+          pathKey.set(c.id, key);
+        }
       }
     }
     setMeasureAgain((n) => n + 1);
@@ -1111,7 +1129,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     let full = 0; // clips whose crop positions the project has no room for
     for (const c of todo) {
       const shape = shapeOf.get(c.id)!;
-      const path = paths.get(`${c.assetId} ${shape}`);
+      const path = paths.get(pathKey.get(c.id) ?? "");
       const now = next.sequence.find((x) => x.id === c.id);
       if (!path || !now || !due(next, now)) continue; // gone, or framed by hand meanwhile
       const res = applyReframePath(next, c.id, path, shape);
@@ -1123,7 +1141,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const wanted = todo.length - shaped;
     const text = wanted ? `${full ? REFRAME_TEXT.allFull(done, wanted, REFRAME_MESSAGE.project_full) : REFRAME_TEXT.allDone(done, wanted)}${problem ? ` ${problem}` : ""}` : REFRAME_TEXT.nothingToCrop;
     setAuto({ kind: problem || full || (wanted && !done) ? "problem" : "done", text });
-  }, [targetClip, history, raw, previewing, auto.kind, ratio, keepTrack]);
+  }, [targetClip, history, raw, previewing, auto.kind, ratio, keepTrack, durations]);
 
   const targetTrack = targetClip ? faceTracks.get(targetClip.assetId) : undefined;
   const faceList = useMemo(() => (targetTrack && targetSrcMs !== null ? faceChoices(targetTrack, targetSrcMs, RATIO_SIZE[ratio].width, RATIO_SIZE[ratio].height) : null), [targetTrack, targetSrcMs, ratio]);

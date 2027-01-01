@@ -188,6 +188,8 @@ export interface FacesRequest {
   /** Time between analysed frames (ms), from core's `faceSampleMs`. */
   sampleMs: number;
   durationMs: number;
+  /** Search only these parts of the source, [start, end] in ms, sorted and apart. Absent = all of it. */
+  ranges?: Array<[number, number]>;
 }
 export interface FacesInfo { frames: number; framesWithFace: number; width: number; height: number; detector: string }
 export type FacesRunResult =

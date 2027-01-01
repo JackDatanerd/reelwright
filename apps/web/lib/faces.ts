@@ -1,7 +1,7 @@
 "use client";
 // Session 14: ask for the faces of a clip, wait for the job, read the track. The outside world is passed in, so the
 // waiting logic is testable without a server; `liveDeps` is the real one.
-import { parseFaceTrack, type FaceTrack } from "@reelwright/core";
+import { FACES_SEARCH_MAX_MS, mergeRanges, parseFaceTrack, rangesLength, searchedRanges, trackCovers, type FaceTrack, type Range } from "@reelwright/core";
 import { api, ApiError, signInState } from "./api";
 import { supabase } from "./supabase";
 import { REFRAME_TEXT, facesError } from "./reframe";
@@ -10,7 +10,7 @@ export type FacesOutcome = { ok: true; track: FaceTrack } | { ok: false; text: s
 export interface FacesDeps {
   /** The finished track, or null when none exists yet. */
   fetchTrack(assetId: string): Promise<unknown | null>;
-  start(assetId: string): Promise<void>;
+  start(assetId: string, ranges?: Range[]): Promise<void>;
   /** The newest face job's state, or null when there is none. */
   jobState(assetId: string): Promise<{ status: string; error: string | null } | null>;
   sleep(ms: number): Promise<void>;
@@ -22,11 +22,12 @@ export interface FacesDeps {
 }
 
 export const FACES_POLL_MS = 2500;
-export const FACES_GIVE_UP_MS = 25 * 60 * 1000;
+export const FACES_GIVE_UP_MS = 75 * 60 * 1000;
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
 
-export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false, onPercent?: (percent: number) => void): Promise<FacesOutcome> {
+export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false, onPercent?: (percent: number) => void, need?: Range[]): Promise<FacesOutcome> {
+  if (need && rangesLength(need) > FACES_SEARCH_MAX_MS) return { ok: false, text: REFRAME_TEXT.tooMuch };
   const read = async (): Promise<FacesOutcome> => {
     try {
       const raw = await d.fetchTrack(assetId);
@@ -35,15 +36,21 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
       return t.ok ? { ok: true, track: t.track } : { ok: false, text: facesError("bad_track") };
     } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
   };
-  if (!again) try {
+  let ranges = need;
+  try {
     const raw = await d.fetchTrack(assetId);
     const t = raw === null ? null : parseFaceTrack(raw);
-    if (t?.ok) return { ok: true, track: t.track }; // already found once: no need to look again
+    if (t?.ok) {
+      if (!again && (!need || trackCovers(t.track, need))) return { ok: true, track: t.track }; // already found once: no need to look again
+      // Keep the parts searched before, so that other lines do not lose their faces, while that stays within one search.
+      const both = need && mergeRanges([...searchedRanges(t.track), ...need]);
+      if (both && rangesLength(both) <= FACES_SEARCH_MAX_MS) ranges = both;
+    }
   } catch (e) {
-    if (codeOf(e) !== "bad_track") return { ok: false, text: facesError(codeOf(e)) };
+    if (!again && codeOf(e) !== "bad_track") return { ok: false, text: facesError(codeOf(e)) };
   }
   // None yet, or the stored one cannot be read: look (again).
-  try { await d.start(assetId); } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
+  try { await d.start(assetId, ranges); } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
   if (stop.abandon) await d.cancel?.(assetId).catch(() => {});
   const t0 = d.now();
   while (!stop.cancelled) {
@@ -70,7 +77,7 @@ export const liveDeps: FacesDeps = {
   async fetchTrack(assetId) {
     try { return await api<unknown>(`/api/assets/${assetId}/faces`); } catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; }
   },
-  async start(assetId) { await api(`/api/assets/${assetId}/faces`, { method: "POST" }); },
+  async start(assetId, ranges) { await api(`/api/assets/${assetId}/faces`, { method: "POST", ...(ranges ? { body: JSON.stringify({ ranges }) } : {}) }); },
   async jobState(assetId) {
     const r = await supabase().from("jobs").select("status,error").eq("asset_id", assetId).eq("kind", "faces").order("created_at", { ascending: false }).limit(1);
     const row = (r.data ?? [])[0] as { status: string; error: string | null } | undefined;

@@ -95,15 +95,15 @@ describe("files", () => {
 describe("limits", () => {
   it("parallel uploads cannot pass the quota", async () => {
     const rs = await Promise.all(Array.from({ length: 10 }, () => upload(LIMITS.maxUploadBytes)));
-    expect(rs.filter((r) => r.status === 201)).toHaveLength(2);
+    expect(rs.filter((r) => r.status === 201)).toHaveLength(LIMITS.maxUserStorageBytes / LIMITS.maxUploadBytes);
   });
   it("transcription and face finding stop at the daily limit; a refused duplicate costs nothing", async () => {
     const a = clip({ status: "ready", has_audio: true, duration_ms: LIMITS.maxTranscribeMsPerDay });
     const b = clip({ status: "ready", has_audio: true, duration_ms: 1000 });
     expect((await call("POST", `/api/assets/${a.id}/transcribe`)).status).toBe(202);
     expect((await call("POST", `/api/assets/${b.id}/transcribe`)).status).toBe(429);
-    await call("POST", `/api/assets/${a.id}/faces`);
-    await call("POST", `/api/assets/${a.id}/faces`);
+    await call("POST", `/api/assets/${b.id}/faces`);
+    await call("POST", `/api/assets/${b.id}/faces`);
     expect(w.spends.filter((x) => x.kind === "faces")).toHaveLength(1);
   });
   it("long filenames are cut between characters, and big bodies are refused", async () => {
@@ -207,5 +207,19 @@ describe("export files (section 3)", () => {
     expect(await handleJob({ jobId: job.id }, w.deps)).toBe("retry");
     expect(job).toMatchObject({ status: "queued", error: "storage_failed" });
     expect(w.runs).toHaveLength(0);
+  });
+});
+
+describe("face search over parts of a long recording", () => {
+  const ask = (id: string, body?: object) => call("POST", `/api/assets/${id}/faces`, U1, body);
+  const long = () => clip({ status: "ready", has_audio: true, duration_ms: 3_600_000 });
+  it("refuses to search an hour at once, and keeps the parts asked for on the job", async () => {
+    const a = long();
+    expect((await ask(a.id)).status).toBe(422);
+    expect((await ask(a.id, { ranges: [[0, 1_500_000]] })).status).toBe(422);
+    expect((await ask(a.id, { ranges: [[60_000, 30_000]] })).status).toBe(400);
+    expect((await ask(a.id, { ranges: [[0, 4_000_000]] })).status).toBe(400);
+    expect((await ask(a.id, { ranges: [[60_000, 90_000], [600_000, 660_000]] })).status).toBe(202);
+    expect(w.jobs.at(-1)!.params).toEqual({ ranges: [[60_000, 90_000], [600_000, 660_000]] });
   });
 });

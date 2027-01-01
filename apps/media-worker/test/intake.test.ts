@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { assetPrefix, chunkArgs, chunkFilterGraph, ffprobeArgs, pcmArgs, type ExportSegmentInput, type RunResult } from "@reelwright/media";
+import { LIMITS, assetPrefix, chunkArgs, chunkFilterGraph, ffprobeArgs, pcmArgs, type ExportSegmentInput, type RunResult } from "@reelwright/media";
 import { createJobRunner } from "../src/jobs";
 import { processMedia } from "../src/pipeline";
 import { LocalStorage, type Storage } from "../src/storage";
@@ -91,7 +91,7 @@ describe.skipIf(!hasFfmpeg)("the length is measured, not believed", () => {
   }, 60_000);
 
   it("a header that claims less than the file holds does not get a long video in", async () => {
-    ff(...video("64x64", 605, ":r=2"), ...H264, "-movflags", "+faststart", file("liar.mp4"));
+    ff(...video("64x64", LIMITS.maxDurationSec + 5, ":r=2"), ...H264, "-movflags", "+faststart", file("liar.mp4"));
     // Patch the movie and track durations to 5 seconds.
     const b = readFileSync(file("liar.mp4"));
     for (const [box, at] of [["mvhd", 16], ["tkhd", 20], ["mdhd", 16]] as const) {

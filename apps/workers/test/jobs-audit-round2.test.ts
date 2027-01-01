@@ -174,7 +174,7 @@ describe("edges of a delivery", () => {
     w.deps.now = () => now;
     w.setRunner(pending); await handleJob({ jobId }, w.deps);
     const message = next(w);
-    now += 46 * 60 * 1000;
+    now += (LIMITS.maxJobSec + 60) * 1000;
     const real = w.deps.db.getAsset;
     let calls = 0;
     w.deps.db.failUnfinishedAsset = ((original) => async (id: string, error: string) => {

@@ -303,7 +303,14 @@ export interface FaceChoice { box: FaceBox; x: number; y: number; z: number }
 /** The faces at source time `t`, for the person to say which one should be on screen. */
 export function faceChoices(track: FaceTrack, t: number, outW = 1080, outH = 1920): FaceChoice[] {
   if (!track.frames.length) return [];
-  const i = Math.max(0, Math.min(track.frames.length - 1, Math.round(t / track.sampleMs)));
+  // The picture nearest this moment. A long recording is searched in parts, so its place in the list says nothing.
+  let i = 0;
+  for (let lo = 0, hi = track.frames.length - 1; lo <= hi;) {
+    const mid = (lo + hi) >> 1;
+    if (track.frames[mid]!.t <= t) { i = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  if (i + 1 < track.frames.length && track.frames[i + 1]!.t - t < t - track.frames[i]!.t) i++;
+  if (Math.abs(track.frames[i]!.t - t) > track.sampleMs * 2) return [];
   const faces = track.frames[i]!.faces.filter((b) => b.s >= REFRAME_TUNING.minScore);
   const across = cropWidthShare(track.width, track.height, outW, outH);
   const down = cropHeightShare(track.width, track.height, outW, outH);

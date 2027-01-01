@@ -104,7 +104,7 @@ export interface JobRow {
    * Transcription jobs carry the language choice; a process_media job carries `soundTrack` when it makes a ready clip
    * again from another track. `sending`: set while the paid transcription call is under way (see transcribe.ts).
    */
-  params: (Partial<TranscribeParams> & { sending?: true }) | Record<string, never>;
+  params: (Partial<TranscribeParams> & { sending?: true; ranges?: Array<[number, number]> }) | Record<string, never>;
   started_at?: string | null;
   /** The allowance event this job was paid from (transcription), to give back if we fail it. */
   spend_id?: string | null;
@@ -238,7 +238,7 @@ export interface Db {
   audioAssetIdsInProject(projectId: string): Promise<string[]>;
   getAsset(id: string): Promise<AssetRow | null>;
   updateAsset(id: string, patch: Partial<Omit<AssetRow, "id">>): Promise<void>;
-  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams | SoundChangeParams, spendId?: string): Promise<JobRow | null>; // null when a live job of that kind already exists
+  createJobIfNone(assetId: string, ownerId: string, kind?: JobRow["kind"], params?: TranscribeParams | SoundChangeParams | { ranges: Array<[number, number]> }, spendId?: string): Promise<JobRow | null>; // null when a live job of that kind already exists
   getJob(id: string): Promise<JobRow | null>;
   /** The queued or running job of this kind for a file, if there is one. */
   liveJob(assetId: string, kind: JobRow["kind"]): Promise<JobRow | null>;

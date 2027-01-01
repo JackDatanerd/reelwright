@@ -1,4 +1,4 @@
-import { faceSampleMs } from "@reelwright/core";
+import { faceSampleMs, rangesLength, type Range } from "@reelwright/core";
 import { assetPrefix, isPending, isUnstarted, keys, type FacesError, type FacesRunResult } from "@reelwright/media";
 import { firmly, handOver, refund, recording, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 import type { AssetRow, Deps, JobRow } from "./env";
@@ -39,7 +39,8 @@ async function find(job: JobRow, asset: AssetRow, held: Held, used: number, d: D
     let r: Awaited<ReturnType<Deps["runFaces"]>>;
     if (kept) { r = said = kept; answered = true; }
     else try {
-      r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(durationMs), durationMs }, attempt);
+      const ranges = (job.params as { ranges?: Range[] }).ranges;
+      r = await d.runFaces({ jobId: job.id, prefix, proxyKey: keys.proxy(prefix), sampleMs: faceSampleMs(ranges ? rangesLength(ranges) : durationMs), durationMs, ...(ranges ? { ranges } : {}) }, attempt);
       answered = !isPending(r);
     } catch (e) {
       r = { ok: false, error: "unavailable" };

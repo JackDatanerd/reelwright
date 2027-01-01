@@ -2,8 +2,8 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, SOURCE_FORMATS, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, sourceMatrix, waveformFile, waveformPcmArgs,
-  DURATION_TOLERANCE_MS, claimedMediaMs, keyAllowed, type JobError, type MediaWarning, type ProxyOptions, type RunRequest, type RunResult, type SoundPick,
+  AUDIO_LIMITS, LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioArgs, ffprobeArgs, keys, musicPreviewArgs, SOURCE_FORMATS, parseAudioProbe, parseProbe, pcmToPeaks, proxyArgs, sourceMatrix, waveformFile, waveformPcmArgs,
+  DURATION_TOLERANCE_MS, workTimeoutSec, claimedMediaMs, keyAllowed, type JobError, type MediaWarning, type ProxyOptions, type RunRequest, type RunResult, type SoundPick,
 } from "@reelwright/media";
 import { chooseAudio, pickOf, trackChoices, usableTracks } from "./audio";
 import { fallsShort, soundFileCut } from "./cut";
@@ -92,7 +92,8 @@ type Report = ReturnType<typeof progressReport>;
 /** Encode the proxy, moving the report from `from` to `to` percent as FFmpeg says how far it is. */
 async function encodeProxy(input: string, proxy: string, o: ProxyOptions, claimedMs: number, report: Report, [from, to]: [number, number]) {
   return run("ffmpeg", proxyArgs(input, proxy, { ...o, progress: true }), {
-    timeoutMs: LIMITS.ffmpegTimeoutSec * 1000,
+    // A file that claims no length (a browser recording) could be any length up to the limit.
+    timeoutMs: workTimeoutSec(claimedMs > 0 ? claimedMs : LIMITS.maxDurationSec * 1000) * 1000,
     onStdout: (text) => {
       const us = [...text.matchAll(/^out_time_us=(\d+)$/gm)].pop()?.[1];
       // A browser recording claims no length: there is then nothing to measure against.
@@ -202,7 +203,7 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
         info.hasAudio = false;
         info.audioCodec = null;
       } else {
-        const ax = await run("ffmpeg", audioArgs(input, audio, sound), { timeoutMs: t });
+        const ax = await run("ffmpeg", audioArgs(input, audio, sound, measured), { timeoutMs: t });
         if (ax.timedOut) return fail("timeout");
         if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail(encodeError(ax.code, ax.stderr)); }
         peaks = pcmToPeaks(w.bytes);
@@ -247,8 +248,9 @@ async function processMusic(req: RunRequest, probed: unknown, input: string, dir
   report.at(90);
   const measured = Math.round((w.bytes.length / 2 / WAVEFORM_RATE) * 1000);
   if (measured === 0) return fail("no_audio_stream");
-  if (measured > maxMs) return fail("too_long");
-  const info = { ...p.info, durationMs: Math.min(measured, LIMITS.maxDurationSec * 1000) };
+  // Music has its own, much shorter limit than a recording.
+  if (measured > AUDIO_LIMITS.maxDurationSec * 1000 + DURATION_TOLERANCE_MS) return fail("too_long");
+  const info = { ...p.info, durationMs: Math.min(measured, AUDIO_LIMITS.maxDurationSec * 1000) };
   const cut = await soundFileCut(input, probed, (await stat(input)).size, measured, track?.index ?? 0);
   if (cut || isDamaged(ax.stderr)) {
     info.warning = cut ? "cut_short" : "damaged";

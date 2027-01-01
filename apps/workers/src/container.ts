@@ -11,7 +11,7 @@ import type { Env } from "./env";
  * If this is where staging fails, the HTTP contract with the container (POST /run, GET /health) is host-neutral,
  * so only this file changes to move to Fly.io / Cloud Run.
  */
-const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB, 16 GB disk: room for a 2 GB original plus outputs
+const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB, 16 GB disk: room for a 5 GB original plus outputs
 /**
  * How long a working container outlives a quiet Durable Object. Between two deliveries of one job the next message
  * waits its turn in the queue, behind other people's jobs, so this covers a whole attempt: a container stopped in that

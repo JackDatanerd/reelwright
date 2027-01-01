@@ -34,7 +34,7 @@ describe("paid calls that give nothing back", () => {
       const { w, ask, run } = await clip();
       w.setTranscriber(async () => { throw new TranscriberError(code, "x"); });
       const statuses: number[] = [];
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < LIMITS.maxLostTranscribeMsPerDay / 600_000 + 4; i++) {
         const res = await ask();
         statuses.push(res.status);
         if (res.status === 202) await run();

@@ -26,6 +26,9 @@ const COMMON = new Set("that this with have your just they them then than what w
 const CONTRACTION = /(n't|'(re|ve|ll|d|m)|^(it|that|there|here|what|he|she|let|who|where|how)'s)$/;
 /** Capitalised for their grammar, not because they are names. */
 const TITLES = new Set("mr mrs ms dr prof sr jr st".split(" "));
+/** The first word of quoted speech ("Stop, or "Stop!") has its capital for that reason. A quoted name closes its quote. */
+const startsQuote = (text: string): boolean =>
+  /^["'\u201c\u2018\u00ab\u201e\u300c\u300e]/u.test(text) && (!/.["'\u201d\u2019\u201c\u00bb\u300d\u300f][.,;:!?]*$/u.test(text) || /[.!?]["'\u201d\u2019\u00bb]+[,;:]?$/u.test(text));
 /** A word this often said (and not a common one) counts as repeated. */
 export const REPEAT_AT = 3;
 
@@ -60,7 +63,7 @@ export function suggestEmphasis(p: Project): EmphasisSuggestion[] {
     const text = t.text ?? "";
     const w = normWord(text);
     const reason = hasNumber(text) ? "number"
-      : !starts.has(t.id) && /^[^\p{L}]*\p{Lu}\p{Ll}/u.test(text) && !/^I(['’]|$)/.test(text) && !TITLES.has(w) ? "name"
+      : !starts.has(t.id) && !startsQuote(text) && /^[^\p{L}]*\p{Lu}\p{Ll}/u.test(text) && !/^I(['’]|$)/.test(text) && !TITLES.has(w) ? "name"
         : w.length >= 4 && !COMMON.has(w) && !CONTRACTION.test(w) && count.get(w)! >= REPEAT_AT ? "repeated" : null;
     if (reason) out.push({ tokenId: t.id, text, reason });
   }

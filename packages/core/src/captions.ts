@@ -1,5 +1,6 @@
 import { chunkWords, resolveOptions, type CaptionOptions, type ChunkWord, type ResolvedCaptionOptions, type StartReason } from "./chunker";
 import { CoreError } from "./errors";
+import { sentenceEndsWithin } from "./lexicon";
 import { createTimeMap, type TimeMap } from "./timemap";
 import type { Clip, Project, Token, WordLook } from "./types";
 
@@ -94,11 +95,13 @@ export function clipWords(p: Project, tm: TimeMap, clip: Clip, override?: FlagOv
   // A hidden word is not shown, but it is speech: only the real silence around it counts as a pause.
   let heardTo: number | undefined; // end of the last hidden word since the last shown one
   let quiet = 0; // the longest silence since the last shown word
+  let gone: string[] = []; // cut and hidden words since the last shown one
 
   for (const t of clipRange(p, clip)) {
     if (t.kind !== "word") continue;
     if (cut.has(t.id) || t.captionHidden === true) {
       if (t.break !== undefined) carried = t.break;
+      gone.push(t.text ?? "");
       if (!cut.has(t.id)) {
         const from = tm.toTimeline(clip.id, t.start, "start");
         if (from !== null) quiet = Math.max(quiet, from - (heardTo ?? prevEnd));
@@ -117,6 +120,8 @@ export function clipWords(p: Project, tm: TimeMap, clip: Clip, override?: FlagOv
     prevEnd = end;
     const w: ChunkWord = { text: t.text ?? "", start, end };
     if (flag !== undefined) w.flag = flag;
+    if (sentenceEndsWithin(gone, w.text)) w.sentenceBefore = true;
+    gone = [];
     if (heardTo !== undefined) w.pauseBefore = Math.max(quiet, w.start - heardTo);
     heardTo = undefined;
     quiet = 0;

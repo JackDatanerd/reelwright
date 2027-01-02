@@ -38,6 +38,11 @@ export interface Token {
   /** The person's own timing: ms the caption starting (inShift) or ending (outShift) at this word is moved. */
   inShift?: number;
   outShift?: number;
+  /**
+   * A word that sounds like a filler and stays: clean-up never offers it. "person": they unticked it. "language": the
+   * video is in a language where "um" and "er" are real words.
+   */
+  keep?: "person" | "language";
   /** A held gap (e.g. a silent shot) that silence removal must skip. */
   hold?: boolean;
   /** Timing was not measured from audio: a hand-added word, or a neighbour whose span was shared with one (SPEC 5). */

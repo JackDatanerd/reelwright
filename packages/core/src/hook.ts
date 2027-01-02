@@ -1,7 +1,7 @@
 import { takenClipIds } from "./clips";
 import { playedMs, restorePause, tightenPauses } from "./cleanup";
 import { CoreError } from "./errors";
-import { hasNumber, isSentenceEnd, normWord } from "./lexicon";
+import { hasNumber, isSentenceEnd, normWord, sentenceEndsWithin } from "./lexicon";
 import { TIGHT_PAUSE_MS, giveRoom } from "./quiet";
 import { CUT_PADDING_MS, createTimeMap, type TimeMap } from "./timemap";
 import { TIMELINE_MESSAGE, reorderClip, splitClip, type TimelineNote } from "./timeline";
@@ -60,13 +60,20 @@ export const wordKey = (text: string): string => normWord(text).replace(/'/g, ""
 export function sentencesOf(p: Project): Sentence[] {
   const index = new Map(p.tokens.map((t, i) => [t.id, i]));
   const out: Array<Sentence & { closed: boolean }> = [];
+  const said = p.tokens.filter((t) => t.kind === "word");
+  const saidAt = new Map(said.map((t, i) => [t.id, i]));
   for (const clip of p.sequence) {
     const cut = new Set(clip.removed);
     const words = p.tokens.slice(index.get(clip.firstTokenId), index.get(clip.lastTokenId)! + 1).filter((t) => t.kind === "word" && !cut.has(t.id));
     let cur: Token[] = [];
     words.forEach((t, i) => {
       cur.push(t);
-      const closed = endsSentence(t.text ?? "", words[i + 1]?.text);
+      // The cut words after this one, up to the next that is heard (or the end of the line).
+      const gone: string[] = [];
+      let j = saidAt.get(t.id)! + 1;
+      while (said[j] && cut.has(said[j]!.id)) gone.push(said[j++]!.text ?? "");
+      const next = words[i + 1] ?? (said[j]?.assetId === t.assetId ? said[j] : undefined);
+      const closed = endsSentence(t.text ?? "", words[i + 1]?.text) || sentenceEndsWithin(gone, next?.text);
       if (closed || i === words.length - 1) { out.push({ clip, words: cur, whole: true, closed }); cur = []; }
     });
   }
@@ -77,12 +84,11 @@ export function sentencesOf(p: Project): Sentence[] {
     const from = index.get(x.words[x.words.length - 1]!.id)!;
     const to = index.get(y.words[0]!.id)!;
     const cut = new Set([...x.clip.removed, ...y.clip.removed]);
-    if (to > from && p.tokens.slice(from + 1, to).every((t) => t.kind !== "word" || cut.has(t.id))) { x.whole = y.whole = false; x.runsOn = true; }
+    const between = p.tokens.slice(from + 1, Math.max(from + 1, to)).filter((t) => t.kind === "word");
+    if (to > from && between.every((t) => cut.has(t.id)) && !sentenceEndsWithin(between.map((t) => t.text ?? ""), y.words[0]!.text)) { x.whole = y.whole = false; x.runsOn = true; }
   }
   // The other half need not be next to it, or anywhere. So read the transcript on both sides: only words that were CUT may be
   // missing before the sentence's end or after its start.
-  const said = p.tokens.filter((t) => t.kind === "word");
-  const saidAt = new Map(said.map((t, i) => [t.id, i]));
   const cutSomewhere = new Set(p.sequence.flatMap((c) => c.removed));
   const played = new Set(p.sequence.flatMap((c) => {
     const cut = new Set(c.removed);

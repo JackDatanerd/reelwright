@@ -82,6 +82,8 @@ export interface ChunkWord {
   flag?: "force" | "forbid";
   /** The silence before this word, when hidden words make it shorter than the space since the word before. */
   pauseBefore?: number;
+  /** A word cut or hidden just before this one ended a sentence. */
+  sentenceBefore?: true;
 }
 
 /** No caption ever holds more words than an export accepts, whatever the flags say. */
@@ -145,7 +147,7 @@ export function chunkWords(words: readonly ChunkWord[], opts: ResolvedCaptionOpt
     run = w.flag === "forbid" && !full ? run + 1 : 1;
     if (w.flag === "forbid" && !full) forbidden[i] = true;
     else if (w.flag === "force") hard[i] = "user_break";
-    else if (isSentenceEnd(prev.text, w.text)) hard[i] = "sentence_end";
+    else if (w.sentenceBefore || isSentenceEnd(prev.text, w.text)) hard[i] = "sentence_end";
     else if ((w.pauseBefore ?? w.start - prev.end) > opts.pauseBreakMs) hard[i] = "pause";
   }
 

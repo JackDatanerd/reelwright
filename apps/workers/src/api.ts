@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, documentAssetUse, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, isSavedId, viewSaved, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, documentAssetUse, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, isSavedId, viewSaved, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, protectRealWords, type Range } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES, userFontsIn } from "@reelwright/templates";
 import { dropVideo, planFor } from "./export";
@@ -421,7 +421,7 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!asset || asset.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
     const t = await d.db.userTranscript(c.get("token"), assetId);
     if (!t || t.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    return c.json({ assetId, language: t.language, warnings: t.warnings, audioMs: t.audio_ms, wordCount: t.word_count, tokens: t.tokens });
+    return c.json({ assetId, language: t.language, warnings: t.warnings, audioMs: t.audio_ms, wordCount: t.word_count, tokens: protectRealWords(t.tokens, t.language) });
   });
 
   // 5b) Session 14: find faces in a processed clip, for Auto-reframe. Free to us apart from container time, but still an explicit click.

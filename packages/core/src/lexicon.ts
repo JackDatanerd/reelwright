@@ -86,6 +86,18 @@ export function isSentenceEnd(text: string, next?: string): boolean {
   return !ABBREVIATIONS.has(normWord(t)) && !ABBREVIATIONS.has(normWord(base));
 }
 
+/**
+ * Whether words that are not there (cut, or hidden) took the end of a sentence with them. It did when the last of them
+ * ends one ("channel um. | Why"). An end further in counts only before a capital, so that a cut which splices the
+ * middle of one sentence onto the middle of another still reads as one. `next` is the word that follows them.
+ */
+export function sentenceEndsWithin(gone: readonly string[], next?: string): boolean {
+  const ends = (text: string, i: number) => isSentenceEnd(text, gone[i + 1] ?? next) || /^I\.["'\u201d\u2019)\]]*$/.test(text);
+  if (gone.length === 0) return false;
+  if (ends(gone[gone.length - 1]!, gone.length - 1)) return true;
+  return next !== undefined && capitalised(next) && gone.some(ends);
+}
+
 /** How natural a break after this text is by punctuation alone (0 = none). */
 export function clauseEndStrength(text: string): number {
   const t = stripClosers(text);

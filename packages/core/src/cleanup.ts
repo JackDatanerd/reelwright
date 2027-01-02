@@ -21,6 +21,19 @@ export function isFiller(text: string): boolean {
   return ENGLISH_FILLER.test(w) || SWAHILI_FILLERS.has(w);
 }
 
+/** Fillers in English and Swahili, but ordinary words elsewhere: German "er" (he) and "um", Portuguese "um" (a), Dutch "eer". */
+const REAL_WORD_ELSEWHERE = /^(um|er|e{2,}r)$/;
+
+/**
+ * Keep the words that only sound like fillers, by the language the transcriber reported. An unknown language changes
+ * nothing. "uh", "uhm" and "erm" are still offered everywhere.
+ */
+export function protectRealWords(tokens: readonly Token[], language: string | null): Token[] {
+  const code = (language ?? "").toLowerCase().split(/[-_]/)[0]!;
+  if (["", "en", "eng", "sw", "swa"].includes(code)) return [...tokens];
+  return tokens.map((t) => (t.kind === "word" && t.keep === undefined && REAL_WORD_ELSEWHERE.test(normWord(t.text ?? "")) ? { ...t, keep: "language" } : t));
+}
+
 /** A pause suggestion must save at least this much to be worth showing. */
 const MIN_SAVING_MS = 50;
 
@@ -70,7 +83,7 @@ function fillers(p: Project, tm: TimeMap): CleanupSuggestion[] {
   return p.sequence.flatMap((clip) => {
     const cut = new Set(clip.removed);
     return rangeOfClip(p, clip)
-      .filter((t) => t.kind === "word" && !cut.has(t.id) && isFiller(t.text ?? ""))
+      .filter((t) => t.kind === "word" && !cut.has(t.id) && t.keep === undefined && isFiller(t.text ?? ""))
       .map((t) => ({ id: `f:${clip.id}:${t.id}`, kind: "filler" as const, clipId: clip.id, tokenIds: [t.id], text: t.text ?? "", srcMs: t.start, fromMs: playedIn(of(clip.id), t.start, t.end), toMs: 0, ...(t.estimated ? { estimated: true as const } : {}) }));
   });
 }
@@ -130,6 +143,41 @@ export function pickSuggestion(picked: ReadonlyMap<string, boolean>, s: CleanupS
 export function suggestionTicked(picked: ReadonlyMap<string, boolean>, s: CleanupSuggestion): boolean {
   const said = pickKeys(s).map((key) => picked.get(key));
   return !said.includes(false) && (!s.estimated || said.every((v) => v === true));
+}
+
+/** The suggestions the person unticked, in whole or in part. */
+export const declinedSuggestions = (picked: ReadonlyMap<string, boolean>, list: readonly CleanupSuggestion[]): CleanupSuggestion[] =>
+  list.filter((s) => pickKeys(s).some((key) => picked.get(key) === false));
+
+/**
+ * Remember what was declined in the project itself, so that it is not offered again and the draft leaves it alone: a
+ * filler is marked as staying, a pause is held. A pause some line has already shortened is left as it is.
+ */
+export function keepDeclined(p: Project, declined: readonly CleanupSuggestion[]): Project {
+  const shortened = new Set(p.sequence.flatMap((c) => c.tightened ?? []));
+  const words = new Set(declined.filter((s) => s.kind === "filler").flatMap((s) => s.tokenIds));
+  const gaps = new Set(declined.filter((s) => s.kind === "pause").flatMap((s) => s.tokenIds).filter((id) => !shortened.has(id)));
+  let changed = false;
+  const tokens = p.tokens.map((t): Token => {
+    if (words.has(t.id) && t.keep === undefined) { changed = true; return { ...t, keep: "person" }; }
+    if (gaps.has(t.id) && t.kind === "gap" && t.hold !== true) { changed = true; return { ...t, hold: true }; }
+    return t;
+  });
+  return changed ? { ...p, tokens, version: p.version + 1 } : p;
+}
+
+/** How many fillers the person has chosen to keep. */
+export const keptFillers = (p: Project): number => p.tokens.filter((t) => t.keep === "person").length;
+
+/** Offer the fillers the person kept once more. Words kept because of their language stay kept. */
+export function offerKeptFillers(p: Project): Project {
+  if (keptFillers(p) === 0) return p;
+  const tokens = p.tokens.map((t) => {
+    if (t.keep !== "person") return t;
+    const { keep: _old, ...rest } = t;
+    return rest;
+  });
+  return { ...p, tokens, version: p.version + 1 };
 }
 
 export function applyCleanup(p: Project, chosen: readonly CleanupSuggestion[]): Project {

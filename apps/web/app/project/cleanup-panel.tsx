@@ -1,7 +1,7 @@
 "use client";
 // Session 10: review suggested removals before anything changes, and the sound settings for the export.
 import { useMemo, useState } from "react";
-import { audioSettings, createTimeMap, heldPauses, pickSuggestion, suggestCleanup, suggestionTicked, timelineOfSource, type AudioSettings, type CleanupSuggestion, type Project } from "@reelwright/core";
+import { audioSettings, createTimeMap, declinedSuggestions, heldPauses, keptFillers, pickSuggestion, suggestCleanup, suggestionTicked, timelineOfSource, type AudioSettings, type CleanupSuggestion, type Project } from "@reelwright/core";
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)}s`;
 const describe = (s: CleanupSuggestion) => (s.kind === "filler" ? `Cut “${s.text}”` : `Shorten a pause, ${secs(s.fromMs)} → ${secs(s.toMs)}`);
@@ -14,7 +14,10 @@ export interface CleanupPanelProps {
   listening: string | null;
   /** Play one suggestion; `fillers` are the ticked ones a pause was worked out with. */
   listen: (s: CleanupSuggestion | null, fillers?: CleanupSuggestion[]) => void;
-  apply: (chosen: CleanupSuggestion[]) => void;
+  /** Remove what is ticked and remember what was unticked. */
+  apply: (chosen: CleanupSuggestion[], declined: CleanupSuggestion[]) => void;
+  /** Offer the fillers kept earlier once more. */
+  offerAgain: () => void;
 }
 
 /** Sound settings for the export (Session 10). They live in the inspector since Session 12b. */
@@ -29,7 +32,7 @@ export function AudioPanel({ project, setAudio }: { project: Project; setAudio: 
   );
 }
 
-export function CleanupPanel({ project, disabled, listening, listen, apply }: CleanupPanelProps) {
+export function CleanupPanel({ project, disabled, listening, listen, apply, offerAgain }: CleanupPanelProps) {
   const [open, setOpen] = useState(false);
   // What the person ticked or unticked by hand. Without that, everything is ticked except cuts at guessed times.
   const [picked, setPicked] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -40,6 +43,8 @@ export function CleanupPanel({ project, disabled, listening, listen, apply }: Cl
     return { list: found, unticked: new Set(found.filter(off).map((s) => s.id)) };
   }, [open, project, picked]);
   const chosen = list.filter((s) => !unticked.has(s.id));
+  const declined = declinedSuggestions(picked, list);
+  const kept = open ? keptFillers(project) : 0;
   // Where each one is in the video as it plays now, not in the file it was filmed into.
   const tm = useMemo(() => (open ? createTimeMap(project) : null), [open, project]);
   const when = (s: CleanupSuggestion) => at(tm ? timelineOfSource(tm, s.clipId, s.srcMs) : 0);
@@ -50,7 +55,7 @@ export function CleanupPanel({ project, disabled, listening, listen, apply }: Cl
       <div className="row">
         <button className="secondary" disabled={disabled} aria-expanded={open} onClick={() => { listen(null); setOpen(!open); }}>{open ? "Close clean-up" : "Clean up fillers and pauses"}</button>
       </div>
-      {open && !disabled && held > 0 && <p className="muted">{held} long {held === 1 ? "pause is" : "pauses are"} held and {held === 1 ? "stays" : "stay"} at full length: you held {held === 1 ? "it" : "them"}, or a laugh or another sound was heard there. Click a held pause in the script to let it go.</p>}
+      {open && !disabled && held > 0 && <p className="muted">{held} long {held === 1 ? "pause is" : "pauses are"} held and {held === 1 ? "stays" : "stay"} at full length: you held or unticked {held === 1 ? "it" : "them"}, or a laugh or another sound was heard there. Click a held pause in the script to let it go.</p>}
       {open && !disabled && (list.length === 0 ? <p className="muted">No fillers or long pauses to remove.</p> : (
         <>
           <ul className="list" aria-label="Suggested removals">
@@ -62,10 +67,17 @@ export function CleanupPanel({ project, disabled, listening, listen, apply }: Cl
             ))}
           </ul>
           <div className="row">
-            <button disabled={chosen.length === 0} onClick={() => { listen(null); apply(chosen); setOpen(false); setPicked(new Map()); }}>Remove {chosen.length} ticked</button>
+            <button disabled={chosen.length === 0 && declined.length === 0} onClick={() => { listen(null); apply(chosen, declined); setOpen(false); setPicked(new Map()); }}>{chosen.length === 0 && declined.length > 0 ? `Keep ${declined.length} unticked` : `Remove ${chosen.length} ticked`}</button>
           </div>
+          {declined.length > 0 && <p className="muted">What you untick is kept and not offered again.</p>}
         </>
       ))}
+      {open && !disabled && kept > 0 && (
+        <div className="row">
+          <span className="muted">{kept} {kept === 1 ? "filler is" : "fillers are"} kept.</span>
+          <button className="secondary" onClick={() => { setPicked(new Map()); offerAgain(); }}>Offer {kept === 1 ? "it" : "them"} again</button>
+        </div>
+      )}
     </div>
   );
 }

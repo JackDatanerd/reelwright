@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, savedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, setCaptionEdge, updateTitle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, keepDeclined, offerKeptFillers, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, savedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, setCaptionEdge, updateTitle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, barIndex, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -802,10 +802,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setPreview(null); setPick(null); setRaw(null); setMsg(""); setNote(done);
     setHistory((h) => h && commit(h, next));
   }, []);
-  const applySuggestions = useCallback((chosen: CleanupSuggestion[]) => {
+  const applySuggestions = useCallback((chosen: CleanupSuggestion[], declined: CleanupSuggestion[]) => {
     setPreview(null); setPick(null); setMsg("");
-    setNote(`Removed ${chosen.length}. Click a crossed-out word or a shortened pause to bring it back, or Undo to bring back all of them.`);
-    setHistory((h) => h && commit(h, applyCleanup(h.present, chosen)));
+    setNote(chosen.length ? `Removed ${chosen.length}. Click a crossed-out word or a shortened pause to bring it back, or Undo to bring back all of them.`
+      : `Kept ${declined.length}. Clean-up will not offer ${declined.length === 1 ? "it" : "them"} again.`);
+    setHistory((h) => h && commit(h, keepDeclined(applyCleanup(h.present, chosen), declined)));
+  }, []);
+  const offerFillersAgain = useCallback(() => {
+    setHistory((h) => h && commit(h, offerKeptFillers(h.present)));
   }, []);
   const chooseAudio = useCallback((next: AudioSettings) => {
     setHistory((h) => h && commit(h, setAudioSettings(h.present, next)));
@@ -1208,8 +1212,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     setMeasureAgain((n) => n + 1);
     const r = applyDraft(history.present, draft.assetId, draft.faces);
     const committed = r.changed ? commit(history, r.project) : history;
+    if (committed !== history) setHistory(committed);
+    // Refused for size: nothing changed, so there is nothing to report and "Undo draft" must not take an earlier step back.
+    if (r.changed && committed.present === history.present) return;
     const next = committed === history ? null : committed;
-    if (next) setHistory(next);
     // What was committed, not what the draft returned: a commit may tidy what hangs on a cut.
     setDraftInfo({ report: r.report, note: draft.note, result: next?.present ?? null, rejected: new Set(), problem: null });
     setLeftTab("script");
@@ -1576,7 +1582,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <MomentsPanel projectId={projectId} project={history.present} videos={videos} saved={save === "saved"} disabled={!!raw || (!!previewing && previewing.id !== "moment")} previewing={previewing?.id === "moment"}
                   preview={previewMoment} open={applyClips} />
-                <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} />
+                <CleanupPanel project={history.present} disabled={!!raw} listening={previewing?.id ?? null} listen={listen} apply={applySuggestions} offerAgain={offerFillersAgain} />
                 <ScriptLines project={history.present} items={items} thumbs={thumbs} disabled={!!raw || !!previewing} label={labelLines} reorder={moveClip} actions={phone ? lineActions : undefined}
                   word={scriptWord} />
                 {!phone && <details className="help">

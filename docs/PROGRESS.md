@@ -2265,3 +2265,21 @@ Keep in mind: anything changed by hand in the Supabase dashboard on an object th
 and the check names it. Extra objects of your own are ignored.
 Verified locally: contract suite on Postgres 15, 16 and 17 with PostgREST 14.3.
 NOT checked: hosted Supabase, PostgREST 12 (CI covers it), a real browser.
+
+## Automatic edits (audit of Section 11, round 4)
+
+No migration. Deploy the API Worker, the media-worker image and the web app together: a word may now hold `keep`, which
+an older build reads as a newer field, and captions break differently where a sentence end was cut away.
+
+Fixed: cutting the word that ended a sentence ("um.") joined it to the next one, for hooks, openings and captions; the
+clean-up and the draft cut "um" and "er" in languages where they are real words; a draft refused for size still showed
+its report and "Undo draft" took back the step before; the first word of quoted speech was suggested as a name.
+
+Added: what is unticked in clean-up is remembered (a filler stays, a pause is held), and kept fillers can be offered
+again.
+
+Known limits: a video already in a project before this release carries no language mark (untick the word once and it is
+remembered); an export whose captions change with the new sentence break reads as out of date.
+
+Not verified: a real transcript or audio, a real browser, the Playwright tests, the whole media-worker suite (its
+opening tests were run). The refused-draft fix has no screen test.

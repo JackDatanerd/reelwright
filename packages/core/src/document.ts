@@ -93,6 +93,10 @@ export function parseToken(raw: unknown, i: number): Token | string {
     if (raw.break !== "force" && raw.break !== "forbid") return `tokens[${i}].break is invalid`;
     t.break = raw.break;
   }
+  if (kind === "word" && raw.keep !== undefined) {
+    if (raw.keep !== "person" && raw.keep !== "language") return `tokens[${i}].keep is invalid`;
+    t.keep = raw.keep;
+  }
   for (const flag of ["captionHidden", "hold", "estimated", "emphasis", "joined"] as const) {
     const v = raw[flag];
     if (v === undefined) continue;
@@ -310,7 +314,7 @@ export function scrub(v: unknown, depth: number): unknown {
 type Keys<T> = Record<keyof Required<T>, true>;
 type Part<K extends keyof Project> = NonNullable<Project[K]>;
 const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true, saved: true, titles: true };
-const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true, look: true, inShift: true, outShift: true };
+const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, keep: true, speaker: true, look: true, inShift: true, outShift: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
 const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, followed: true, speed: true, fx: true };

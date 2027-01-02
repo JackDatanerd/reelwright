@@ -233,6 +233,26 @@ describe("the database and the app agree on which clips a project names", () => 
 });
 
 describe("every other request", () => {
+  it("keeps a person's own fonts and caption styles", async () => {
+    const font = await db.addFont({ ownerId: A, name: "F", bytes: 10 });
+    if (font === "full") throw new Error("full");
+    expect((await db.fonts(A)).map((f) => f.id)).toEqual([font.id]);
+    expect(await db.deleteFont(font.id, B)).toBe(false);
+    expect(await db.deleteFont(font.id, A)).toBe(true);
+    const save = (weight: number) => db.savePreset({ ownerId: A, name: "Mine", style: { weight } });
+    await save(400);
+    const again = await save(900);
+    if (again === "full") throw new Error("full");
+    expect((await db.presets(A)).map((p) => p.style)).toEqual([{ weight: 900 }]);
+    expect(await db.deletePreset(again.id, B)).toBe(false);
+    expect(await db.deletePreset(again.id, A)).toBe(true);
+    expect(await db.resultExports(["00000000-0000-4000-8000-000000000000"])).toEqual([]);
+    const moment = { asset_id: asset, owner_id: A, project_id: project, length: "short", items: [] };
+    await db.saveMoments(moment, new Date().toISOString());
+    await db.saveMoments({ ...moment, length: "medium" }, new Date().toISOString());
+    expect((await db.projectMoments(project)).map((x) => x.length)).toEqual(["medium"]);
+  });
+
   it("reads and writes what the Worker reads and writes", async () => {
     expect((await db.userProject(tokenA, project))?.id).toBe(project);
     expect(await db.userProject(tokenB, project)).toBeNull();

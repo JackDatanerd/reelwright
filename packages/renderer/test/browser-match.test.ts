@@ -290,7 +290,7 @@ describe("an uploaded font looks the same in the preview and the export", () => 
         const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
         const face = new FontFace(family, bytes.buffer);
         await face.load();
-        document.fonts.add(face);
+        (document.fonts as unknown as { add(f: FontFace): void }).add(face); // `add` is not in this project's DOM types
       }, { family: `RW User ${id}`, data: readFileSync(file).toString("base64") });
       const node = drawFrame(words, style, 600);
       const box = boxOf(node.rgba)!;

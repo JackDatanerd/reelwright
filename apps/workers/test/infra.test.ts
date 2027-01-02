@@ -126,7 +126,7 @@ describe("PostgREST client: Session 5", () => {
     expect(await mk(200, [{ version: 5 }]).saveDocument({ projectId: "p", ownerId: "o", expectedVersion: 3, version: 5, document: { d: 1 } })).toBe("saved");
     expect(calls).toHaveLength(1); // no separate read-then-write
     expect(calls[0]!.init.method).toBe("PATCH");
-    expect(calls[0]!.url).toBe("https://sb.test/rest/v1/project_documents?project_id=eq.p&owner_id=eq.o&version=eq.3");
+    expect(calls[0]!.url).toBe("https://sb.test/rest/v1/project_documents?project_id=eq.p&owner_id=eq.o&version=eq.3&select=project_id");
     expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ version: 5, document: { d: 1 } });
     expect(hdr(calls[0]!.init, "prefer")).toBe("return=representation");
   });

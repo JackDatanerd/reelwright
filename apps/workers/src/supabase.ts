@@ -11,13 +11,19 @@ const exportOutcome = (r: unknown): ExportRow | null => {
 /** The columns of `exports` the browser may select (not `document`). */
 const EXPORT_STATUS_COLUMNS = "id,project_id,owner_id,status,attempts,error,doc_version,ratio,opening,duration_ms,video_bytes,created_at,started_at,finished_at,files_removed_at,attempt_base";
 
+export const DB_TIMEOUT_MS = 30_000;
+/** Every signed-in request waits on this one, so it is given less. */
+export const AUTH_TIMEOUT_MS = 10_000;
+
 /** The sign-in service could not be asked. */
 export class AuthUnavailable extends Error {
   constructor() { super("auth_unavailable"); }
 }
 
 /** Minimal PostgREST client (no SDK) so the Worker stays small and every request is explicit. */
-export function createDb(url: string, anonKey: string, serviceKey: string, fetchImpl: typeof fetch = fetch): Db & { verifyUser(token: string): Promise<string | null> } {
+export function createDb(url: string, anonKey: string, serviceKey: string, send: typeof fetch = fetch): Db & { verifyUser(token: string): Promise<string | null> } {
+  // No call waits for ever: one that never answers would hold its request, or a queue slot, until the platform gave up.
+  const fetchImpl = (input: string, init: RequestInit = {}) => send(input, { signal: AbortSignal.timeout(DB_TIMEOUT_MS), ...init });
   const rest = (path: string) => `${url}/rest/v1/${path}`;
   const user = (token: string): HeadersInit => ({ apikey: anonKey, authorization: `Bearer ${token}` });
   // The new secret keys (sb_secret_...) are not tokens: Supabase wants them on `apikey` alone. Legacy keys need both.
@@ -53,7 +59,7 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
   return {
     async verifyUser(token) {
       // "Cannot say" is not "not signed in": the caller answers 503, not 401.
-      const r = await fetchImpl(`${url}/auth/v1/user`, { headers: user(token) }).catch(() => { throw new AuthUnavailable(); });
+      const r = await fetchImpl(`${url}/auth/v1/user`, { headers: user(token), signal: AbortSignal.timeout(AUTH_TIMEOUT_MS) }).catch(() => { throw new AuthUnavailable(); });
       if (r.status === 408 || r.status === 429 || r.status >= 500) throw new AuthUnavailable();
       if (!r.ok) return null;
       const j = (await r.json().catch(() => { throw new AuthUnavailable(); })) as { id?: string };
@@ -315,6 +321,12 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
       // 409 = a result under the new fingerprint exists already; the save that follows updates that one.
       if (!r.ok && r.status !== 409) throw new Error(`db_${r.status}`);
     },
+    async resultExports(ids) {
+      const out: { id: string; results_meta: unknown }[] = [];
+      // In pages, to keep the address short enough.
+      for (let i = 0; i < ids.length; i += 100) out.push(...(await list<{ id: string; results_meta: unknown }>(`exports?id=in.(${ids.slice(i, i + 100).map(enc).join(",")})&select=id,results_meta`)));
+      return out;
+    },
     async savePostResult(row) {
       const r = await fetchImpl(rest("post_results?on_conflict=project_id,platform,render_key"), {
         method: "POST", headers: { ...svc, prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ ...row, updated_at: new Date().toISOString() }),
@@ -334,8 +346,8 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
         : { version: a.version, document: a.document, ...(a.setAside === undefined ? {} : { set_aside_document: a.setAside, set_aside_at: new Date().toISOString() }) });
       // One statement either way, so the check and the write cannot be separated by another writer.
       const r = a.expectedVersion === null
-        ? await fetchImpl(rest("project_documents"), { method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates,return=representation" }, body })
-        : await fetchImpl(rest(`project_documents?project_id=eq.${enc(a.projectId)}&owner_id=eq.${enc(a.ownerId)}&version=eq.${a.expectedVersion}`), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body });
+        ? await fetchImpl(rest("project_documents?select=project_id"), { method: "POST", headers: { ...svc, prefer: "resolution=ignore-duplicates,return=representation" }, body })
+        : await fetchImpl(rest(`project_documents?project_id=eq.${enc(a.projectId)}&owner_id=eq.${enc(a.ownerId)}&version=eq.${a.expectedVersion}&select=project_id`), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body });
       // A failed check or unstorable text: the database will not hold this document, and sending it again cannot work.
       // The caller has to be able to say so instead of retrying a "server error" for ever.
       // A clip this document names was deleted after it was checked (project_documents_assets).

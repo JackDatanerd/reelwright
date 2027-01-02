@@ -1,7 +1,7 @@
 "use client";
 // Session 14: ask for the faces of a clip, wait for the job, read the track. The outside world is passed in, so the
 // waiting logic is testable without a server; `liveDeps` is the real one.
-import { FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, mergeRanges, parseFaceTrack, rangesLength, searchedRanges, trackCovers, type FaceTrack, type Range } from "@reelwright/core";
+import { capRanges, FACES_SEARCH_MAX_MS, parseFaceTrack, rangesLength, searchedRanges, trackCovers, type FaceTrack, type Range } from "@reelwright/core";
 import { api, ApiError, signInState } from "./api";
 import { supabase } from "./supabase";
 import { REFRAME_TEXT, facesError } from "./reframe";
@@ -27,7 +27,10 @@ export const FACES_GIVE_UP_MS = 75 * 60 * 1000;
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "network");
 
 export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled: boolean; abandon?: boolean } = { cancelled: false }, again = false, onPercent?: (percent: number) => void, need?: Range[], also?: Range[]): Promise<FacesOutcome> {
-  if (need && rangesLength(need) > FACES_SEARCH_MAX_MS) return { ok: false, text: REFRAME_TEXT.tooMuch };
+  // The ranges as one search can take them, or null when they are more than one search covers.
+  const fit = (r: Range[]) => { const c = capRanges(r); return rangesLength(c) <= FACES_SEARCH_MAX_MS ? c : null; };
+  const wanted = need ? fit(need) : undefined;
+  if (wanted === null) return { ok: false, text: REFRAME_TEXT.tooMuch };
   const read = async (): Promise<FacesOutcome> => {
     try {
       const raw = await d.fetchTrack(assetId);
@@ -36,23 +39,21 @@ export async function findFaces(assetId: string, d: FacesDeps, stop: { cancelled
       return t.ok ? { ok: true, track: t.track } : { ok: false, text: facesError("bad_track") };
     } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }
   };
-  let ranges = need;
+  let ranges = wanted;
   try {
     const raw = await d.fetchTrack(assetId);
     const t = raw === null ? null : parseFaceTrack(raw);
     if (t?.ok) {
       if (!again && (!need || trackCovers(t.track, need))) return { ok: true, track: t.track }; // already found once: no need to look again
       // Keep the parts searched before, so that other lines do not lose their faces, while that stays within one search.
-      const both = need && mergeRanges([...searchedRanges(t.track), ...need]);
-      if (both && rangesLength(both) <= FACES_SEARCH_MAX_MS) ranges = both;
+      if (need) ranges = fit([...searchedRanges(t.track), ...need]) ?? wanted;
     }
   } catch (e) {
     if (!again && codeOf(e) !== "bad_track") return { ok: false, text: facesError(codeOf(e)) };
   }
   // Parts that will be wanted soon are looked at in the same search, when they fit in it.
   if (ranges && also?.length) {
-    const wider = mergeRanges([...ranges, ...also]);
-    if (wider.length <= FACES_MAX_RANGES && rangesLength(wider) <= FACES_SEARCH_MAX_MS) ranges = wider;
+    ranges = fit([...ranges, ...also]) ?? ranges;
   }
   // None yet, or the stored one cannot be read: look (again).
   try { await d.start(assetId, ranges); } catch (e) { return { ok: false, text: facesError(codeOf(e)) }; }

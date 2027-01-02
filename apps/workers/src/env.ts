@@ -279,6 +279,8 @@ export interface Db {
   /** Move a saved result of one video from an older fingerprint to the present one. */
   rekeyPostResult(ownerId: string, projectId: string, platform: string, from: string, to: string): Promise<void>;
   /** One row per project, app and video: entering it again replaces the numbers. "no_consent" if consent is gone. */
+  /** What was measured of these exports when they were made, without their documents. Service role. */
+  resultExports(ids: string[]): Promise<{ id: string; results_meta: unknown }[]>;
   savePostResult(r: NewPostResult): Promise<"saved" | "no_consent">;
   deletePostResult(ownerId: string, id: string): Promise<void>;
 

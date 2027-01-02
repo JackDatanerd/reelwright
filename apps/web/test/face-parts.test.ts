@@ -36,3 +36,12 @@ describe("faces of a long recording", () => {
     expect(asked).toEqual([]);
   });
 });
+
+describe("more lines than one search names", () => {
+  it("joins neighbours rather than sending more parts than the API takes", async () => {
+    const { d, asked } = deps(null);
+    const need: Range[] = Array.from({ length: 90 }, (_, i) => [i * 20_000, i * 20_000 + 2000]);
+    expect((await findFaces("a", d, { cancelled: false }, false, undefined, need)).ok).toBe(true);
+    expect(asked[0]).toHaveLength(60);
+  });
+});

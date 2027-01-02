@@ -597,6 +597,15 @@ export const fitsDocument = (p: Project): boolean =>
 /** Whether an edit would take a project that can be saved past what a save accepts. */
 export const overfills = (before: Project, after: Project): boolean => !fitsDocument(after) && fitsDocument(before);
 
+/** The files each kind of slot names: pictures and words take videos; music and sound effects take sound files. */
+export function documentAssetUse(p: Project): { picture: string[]; music: string | null; sfx: string[] } {
+  // The project's own timeline, every stored clip, and the whole video's while a clip is open.
+  const timelines = [p, ...(p.saved?.clips ?? []), ...(p.saved?.main ? [p.saved.main] : [])];
+  const picture = [...p.tokens.map((t) => t.assetId), ...timelines.flatMap((t) => [...t.sequence.map((c) => c.assetId), ...(t.overlays ?? []).map((o) => o.assetId), ...(t.publish?.cover ? [t.publish.cover.assetId] : [])])];
+  const sfx = timelines.flatMap((t) => (t.sfx ?? []).flatMap((s) => (s.assetId ? [s.assetId] : [])));
+  return { picture: [...new Set(picture)], music: p.music?.assetId ?? null, sfx: [...new Set(sfx)] };
+}
+
 /**
  * The asset ids a project refers to. The API checks each belongs to the project's owner.
  * The database reads the same places (document_asset_ids, Section 1 migration): a new one must be added there too.

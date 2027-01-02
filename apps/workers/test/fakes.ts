@@ -92,6 +92,7 @@ export function makeWorld() {
       const old = postResults.find((x) => same(x) && x.render_key === from);
       if (old && !postResults.some((x) => same(x) && x.render_key === to)) old.render_key = to;
     },
+    async resultExports(ids) { return exportRows.filter((x) => ids.includes(x.id)).map((x) => ({ id: x.id, results_meta: x.results_meta ?? null })); },
     async savePostResult(r) {
       if (!consents.has(r.owner_id)) return "no_consent";
       const old = postResults.find((x) => x.project_id === r.project_id && x.platform === r.platform && x.render_key === r.render_key);

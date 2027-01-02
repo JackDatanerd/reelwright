@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, isSavedId, viewSaved, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
+import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, documentAssetUse, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, isSavedId, viewSaved, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
 import { measuredMeta } from "./export";
 import { TEMPLATES, userFontsIn } from "@reelwright/templates";
 import { dropVideo, planFor } from "./export";
@@ -295,13 +295,15 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     // Asked before anything is rewritten: a refused delete must leave the project as it was.
     if (await d.db.assetInLiveExport(assetId)) return c.json({ error: "asset_in_export" }, 409);
     let documentChanged = false;
+    /** The saved file cannot be read, so it is not rewritten. The database still refuses a file that it names. */
+    let unreadable = false;
     const row = await d.db.userDocument(c.get("token"), asset.project_id);
     if (row && row.owner_id === c.get("userId")) {
       // Written by a newer version of the app: rewriting it here would drop what this one does not know.
       if (unknownFields(row.document).length) return c.json({ error: "newer_app" }, 422);
       const parsed = parseDocument(row.document);
-      if (!parsed.ok) return c.json({ error: "invalid_project" }, 422);
-      const without = withoutAsset(parsed.project, assetId);
+      unreadable = !parsed.ok;
+      const without = parsed.ok ? withoutAsset(parsed.project, assetId) : null;
       if (without === "in_use") return c.json({ error: "asset_in_use" }, 409);
       if (without) {
         // Only words that are in no clip are left: take them out, or every later save would name a missing asset.
@@ -313,7 +315,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     }
     const running = (await Promise.all([d.db.liveJob(assetId, "process_media"), d.db.liveJob(assetId, "faces")])).flatMap((j) => (j ? [j.id] : []));
     // A save from another tab may have put the clip into the project since it was read above.
-    if ((await d.db.deleteAsset(assetId)) === "in_use") return c.json({ error: (await d.db.assetInLiveExport(assetId)) ? "asset_in_export" : "asset_in_use" }, 409);
+    if ((await d.db.deleteAsset(assetId)) === "in_use") {
+      if (await d.db.assetInLiveExport(assetId)) return c.json({ error: "asset_in_export" }, 409);
+      return unreadable ? c.json({ error: "invalid_project" }, 422) : c.json({ error: "asset_in_use" }, 409);
+    }
     await Promise.all(running.map((id) => stopContainer(d, id)));
     // Parts of an unfinished upload are not objects yet, so the sweeper cannot see them. After the row, so that a
     // refused delete keeps them. (If this fails, the bucket's own rule removes them after 7 days.)
@@ -618,11 +623,13 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     // Session 13: the music is a music file, and no clip or word is. Asked only when there is music, so saves without it cost nothing extra.
     // Session 21: nor is B-roll, so it is asked too when there is B-roll.
     // Session 23: an uploaded sound effect is a sound file too.
-    if (parsed.project.music || parsed.project.overlays || parsed.project.sfx) {
+    // Saved clips are held to the same rule as the timeline on screen.
+    const use = documentAssetUse(parsed.project);
+    if (use.music || use.sfx.length || [parsed.project, ...(parsed.project.saved?.clips ?? []), parsed.project.saved?.main].some((t) => t?.overlays?.length)) {
       const audio = new Set(await d.db.audioAssetIdsInProject(projectId));
-      if (parsed.project.music && !audio.has(parsed.project.music.assetId)) return c.json({ error: "bad_music_asset" }, 400);
-      if ((parsed.project.sfx ?? []).some((s) => s.assetId !== undefined && !audio.has(s.assetId))) return c.json({ error: "bad_sfx_asset" }, 400);
-      if (documentAssetIds({ ...parsed.project, music: null, sfx: [] }).some((id) => audio.has(id))) return c.json({ error: "bad_music_asset" }, 400);
+      if (use.music && !audio.has(use.music)) return c.json({ error: "bad_music_asset" }, 400);
+      if (use.sfx.some((id) => !audio.has(id))) return c.json({ error: "bad_sfx_asset" }, 400);
+      if (use.picture.some((id) => audio.has(id))) return c.json({ error: "bad_music_asset" }, 400);
     }
 
     // Store the rebuilt document (unknown fields dropped), not what the client sent.
@@ -1021,6 +1028,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const snapshot = await d.db.getExport(exportId);
     const parsed = snapshot ? parseDocument(snapshot.document) : null;
     const made = parsed?.ok ? planFor(parsed.project, isRatio(e.ratio) ? e.ratio : "9:16") : null;
+    // A font deleted since is said now, as for a new export, and not as trouble with a clip.
+    const wanted = made?.ok ? userFontsIn([made.plan.captionStyle, ...(made.plan.titles ?? []).map((t) => t.style)]) : [];
+    if (wanted.length) {
+      const have = new Set((await d.db.fonts(e.owner_id)).map((f) => f.id));
+      if (!wanted.every((id) => have.has(id))) return c.json({ error: "font_missing" }, 422);
+    }
     // A snapshot that no longer plans fails again in the consumer, with its own words: a full account still says so.
     const reserveBytes = made?.ok ? exportReserve(made.plan.durationMs, e.ratio) : 1;
     const spent = await d.db.spend(e.owner_id, "export", 1, LIMITS.maxExportsPerDay);
@@ -1226,14 +1239,22 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     const names = new Set([key, meta.key, meta.legacyKey]);
     const earlier = (await d.db.userPostResults(c.get("token"))).filter((r) => r.owner_id === e.owner_id && r.project_id === e.project_id && r.platform === entry.platform);
     let held = earlier.some((r) => r.render_key === key);
+    // One small query for all of them: a saved document is megabytes, and there is one for every video posted.
+    const unsure = earlier.filter((r) => r.render_key !== key && !names.has(r.render_key));
+    const records = new Map(unsure.length ? (await d.db.resultExports([...new Set(unsure.map((r) => r.export_id))])).map((x) => [x.id, parseResultsMeta(x.results_meta)]) : []);
+    const measured = JSON.stringify(features);
     for (const r of earlier) {
       if (r.render_key === key) continue;
       let same = names.has(r.render_key);
       if (!same) {
-        const of = r.export_id === e.id ? snapshot : await d.db.getExport(r.export_id);
-        const was = of ? parseDocument(of.document) : null;
-        const kept = parseResultsMeta(of?.results_meta);
-        same = [was?.ok ? renderKey(was.project) : "", kept?.key, kept?.legacyKey].some((k) => !!k && names.has(k));
+        const kept = records.get(r.export_id);
+        same = [kept?.key, kept?.legacyKey].some((k) => !!k && names.has(k));
+        // Only a video with no record, or one that measures exactly alike, can still be this one under an older rule.
+        if (!same && (!kept || JSON.stringify(parseFeatures(r.features)) === measured)) {
+          const of = r.export_id === e.id ? snapshot : await d.db.getExport(r.export_id);
+          const was = of ? parseDocument(of.document) : null;
+          same = !!was?.ok && names.has(renderKey(was.project));
+        }
       }
       if (!same) continue;
       // A second old row for one video would only be counted twice.
@@ -1302,7 +1323,10 @@ async function hasRoomFor(d: Deps, token: string, projectId: string, assetId: st
   const pending = (await d.db.transcribedInProject(projectId)).filter((t) => t.assetId !== assetId && !inDocument.has(t.assetId) && !removed.has(t.assetId));
   const minutesOf = (ms: number) => Math.ceil(Math.min(ms, LIMITS.maxDurationSec * 1000) / 60_000); // no clip is longer
   const minutes = pending.reduce((n, t) => n + minutesOf(t.audioMs), minutesOf(durationMs));
-  const used = saved ? new TextEncoder().encode(JSON.stringify(saved.document)).byteLength : 0;
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).byteLength;
+  // This clip's present words are about to be replaced, so their room is free for the new ones.
+  const replaced = parsed?.ok ? parsed.project.tokens.filter((t) => t.assetId === assetId) : [];
+  const used = saved ? bytes(saved.document) - (replaced.length ? bytes(replaced) : 0) : 0;
   return used + minutes * TRANSCRIPT_BYTES_PER_MINUTE <= DOCUMENT_LIMITS.maxBytes;
 }
 

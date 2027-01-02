@@ -27,6 +27,18 @@ export function mergeRanges(ranges: readonly Range[]): Range[] {
   return out;
 }
 
+/** No more than one search takes: the nearest neighbours are made one, which searches the little between them too. */
+export function capRanges(ranges: readonly Range[], max: number = FACES_MAX_RANGES): Range[] {
+  const out = mergeRanges(ranges.map(([s, e]) => [s, e] as Range));
+  while (out.length > max) {
+    let at = 1;
+    for (let i = 2; i < out.length; i++) if (out[i]![0] - out[i - 1]![1] < out[at]![0] - out[at - 1]![1]) at = i;
+    out[at - 1]![1] = out[at]![1];
+    out.splice(at, 1);
+  }
+  return out;
+}
+
 export const rangesLength = (ranges: readonly Range[]): number => ranges.reduce((n, [s, e]) => n + e - s, 0);
 
 /** The parts of one recording the timeline uses, with a little room around each. */

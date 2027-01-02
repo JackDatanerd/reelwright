@@ -65,7 +65,8 @@ test("Preview plays the moved line with its hit at 0:00 and saves nothing; Use t
   const s = await page.evaluate(() => (window as unknown as { starts: Array<{ when: number; offset: number; now: number; video: number }> }).starts[0]!);
   // The video is at the moved line (source 1200 ms on) while the sound starts from (near) its own beginning.
   console.log(`video at ${(s.video * 1000).toFixed(0)} ms of the source; sound from ${(s.offset * 1000).toFixed(0)} ms`);
-  expect(s.video).toBeGreaterThanOrEqual(1.19);
+  // A moved line keeps the usual 40 ms of silence before it, so it opens just ahead of the word.
+  expect(s.video).toBeGreaterThanOrEqual(1.15);
   expect(s.video).toBeLessThan(1.6);
   expect(s.offset).toBeLessThan(0.3);
   await page.screenshot({ path: "test-results/hook-lab-preview.png" });

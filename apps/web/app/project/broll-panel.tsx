@@ -24,7 +24,12 @@ export interface BrollPanelProps {
 const secs = (ms: number) => (ms / 1000).toFixed(1);
 
 /** The words a piece of B-roll is anchored to, shortened for a list. */
-function wordsOf(p: Project, firstId: string, lastId: string): string {
+function wordsOf(p: Project, clipId: string, firstId: string, lastId: string): string {
+  // A split can hang a piece on the token just outside its line: it covers that line's lead-in or tail, not those words.
+  const clip = p.sequence.find((c) => c.id === clipId);
+  const at = (id: string) => p.tokens.findIndex((t) => t.id === id);
+  if (clip && at(lastId) < at(clip.firstTokenId)) return "the quiet before its first word";
+  if (clip && at(firstId) > at(clip.lastTokenId)) return "the quiet after its last word";
   const a = p.tokens.findIndex((t) => t.id === firstId);
   const b = p.tokens.findIndex((t) => t.id === lastId);
   const words = p.tokens.slice(a, b + 1).flatMap((t) => (t.kind === "word" ? [t.text ?? ""] : []));
@@ -62,7 +67,7 @@ export function BrollPanel({ project, videos, spans, words, line, disabled, add,
           const name = `B-roll ${i + 1}`;
           return (
             <li key={o.id} aria-label={name}>
-              <span><strong>{file?.filename ?? "A video"}</strong> on {clipLabel(project, o.clipId)}: “{wordsOf(project, o.firstTokenId, o.lastTokenId)}”</span>
+              <span><strong>{file?.filename ?? "A video"}</strong> on {clipLabel(project, o.clipId)}: “{wordsOf(project, o.clipId, o.firstTokenId, o.lastTokenId)}”</span>
               {span
                 ? <span className="muted">{secs(span.start)} to {secs(span.end)} s</span>
                 : <span className="warn">Hidden: its words are cut or trimmed away.</span>}

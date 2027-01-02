@@ -26,6 +26,8 @@ import type { Clip, Project, Token } from "./types";
 export const CUT_PADDING_MS = 40;
 /** Audio crossfade at a boundary (ms): `tail` of the piece before plus `lead` of the piece after. */
 export const CROSSFADE_MS = 15;
+/** The least a piece between two cuts must last to be worth playing (ms). */
+export const MIN_PIECE_MS = 10;
 
 export interface TimeMapOptions {
   paddingMs?: number;
@@ -125,6 +127,12 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
     cursor = Math.max(cursor, he);
   }
   if (spanEnd > cursor) out.push([cursor, spanEnd]);
+  // What two cuts leave between them can be a few ms of padding: no sound anyone hears, but a jump for the player and a
+  // whole frame for the export. Never the first or last piece (a split line's reach lies there), nor part of a word.
+  for (let i = out.length - 2; i > 0; i--) {
+    const [from, to] = out[i]!;
+    if (to - from < MIN_PIECE_MS && !words.some((w) => w.start < to && w.end > from)) out.splice(i, 1);
+  }
 
   // Session 19: nudged cuts.
   if (clip.cutAt) {
@@ -193,6 +201,13 @@ export function cutMark(p: Project, clipId: string, from: number, to: number): T
     // Enough of it to be a pause: the few ms of padding left between two cuts are no place for a sound.
     if (t.kind !== "word" && !cut.has(t.id) && Math.min(t.end, to) - Math.max(t.start, from) >= MIN_PAUSE_MARK_MS) return t;
   }
+  // A split half can reach into a pause that went to the other half. The pause still names the cut there, or a sound on
+  // that cut would have nothing to hold on to.
+  const reached = (t: Token) => t.kind !== "word" && t.assetId === clip.assetId && Math.min(t.end, to) - Math.max(t.start, from) >= MIN_PAUSE_MARK_MS;
+  const after = clip.spanEnd === undefined ? undefined : p.tokens[p.tokens.findIndex((t) => t.id === clip.lastTokenId) + 1];
+  if (after && reached(after)) return after;
+  const ahead = clip.spanStart === undefined ? undefined : p.tokens[first - 1];
+  if (ahead && reached(ahead)) return ahead;
   return null;
 }
 

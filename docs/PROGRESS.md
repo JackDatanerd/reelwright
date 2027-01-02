@@ -1,3 +1,22 @@
+# Timeline and cuts (audit of Section 9, round 5)
+
+Fixed:
+- Splitting after a nudged cut froze the crop over the nudged stretch: the framing path now runs as far as each half plays.
+- A split could drop a sound on a cut in a pause that went to the other line.
+- Join refused ("framed differently") when a nudge ran into a held pause: it now compares what the timeline plays.
+- A split could open holes in B-roll. It now picks the meeting point that loses least, and a piece can cover the quiet
+  just before or after a line by hanging on the token across the split (no new fields; older code hides those pieces).
+- Join refused a fresh split when hidden B-roll sat on cut words between the two pieces.
+- The split button offered spots it then refused, at a pause marked shortened that had lost nothing.
+- Pieces under 10 ms between two cuts are no longer played or exported.
+
+No migration. Deploy the API Worker and web app together.
+
+Known limits, found by random splits (5 in 11,475): a boundary between two B-roll pieces can move by about a frame, and
+split then join can leave B-roll about a frame out. With cuts on a line, a few split spots at its edges are still refused.
+
+Audits of Section 9 are frozen after this round (five rounds).
+
 # On-screen titles and single-word styling (caption editor, stage 2b) — SPEC 13.20
 
 Captions tab: a "Titles" panel (hook titles and free text, each with its own time, look and place) and a "Picked

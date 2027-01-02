@@ -1,9 +1,10 @@
 import { REFRAME_LIMITS } from "./reframe";
 import { dropStaleNudges } from "./anchors";
-import { brollAt, overlaySpans, splitOverlays, withOverlays } from "./broll";
+import { brollAt, brollSpans, overlaySpans, splitOverlays, withOverlays, type BrollSpan, type OverlaySpan } from "./broll";
 import { duplicateClip, takenClipIds } from "./clips";
 import { DOCUMENT_LIMITS, overfills } from "./document";
-import { splitSfx, withSfx } from "./sfx";
+import { placeSfx, splitSfx, withSfx } from "./sfx";
+import { quietStretches, tightHole } from "./quiet";
 import { SPEED, sameSpeed, speedAt } from "./speed";
 import { deriveCaptions } from "./captions";
 import type { CaptionOptions } from "./chunker";
@@ -195,7 +196,19 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
   }
   const pairs: Array<[number, number]> = [[nextTok.start, nextTok.start], [prevTok.end, prevTok.end]];
   for (const e of ends) for (const s of startsAt) pairs.push([e, s]);
-  for (const [end, start] of pairs) {
+  // A pause marked as shortened that lost no sound (it was short enough already) would lose some once one side of it is
+  // in the other half. Where nothing else fits, the halves leave that mark off: the pause plays as it did.
+  const lastSource = baseClip.spanEnd ?? p.tokens[b]!.end;
+  const idle = new Set(quietStretches(p.tokens.slice(a, b + 1), removed, baseClip.spanStart ?? p.tokens[a]!.start, lastSource).filter((q) => tightHole(q) === null).flatMap((q) => q.gapIds));
+  const marks = baseClip.tightened ?? [];
+  const markSets = marks.some((id) => idle.has(id)) ? [marks, marks.filter((id) => !idle.has(id))] : [marks];
+  // The first pair that keeps the sound may still lose B-roll or a sound at the split, where another pair would not.
+  const shownBefore = base.overlays ? brollSpans(base, tm) : [];
+  const soundsBefore = base.sfx ? placeSfx(base, tm).lost.length : 0;
+  let best: { project: Project; cost: number } | null = null;
+  let full = false;
+  for (const tightenedNow of markSets) for (const [end, start] of pairs) {
+    if (best?.cost === 0) break;
     if (end < prevTok.end || start > nextTok.start) continue;
     let first: Clip = { ...baseClip, removed: baseClip.removed.filter(inA) };
     let second: Clip = { ...baseClip, id: newClipId, firstTokenId: tokenId, removed: baseClip.removed.filter((id) => !inA(id)) };
@@ -212,12 +225,15 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
     second = withoutKeys(second, ["tightened", "spanStart", "reframe", "reframeAt"]);
     // Both halves follow the path the whole clip had. A key is added on the line where each half stops or starts: the two
     // differ when a half reaches into a cut.
+    // A nudged end plays on past `end`, so the first half's path has to run that far too.
+    const firstEnd = Math.max(end, heardRange(base, { ...first, ...(end !== prevTok.end ? { spanEnd: end } : {}) })?.end ?? end);
+    const secondStart = Math.min(start, heardRange(base, { ...second, ...(start !== nextTok.start ? { spanStart: start } : {}) })?.start ?? start);
     const halves = (keys: readonly ReframeKey[], followed: boolean) => {
-      let a = splitKeys(keys, end)[0], b = splitKeys(keys, start)[1];
+      let a = splitKeys(keys, firstEnd)[0], b = splitKeys(keys, secondStart)[1];
       // Where Auto-reframe's positions stop short of the split, the key added there would say they reach it. The picture
       // is the same without it (a path holds past its ends), and the half is still known to need following.
-      if (followed && a.length > 1 && keys[keys.length - 1]!.t < end) a = a.slice(0, -1);
-      if (followed && b.length > 1 && keys[0]!.t > start) b = b.slice(1);
+      if (followed && a.length > 1 && keys[keys.length - 1]!.t < firstEnd) a = a.slice(0, -1);
+      if (followed && b.length > 1 && keys[0]!.t > secondStart) b = b.slice(1);
       return [a, b] as const;
     };
     if (baseClip.reframe) {
@@ -241,8 +257,8 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
     }
     if (end !== prevTok.end) first.spanEnd = end;
     if (start !== nextTok.start) second.spanStart = start;
-    const t1 = (baseClip.tightened ?? []).filter(inA);
-    const t2 = (baseClip.tightened ?? []).filter((id) => !inA(id));
+    const t1 = tightenedNow.filter(inA);
+    const t2 = tightenedNow.filter((id) => !inA(id));
     if (t1.length) first.tightened = t1;
     if (t2.length) second.tightened = t2;
     const sequence = base.sequence.slice();
@@ -253,16 +269,35 @@ function splitExactlyAt(p: Project, clipId: string, tokenId: string, newClipId: 
       const after = mergedSpans(createTimeMap(candidate), [clipId, newClipId]);
       if (JSON.stringify(after) !== JSON.stringify(before)) continue;
       const sounds = withSfx(splitCover(candidate, clip, k, newClipId), splitSfx(base, candidate, clip, k, newClipId));
-      if (!base.overlays) return { project: sounds, changed: true };
       // Session 21: B-roll across the split becomes two pieces that carry on into each other.
-      const overlays = splitOverlays(base, candidate, clip, k, newClipId);
-      if (overlays === null) return same(p, "broll_full");
-      return { project: withOverlays(sounds, overlays), changed: true };
+      const overlays = base.overlays ? splitOverlays(base, candidate, clip, k, newClipId) : [];
+      if (overlays === null) { full = true; continue; }
+      const project = base.overlays ? withOverlays(sounds, overlays) : sounds;
+      const map = createTimeMap(project);
+      const lost = base.sfx ? Math.max(0, placeSfx(project, map).lost.length - soundsBefore) : 0;
+      const changed = base.overlays ? brollDifference(shownBefore, brollSpans(project, map)) : 0;
+      // Rounding at another speed moves a boundary by a millisecond or two.
+      const cost = lost * 1_000_000 + (changed > 2 ? changed : 0);
+      if (!best || cost < best.cost) best = { project, cost };
     } catch (e) {
       if (!(e instanceof CoreError)) throw e;
     }
   }
-  return same(p, "timing_would_change");
+  if (best) return { project: best.project, changed: true };
+  return same(p, full ? "broll_full" : "timing_would_change");
+}
+
+/** How long (ms) two sets of B-roll show something different. */
+function brollDifference(a: readonly BrollSpan[], b: readonly BrollSpan[]): number {
+  const edges = [...new Set([...a, ...b].flatMap((s) => [s.start, s.end]))].sort((x, y) => x - y);
+  let ms = 0;
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const t = edges[i]!;
+    const x = brollAt(a, t), y = brollAt(b, t);
+    const equal = x === null || y === null ? x === y : x.assetId === y.assetId && x.fit === y.fit && Math.abs(x.srcStart - x.start - (y.srcStart - y.start)) <= 2;
+    if (!equal) ms += edges[i + 1]! - t;
+  }
+  return ms;
 }
 
 /**
@@ -629,6 +664,21 @@ function apartOverlays(p: Project, x: Clip, y: Clip, index: ReadonlyMap<string, 
 }
 
 /**
+ * A split can leave the first line only the tail of a piece that the second line carries on. That tail goes when the two
+ * become one, so the piece that carries on starts in its video where the tail did.
+ */
+function withTailStart(list: Overlay[], p: Project, x: Clip, y: Clip, spans: readonly OverlaySpan[]): Overlay[] {
+  const after = p.tokens[p.tokens.findIndex((t) => t.id === x.lastTokenId) + 1]?.id;
+  const tail = (p.overlays ?? []).find((o) => o.clipId === x.id && o.firstTokenId === after && o.lastTokenId === after && o.toEnd);
+  const from = tail && spans.find((s) => s.id === tail.id);
+  if (!tail || !from || spans.some((s) => s.clipId === x.id && s.id !== tail.id && s.end === from.start)) return list;
+  return list.map((o) => {
+    const on = o.clipId === y.id && o.assetId === tail.assetId && o.fit === tail.fit ? spans.find((s) => s.id === o.id) : undefined;
+    return on && on.start === from.end && on.srcStart === from.srcStart + (from.end - from.start) ? { ...o, srcStartMs: tail.srcStartMs } : o;
+  });
+}
+
+/**
  * The opposite of a split: make a line and the one after it a single line again. Only when the second carries straight on
  * from the first in the same video, and both are shown the same way (speed, framing, effects). B-roll keeps showing on the
  * same words; sounds on cuts and the cover follow. The first line's label stays.
@@ -655,7 +705,10 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
   const cutAt = { ...x.cutAt, ...y.cutAt };
   if (Object.keys(cutAt).length) next.cutAt = cutAt;
   if ((x.reframe === undefined) !== (y.reframe === undefined)) return same(p, "different_framing");
-  const first = heardBounds(clipSpans(p, x)), second = heardBounds(clipSpans(p, y));
+  // As heard in the timeline: a reach into the other line gives way there, so it is not part of what either line shows.
+  const tm = createTimeMap(p);
+  const playedBy = (id: string) => tm.segments.filter((s) => s.clipId === id).map((s): [number, number] => [s.srcStart, s.srcEnd]);
+  const first = heardBounds(playedBy(x.id)), second = heardBounds(playedBy(y.id));
   const between = first && second ? clipSpans(p, next).reduce((sum, [from, to]) => sum + Math.max(0, Math.min(to, second[0]) - Math.max(from, first[1])), 0) : 0;
   if (x.reframe && y.reframe) {
     const keys = joinPaths(x.reframe.keys, y.reframe.keys, first, second, between);
@@ -680,24 +733,29 @@ export function joinClips(p: Project, clipId: string): TimelineResult {
   else delete next.followed;
 
   // B-roll that a split made into two pieces becomes one again.
-  const tm = createTimeMap(p);
   const spans = overlaySpans(p, tm);
   const index = new Map(p.tokens.map((t, i) => [t.id, i]));
-  const list = apartOverlays(p, x, y, index);
+  const list = withTailStart(apartOverlays(p, x, y, index), p, x, y, spans);
   let overlays = list.map((o) => (o.clipId === y.id ? { ...o, clipId: x.id } : o));
   // Two pieces are neighbours when no word is heard between them.
   const silent = (from: number, to: number, clip: Clip) => p.tokens.slice(from, to).every((t) => t.kind !== "word" || clip.removed.includes(t.id));
-  const left = list.filter((o) => o.clipId === x.id).find((o) => silent(index.get(o.lastTokenId)! + 1, last + 1, x));
-  const right = list.filter((o) => o.clipId === y.id).find((o) => silent(last + 1, index.get(o.firstTokenId)!, y));
+  // Only pieces that show: a hidden one on the cut words beside the edge is not the neighbour.
+  const showing = list.filter((o) => spans.some((s) => s.id === o.id));
+  const left = showing.filter((o) => o.clipId === x.id).find((o) => silent(index.get(o.lastTokenId)! + 1, last + 1, x));
+  const right = showing.filter((o) => o.clipId === y.id).find((o) => silent(last + 1, index.get(o.firstTokenId)!, y));
   if (left && right && left.assetId === right.assetId && left.fit === right.fit) {
     const l = spans.find((s) => s.id === left.id), r = spans.find((s) => s.id === right.id);
-    // Not across a hidden piece that sits on the cut words between them.
-    const inside = overlays.some((o) => o.id !== left.id && o.id !== right.id && o.clipId === x.id && index.get(o.firstTokenId)! <= index.get(right.lastTokenId)! && index.get(o.lastTokenId)! >= index.get(left.firstTokenId)!);
-    if (l && r && !inside && l.end === r.start && l.srcStart + (l.end - l.start) === r.srcStart) {
-      overlays = overlays.filter((o) => o.id !== right.id).map((o) => {
+    // A hidden piece that sits on the cut words between them gives way, as it does in a split; one that shows does not.
+    const inside = overlays.filter((o) => o.id !== left.id && o.id !== right.id && o.clipId === x.id && index.get(o.firstTokenId)! <= index.get(right.lastTokenId)! && index.get(o.lastTokenId)! >= index.get(left.firstTokenId)!);
+    if (l && r && !inside.some((o) => spans.some((s) => s.id === o.id)) && l.end === r.start && l.srcStart + (l.end - l.start) === r.srcStart) {
+      overlays = overlays.filter((o) => o.id !== right.id && !inside.includes(o)).map((o) => {
         if (o.id !== left.id) return o;
         const { toEnd: _t, ...rest } = o;
-        return { ...rest, lastTokenId: right.lastTokenId, ...(right.toEnd ? { toEnd: true as const } : {}), ...(right.pauses === "out" || right.pauses === "both" ? { pauses: addPause(rest.pauses, "out") } : {}) };
+        // What the right piece was told to cover, the one piece is told to cover too.
+        let pauses = rest.pauses;
+        if (right.pauses === "in" || right.pauses === "both") pauses = addPause(pauses, "in");
+        if (right.pauses === "out" || right.pauses === "both") pauses = addPause(pauses, "out");
+        return { ...rest, lastTokenId: right.lastTokenId, ...(right.toEnd ? { toEnd: true as const } : {}), ...(pauses ? { pauses } : {}) };
       });
     }
   }

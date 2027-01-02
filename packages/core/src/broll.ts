@@ -53,6 +53,16 @@ export function freeOverlayId(used: Set<string>, stem = "br"): string {
   return id;
 }
 
+/**
+ * A piece hung on the token just outside its line: a split left quiet before the line's first word ("lead") or after its
+ * last ("tail") with B-roll over it, and no token of the line's own to hold it. It claims none of the line's words.
+ */
+function edgePiece(o: Overlay, x: number, y: number, a: number, b: number): "lead" | "tail" | null {
+  if (x !== y) return null;
+  if (x === a - 1 && o.fromStart && (o.pauses === "in" || o.pauses === "both")) return "lead";
+  return x === b + 1 && o.toEnd && (o.pauses === "out" || o.pauses === "both") ? "tail" : null;
+}
+
 /** Timeline time of a source time in one clip's pieces; a time inside a cut lands on the join. */
 const at = (pieces: readonly Segment[], srcMs: number): number => {
   for (const s of pieces) if (s.srcEnd > srcMs) return segmentTimeline(s, Math.max(s.srcStart, srcMs));
@@ -83,7 +93,8 @@ export function overlaySpans(p: Project, tm: TimeMap = createTimeMap(p)): Overla
     for (const o of mine) {
       const x = Math.max(a, idx.get(o.firstTokenId)!);
       const y = Math.min(b, idx.get(o.lastTokenId)!);
-      if (x > y) continue;
+      const edge = edgePiece(o, idx.get(o.firstTokenId)!, idx.get(o.lastTokenId)!, a, b);
+      if (x > y && (edge === null || words.length === 0)) continue;
       let start: number;
       let end: number;
       let firstWord = -1;
@@ -94,7 +105,10 @@ export function overlaySpans(p: Project, tm: TimeMap = createTimeMap(p)): Overla
         const from = idx.get(o.firstTokenId)!, to = idx.get(o.lastTokenId)!;
         return p.tokens[from]!.kind === "gap" && p.tokens[to]!.kind === "gap" && p.tokens.slice(from, to + 1).every((t, n) => t.kind === "gap" || (from + n >= a && from + n <= b));
       };
-      if (words.length === 0) {
+      if (edge !== null) {
+        start = edge === "lead" ? clipStart : at(pieces, p.tokens[words[words.length - 1]!]!.end);
+        end = edge === "lead" ? at(pieces, p.tokens[words[0]!]!.start) : clipEnd;
+      } else if (words.length === 0) {
         // A silent shot: there are no words to hold on to, so the tokens themselves decide. B-roll that sits on words
         // (all of them cut) stays hidden.
         if (!onPausesOnly()) continue;
@@ -116,7 +130,7 @@ export function overlaySpans(p: Project, tm: TimeMap = createTimeMap(p)): Overla
         } else {
           // B-roll on pauses only, at an edge of the line (what a split leaves): it covers the lead-in or the tail.
           const pausesOnly = onPausesOnly();
-          if (pausesOnly && o.fromStart && y < words[0]!) { start = clipStart; end = at(pieces, p.tokens[words[0]!]!.start); }
+          if ((o.pauses === "in" || o.pauses === "both" || pausesOnly) && o.fromStart && y < words[0]!) { start = clipStart; end = at(pieces, p.tokens[words[0]!]!.start); }
           else if ((o.pauses === "out" || o.pauses === "both" || pausesOnly) && o.toEnd && x > words[words.length - 1]!) { start = at(pieces, p.tokens[words[words.length - 1]!]!.end); end = clipEnd; }
           else continue;
         }
@@ -256,6 +270,9 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
     if (o.clipId !== clip.id) { out.push(o); continue; }
     const span = spans.find((s) => s.id === o.id);
     const x = idx.get(o.firstTokenId)!, y = idx.get(o.lastTokenId)!;
+    // A lead-in stays with the first half, a tail goes with the second.
+    const was = edgePiece(o, x, y, a, b);
+    if (was !== null) { out.push(was === "tail" ? { ...o, clipId: newId } : o); continue; }
     const later = span ? Math.max(0, newStart - span.start) : 0;
     let first = true;
     for (const second of [false, true]) {
@@ -267,7 +284,8 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
       const shows = span !== undefined && (second ? span.end > newStart + 1 : span.start < newStart - 1);
       const words = positions(from, to).filter(heard);
       let anchor: [number, number] | null = lo <= hi ? [lo, hi] : null;
-      let asTail = false;
+      let asTail = false, asLead = false;
+      let srcStartMs = second ? startWithin(o.srcStartMs + later) : o.srcStartMs;
       // A mark at the split only for a piece that showed there.
       let fromStart = second ? (span ? shows && span.start <= newStart + 1 : lo === x && o.fromStart === true) : o.fromStart === true;
       let toEnd = second ? o.toEnd === true : (span ? span.end >= newStart - 1 && (shows || span.start < newStart) : hi === y && o.toEnd === true);
@@ -283,16 +301,30 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
           return held.length ? held[0]! <= i && held[held.length - 1]! >= i : idx.get(p.firstTokenId)! <= i && idx.get(p.lastTokenId)! >= i;
         });
         let free = region.filter((i) => pause(i) && !taken(i));
-        // No pause after the last word (the quiet there is too short to be one): hang it on a cut word, marked as the tail.
-        const marked = !free.length && tail && words.length > 0;
+        // No pause beyond the words (the quiet there is too short to be one): hang it on a cut word, marked as the tail or
+        // the lead-in. A lead-in only for a piece that showed from the split to this half's first word.
+        const reachesWord = () => span.start <= newStart + 1 && span.end >= (tm.toTimeline(id, before.tokens[words[0]!]!.start, "start") ?? Infinity) - 1;
+        const marked = !free.length && words.length > 0 && (tail || (second && reachesWord()));
         if (marked) free = region.filter((i) => !taken(i));
         const at = free.find((i) => i >= lo && i <= hi) ?? free[0];
         if (at !== undefined) {
           anchor = [at, at];
-          if (marked) asTail = true;
+          if (marked) { if (tail) asTail = true; else asLead = true; }
           onPause.add(at);
           fromStart = span.start <= (second ? newStart : tm.clipStart(id)) + 1;
           toEnd = span.end >= (second ? tm.clipEnd(id) : newStart) - 1;
+        } else if (words.length) {
+          // Nothing of this half to hang it on: it goes on the token across the split (see edgePiece).
+          const wordStart = tm.toTimeline(id, before.tokens[words[0]!]!.start, "start");
+          const wordEnd = tm.toTimeline(id, before.tokens[words[words.length - 1]!]!.end, "end");
+          if (second && span.start <= newStart + 1 && wordStart !== null && span.end >= wordStart - 1) {
+            anchor = [k - 1, k - 1];
+            asLead = true; fromStart = true; toEnd = false;
+          } else if (!second && wordEnd !== null && span.start <= wordEnd + 1 && span.end >= newStart - 1) {
+            anchor = [k, k];
+            asTail = true; fromStart = false; toEnd = true;
+            srcStartMs = startWithin(o.srcStartMs + Math.max(0, wordEnd - span.start));
+          }
         }
       } else if (!shows && anchor && pause(anchor[0]) && pause(anchor[1]) && !positions(anchor[0], anchor[1]).some(heard)) {
         anchor = null; // it showed nothing here, and a pause that ends up at the edge of a line would start showing it
@@ -316,10 +348,10 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
         clipId: id,
         firstTokenId: before.tokens[anchor[0]]!.id,
         lastTokenId: before.tokens[anchor[1]]!.id,
-        srcStartMs: second ? startWithin(o.srcStartMs + later) : o.srcStartMs,
+        srcStartMs,
         ...(fromStart ? { fromStart: true as const } : {}),
         ...(toEnd ? { toEnd: true as const } : {}),
-        ...(asTail ? { pauses: "out" as const } : {}),
+        ...(asTail ? { pauses: "out" as const } : asLead ? { pauses: "in" as const } : {}),
       };
       if (!span) unshown.add(piece);
       out.push(piece);

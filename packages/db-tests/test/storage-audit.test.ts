@@ -1,6 +1,7 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { beforeAll, describe, expect, it } from "vitest";
 import { migratedDb } from "../src/migrated";
+import { TRANSIENT_JOB_ERRORS } from "../../media/src/jobs";
 
 /** Storage audit (Section 3): the real migrations, in an in-process Postgres. */
 let db: PGlite;
@@ -142,6 +143,16 @@ describe("folders nothing claims", () => {
 });
 
 describe("storage by project", () => {
+  it("counts a failed clip for every reason that keeps its file, and for no other", async () => {
+    for (const error of [...TRANSIENT_JOB_ERRORS, "probe_failed"]) {
+      const a = await account();
+      const id = await clip(a, 1000, "processing");
+      await db.exec(`update assets set status='failed', error='${error}' where id='${id}'`);
+      const kept = error === "probe_failed" ? [] : [{ projectId: a.project, bytes: 1000 }];
+      expect(await one(`select storage_by_project('${a.id}') as v`), error).toEqual(kept);
+      expect(await used(a), error).toBe(kept.length ? 1000 : 0);
+    }
+  });
   it("adds up to what storage_used counts, and only the service may ask", async () => {
     const a = await account();
     await db.exec(`insert into assets (project_id,owner_id,filename,content_type,size_bytes,ext,status,fingerprint) values ('${a.project}','${a.id}','c.mp4','video/mp4',1000,'mp4','uploading','${"a".repeat(64)}')`);

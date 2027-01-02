@@ -2162,3 +2162,17 @@ them mixed ("Prepare the current track again" puts it right); an MP3 with no sta
 
 Not verified: real R2, real Supabase, the Docker image, real screen recordings, a real browser, the Playwright tests,
 and HDR on FFmpeg 5.1.
+
+
+## Storage access (audit of Section 3, round 5)
+
+Run `20270121000100_storage_by_project_errors.sql` (any time), then deploy the web app. No Worker or media change.
+
+Fixed: the storage breakdown by project left out clips that failed as `unavailable`; on a slow connection an upload
+still being sent looked stopped, so another device could join it and cancel it (the page now says it is sending once a
+minute); two files with the same length, start and end had one fingerprint (pieces from between are now read too).
+
+Known limits: the fingerprint samples a file and does not read all of it. An upload begun by another device before this
+release is not matched by fingerprint and starts again.
+
+Not verified: real R2, real Supabase, a real browser (including a background tab), the Playwright tests.

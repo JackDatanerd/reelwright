@@ -9,6 +9,8 @@ const LINKS_AT_ONCE = 6;
 export const PART_WAITS_MS = [1000, 3000, 10_000, 20_000, 30_000];
 /** Putting the parts together takes storage a while for a large file. */
 const COMPLETE_TIMEOUT_MS = 120_000;
+/** How often the server is told that a file is still being sent. Well inside the time after which it thinks not. */
+export const BEAT_MS = 60_000;
 
 interface Parts { partSize: number; parts: number; done: number[] }
 export interface UploadHooks {
@@ -45,16 +47,23 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Which unfinished upload belongs to this file on this device: same name, size and time of last change. */
 export const resumeKey = (projectId: string, f: File) => `rw-upload:${projectId}:${f.size}:${f.lastModified}:${f.name}`;
-/** How much of each end of a file goes into its fingerprint. */
+/** How much of each end of a file goes into its fingerprint, and how many pieces of what size from between them. */
 const FINGERPRINT_EDGE = 1024 * 1024;
+const FINGERPRINT_SAMPLES = 16;
+const FINGERPRINT_SAMPLE = 64 * 1024;
 /**
- * What tells two files apart without reading all of a large one: its size, start and end. The server uses it to continue
- * an upload begun elsewhere. Null where the browser cannot work it out; the upload then starts from the beginning.
+ * What tells two files apart without reading all of a large one: its size, start, end and pieces spread between them
+ * (two recordings can share a silent start and end). The server uses it to continue an upload begun elsewhere. Null
+ * where the browser cannot work it out; the upload then starts from the beginning.
  */
 export async function fingerprintOf(file: Blob): Promise<string | null> {
   try {
-    const ends = new Blob([`${file.size}:`, file.slice(0, FINGERPRINT_EDGE), file.slice(Math.max(0, file.size - FINGERPRINT_EDGE))]);
-    const digest = await crypto.subtle.digest("SHA-256", await ends.arrayBuffer());
+    const between = Array.from({ length: FINGERPRINT_SAMPLES }, (_, i) => {
+      const at = Math.floor((file.size * (i + 1)) / (FINGERPRINT_SAMPLES + 1));
+      return file.slice(at, at + FINGERPRINT_SAMPLE);
+    });
+    const read = new Blob([`${file.size}:`, file.slice(0, FINGERPRINT_EDGE), ...between, file.slice(Math.max(0, file.size - FINGERPRINT_EDGE))]);
+    const digest = await crypto.subtle.digest("SHA-256", await read.arrayBuffer());
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   } catch { return null; }
 }
@@ -198,13 +207,34 @@ function alone<T>(name: string, run: () => Promise<T>): Promise<T> {
   }) as Promise<T>;
 }
 
+/**
+ * Tells the server now and then that a file is still being sent. It otherwise hears only when more part links are asked
+ * for, which on a slow connection is many minutes apart, and another device would take the upload for a stopped one.
+ * Asking for one link is the cheapest request that says so. A failure is ignored: the next one may get through.
+ */
+function heartbeat() {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stop = () => clearInterval(timer);
+  return {
+    stop,
+    start(assetId: string) {
+      stop();
+      timer = setInterval(() => { void api(`/api/assets/${assetId}/parts`, { method: "POST", body: { numbers: [1] } }).catch(() => {}); }, BEAT_MS);
+    },
+  };
+}
+type Heartbeat = ReturnType<typeof heartbeat>;
+
 /** Upload one file into a project and hand it to processing. Throws ApiError. */
 export function uploadFile(projectId: string, file: File, contentType: string, hooks: UploadHooks): Promise<void> {
   const key = resumeKey(projectId, file);
-  return alone(key, () => send(key, projectId, file, contentType, hooks));
+  return alone(key, async () => {
+    const beat = heartbeat();
+    try { await send(key, projectId, file, contentType, hooks, beat); } finally { beat.stop(); }
+  });
 }
 
-async function send(key: string, projectId: string, file: File, contentType: string, hooks: UploadHooks): Promise<void> {
+async function send(key: string, projectId: string, file: File, contentType: string, hooks: UploadHooks, beat: Heartbeat): Promise<void> {
   let assetId = stored.get(key) ?? "";
   let inParts = false, created = false;
   const giveUp = async () => { if (assetId) await discard(assetId); stored.remove(key); };
@@ -234,6 +264,7 @@ async function send(key: string, projectId: string, file: File, contentType: str
     if (found) {
       assetId = found.assetId; inParts = true;
       hooks.onAsset?.(assetId);
+      beat.start(assetId); // until the call ends: putting the parts together can take a while too
       await sendParts(assetId, file, found.state, hooks);
       throwIfCancelled(hooks.signal);
     }

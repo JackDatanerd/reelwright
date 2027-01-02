@@ -8,6 +8,7 @@ import {
 import { chooseAudio, pickOf, trackChoices, usableTracks } from "./audio";
 import { fallsShort, soundFileCut } from "./cut";
 import { run } from "./exec";
+import { steadySound } from "./steady";
 import type { Storage } from "./storage";
 
 const fail = (error: JobError): RunResult => ({ ok: false, error });
@@ -159,7 +160,8 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     }
 
     const proxy = join(dir, "proxy.mp4");
-    const look: ProxyOptions = { ...sound, size: { width: p.info.width, height: p.info.height }, hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json), holdLast: await lastFrameOpen(input) };
+    const soundFrom = chosen.source;
+    const look: ProxyOptions = { ...sound, ...(soundFrom !== input ? { soundPath: soundFrom } : {}), size: { width: p.info.width, height: p.info.height }, hdr: p.info.hdr ?? null, matrix: p.info.hdr ? null : sourceMatrix(pr.json), holdLast: await lastFrameOpen(input) };
     const px = await encodeProxy(input, proxy, look, p.info.durationMs, report, [10, 70]);
     if (px.timedOut) return fail("timeout");
     if (px.code !== 0) { log(px.stderr.slice(-500)); return fail(encodeError(px.code, px.stderr)); }
@@ -172,7 +174,7 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     if (measured > maxMs) return fail("too_long");
     const info = { ...p.info, durationMs: Math.min(measured, LIMITS.maxDurationSec * 1000) };
     const claimed = claimedMediaMs(pr.json, p.info.durationMs, chosen.track?.index ?? null);
-    const warning: MediaWarning | null = fallsShort(claimed, measured) ? "cut_short" : isDamaged(px.stderr) ? "damaged" : null;
+    const warning: MediaWarning | null = fallsShort(claimed, measured) ? "cut_short" : isDamaged(`${chosen.stderr}\n${px.stderr}`) ? "damaged" : null;
     if (warning) {
       info.warning = warning;
       log(`warning ${warning}`);
@@ -194,7 +196,7 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
     const audio = join(dir, "audio.m4a");
     let peaks: number[] | null = null;
     if (info.hasAudio) {
-      const w = await pcm(input, sound);
+      const w = await pcm(soundFrom, sound);
       if (!w.ok) return fail(w.error);
       if (w.bytes.length === 0) {
         // A chosen track with nothing in it: say so and leave the clip as it was.
@@ -203,7 +205,7 @@ export async function processMedia(req: RunRequest, storage: Storage, log: (m: s
         info.hasAudio = false;
         info.audioCodec = null;
       } else {
-        const ax = await run("ffmpeg", audioArgs(input, audio, sound, measured), { timeoutMs: t });
+        const ax = await run("ffmpeg", audioArgs(soundFrom, audio, sound, measured), { timeoutMs: t });
         if (ax.timedOut) return fail("timeout");
         if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail(encodeError(ax.code, ax.stderr)); }
         peaks = pcmToPeaks(w.bytes);
@@ -238,12 +240,14 @@ async function processMusic(req: RunRequest, probed: unknown, input: string, dir
   const t = LIMITS.ffmpegTimeoutSec * 1000;
   const audio = join(dir, "audio.m4a");
   const track = usableTracks(probed)[0] ?? null;
-  const sound = pickOf(track);
-  const ax = await run("ffmpeg", musicPreviewArgs(input, audio, sound), { timeoutMs: t });
+  const read = await steadySound(input, pickOf(track), t);
+  if (!read.ok) return fail(read.error === "timeout" ? "timeout" : encodeError(read.code, read.stderr));
+  const { source, pick: sound } = read;
+  const ax = await run("ffmpeg", musicPreviewArgs(source, audio, sound), { timeoutMs: t });
   if (ax.timedOut) return fail("timeout");
   if (ax.code !== 0) { log(ax.stderr.slice(-500)); return fail(encodeError(ax.code, ax.stderr)); }
   report.at(60);
-  const w = await pcm(input, sound);
+  const w = await pcm(source, sound);
   if (!w.ok) return fail(w.error);
   report.at(90);
   const measured = Math.round((w.bytes.length / 2 / WAVEFORM_RATE) * 1000);
@@ -252,7 +256,7 @@ async function processMusic(req: RunRequest, probed: unknown, input: string, dir
   if (measured > AUDIO_LIMITS.maxDurationSec * 1000 + DURATION_TOLERANCE_MS) return fail("too_long");
   const info = { ...p.info, durationMs: Math.min(measured, AUDIO_LIMITS.maxDurationSec * 1000) };
   const cut = await soundFileCut(input, probed, (await stat(input)).size, measured, track?.index ?? 0);
-  if (cut || isDamaged(ax.stderr)) {
+  if (cut || isDamaged(`${read.stderr}\n${ax.stderr}`)) {
     info.warning = cut ? "cut_short" : "damaged";
     log(`warning ${info.warning}`);
   }

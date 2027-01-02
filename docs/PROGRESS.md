@@ -2176,3 +2176,20 @@ Known limits: the fingerprint samples a file and does not read all of it. An upl
 release is not matched by fingerprint and starts again.
 
 Not verified: real R2, real Supabase, a real browser (including a background tab), the Playwright tests.
+
+## Export rendering (audit of Section 7, round 4)
+
+No migration. Deploy the media container.
+
+Fixed: a file whose sound changed channel count or sample rate part way (recordings joined without re-encoding) was
+processed at up to twice its length, and in the export went silent after the change or failed. Such a file is now
+found while it is listened to, and its sound is read everywhere from a plain 48 kHz stereo copy that keeps the
+original timing (`media-worker/src/steady.ts`). Looped M4A/MP4 music repeated a few ms later each round.
+
+Clips uploaded before this with a changing sound keep their wrong proxy and audio: upload them again.
+
+Known limits: the plain copy takes about 0.7 GB of the container's disk per hour of such a file, twice that while it
+is being made.
+
+Not verified: real recordings, Cloudflare, the Docker image itself (checked against FFmpeg 5.1.6 built from source
+and 6.1).

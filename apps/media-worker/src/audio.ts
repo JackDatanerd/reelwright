@@ -1,5 +1,6 @@
 import { LIMITS, MAX_DECODE_SEC, WAVEFORM_RATE, audioTracks, decodable, foldDown, listenArgs, type AudioTrack, type SoundPick, type SoundTrack } from "@reelwright/media";
 import { run } from "./exec";
+import { flattenSound } from "./steady";
 
 /** Quieter than this everywhere (about -60 dBFS) is an empty track. */
 const SILENT_PEAK = 33;
@@ -41,11 +42,16 @@ export function hear(pcm: Buffer): { audible: boolean; side: 0 | 1 | null } {
   return { audible, side: cancels ? (right > left ? 1 : 0) : null };
 }
 
-export type Chosen = { ok: true; track: AudioTrack | null; pick: SoundPick } | { ok: false; error: "timeout" | "ffmpeg_failed" };
+/**
+ * `source` is what every later step reads the sound from, with `pick`: the file itself, or a plain copy when the
+ * track's format changes part way. `stderr` is what making that copy complained of.
+ */
+export type Chosen =
+  | { ok: true; track: AudioTrack | null; pick: SoundPick; source: string; stderr: string }
+  | { ok: false; error: "timeout" | "ffmpeg_failed" };
 
 /** The pick for a track whose channels cancel: one of them, on both sides, everywhere the sound is read. */
-function heard(track: AudioTrack, side: 0 | 1 | null): SoundPick {
-  const pick = pickOf(track);
+function heard(pick: SoundPick, side: 0 | 1 | null): SoundPick {
   if (side === null) return pick;
   return { ...pick, fold: [pick.fold, `pan=stereo|c0=c${side}|c1=c${side}`].filter(Boolean).join(",") };
 }
@@ -58,16 +64,27 @@ function heard(track: AudioTrack, side: 0 | 1 | null): SoundPick {
 export async function chooseAudio(input: string, probed: unknown, wanted?: number): Promise<Chosen> {
   const usable = usableTracks(probed);
   const tracks = wanted === undefined ? usable.slice(0, MAX_TRACKS) : usable.filter((t) => t.index === wanted);
-  let first: { track: AudioTrack; pick: SoundPick } | null = null;
+  const timeoutMs = LIMITS.ffmpegTimeoutSec * 1000;
+  const listen = (source: string, pick: SoundPick) => run("ffmpeg", listenArgs(source, pick), { timeoutMs, maxStdout: (MAX_DECODE_SEC + 60) * WAVEFORM_RATE * 4 });
+  let first: { track: AudioTrack; pick: SoundPick; source: string; stderr: string } | null = null;
   for (const track of tracks) {
-    const r = await run("ffmpeg", listenArgs(input, pickOf(track)), { timeoutMs: LIMITS.ffmpegTimeoutSec * 1000, maxStdout: (MAX_DECODE_SEC + 60) * WAVEFORM_RATE * 4 });
+    let read = { source: input, pick: pickOf(track), stderr: "" };
+    let r = await listen(read.source, read.pick);
+    // Stopped by itself: most likely the format changes part way, which the plain copy gets over.
+    if (!r.timedOut && r.code !== null && r.code > 0) {
+      const flat = await flattenSound(input, read.pick, timeoutMs);
+      if (flat.ok) {
+        read = flat;
+        r = await listen(read.source, read.pick);
+      } else if (flat.error === "timeout" || flat.code === null || flat.code === -1) return { ok: false, error: flat.error };
+    }
     if (r.timedOut) return { ok: false, error: "timeout" };
     // Not started or killed: the machine's trouble, and guessing here could pick another track than last time.
     if (r.code === null || r.code === -1) return { ok: false, error: "ffmpeg_failed" };
     const sound = r.code === 0 ? hear(r.stdout) : { audible: false, side: null };
-    const pick = heard(track, sound.side);
-    if (sound.audible) return { ok: true, track, pick };
-    first ??= { track, pick };
+    const found = { track, source: read.source, pick: heard(read.pick, sound.side), stderr: read.stderr };
+    if (sound.audible) return { ok: true, ...found };
+    first ??= found;
   }
-  return first ? { ok: true, ...first } : { ok: true, track: null, pick: {} };
+  return first ? { ok: true, ...first } : { ok: true, track: null, pick: {}, source: input, stderr: "" };
 }

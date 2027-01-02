@@ -58,6 +58,8 @@ export interface ProxyOptions {
   progress?: boolean;
   /** The picture's size as probed: the whole file is kept at this shape (see `steadyShape`). */
   size?: FrameSize | undefined;
+  /** The sound is read from this plain copy instead of the file itself (see `flatSoundArgs`). */
+  soundPath?: string | undefined;
 }
 
 /** A file's picture as it is shown (rotation and pixel shape applied): what the probe reports. */
@@ -79,6 +81,38 @@ export function steadyShape(size: FrameSize): string {
 /** Do not rebuild the filter graph when this input's picture changes: `steadyShape` takes it instead. */
 const STEADY_INPUT = ["-reinit_filter:v", "0"];
 const steady = (size: FrameSize | undefined): string => (size ? `${steadyShape(size)},` : "");
+
+/**
+ * Sound has no `steadyShape`: FFmpeg can only rebuild its filters when the channel count or sample rate changes, and
+ * that pads silence from zero a second time (a 4 s file comes out 8 s long) and, in an export, restarts every other
+ * stream with it. So such a file is found by telling FFmpeg NOT to rebuild, which makes it stop, and its sound is then
+ * read from a plain copy that has one format all the way through (see `flatSoundArgs`).
+ */
+const STEADY_SOUND = ["-reinit_filter:a", "0"];
+
+/** Succeeds only when the track keeps one format from end to end. */
+export function soundSteadyArgs(input: string, o: SoundPick = {}): string[] {
+  return [...COMMON, ...STEADY_SOUND, ...SOURCE(input), "-map", soundMap(o), "-vn", ...CAP, "-f", "null", "-"];
+}
+
+/**
+ * First step of the plain copy: every format the track goes through becomes 48 kHz stereo (a mono stretch at full level
+ * on both sides), each packet keeping its time. Rebuilding is harmless here, as nothing counts from the start.
+ */
+export function flatSoundArgs(input: string, output: string, o: SoundPick = {}): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", "aresample=48000:ocl=stereo:center_mix_level=1", ...CAP, "-c:a", "pcm_s16le", "-f", "nut", output];
+}
+
+/** Second step: now that the format is one, the silence before the sound starts and in its holes is written out. */
+export function flatFromZeroArgs(input: string, output: string): string[] {
+  // -copyts: the times of the first step count from the start of the ORIGINAL file, not of this copy.
+  return [...COMMON, "-copyts", "-protocol_whitelist", "file", "-f", "nut", "-i", input, "-af", audioFromZero(48000), ...CAP, "-c:a", "pcm_s16le", output];
+}
+
+/** One pass through a music file that repeats, ending where the file says it ends (an AAC file decodes a little past that). */
+export function onePassArgs(input: string, output: string, seconds: number, o: SoundPick = {}): string[] {
+  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-t", seconds.toFixed(6), "-c:a", "pcm_f32le", output];
+}
 
 /** Which sound to read from a file, and how (see audio.ts). */
 export interface SoundPick {
@@ -120,9 +154,10 @@ export function proxyArgs(input: string, output: string, o: ProxyOptions = {}): 
     ...(o.progress ? ["-progress", "pipe:1", "-nostats"] : []),
     ...(o.size ? STEADY_INPUT : []),
     ...SOURCE(input),
+    ...(o.soundPath ? SOURCE(o.soundPath) : []),
     // "V": video that is not a cover picture or a thumbnail.
     "-map", "0:V:0",
-    "-map", `${soundMap(o)}?`,
+    "-map", o.soundPath ? "1:a:0" : `${soundMap(o)}?`,
     "-vf", vf,
     "-af", soundFilter(o, 48000),
     ...CAP,
@@ -161,7 +196,7 @@ export function musicPreviewArgs(input: string, output: string, o: SoundPick = {
 
 /** The sound as both its channels, raw at WAVEFORM_RATE, to hear whether it is there and whether the two cancel. */
 export function listenArgs(input: string, o: SoundPick = {}): string[] {
-  return [...COMMON, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, WAVEFORM_RATE), "-ac", "2", "-ar", String(WAVEFORM_RATE), ...CAP, "-f", "s16le", "pipe:1"];
+  return [...COMMON, ...STEADY_SOUND, ...SOURCE(input), "-map", soundMap(o), "-vn", "-af", soundFilter(o, WAVEFORM_RATE), "-ac", "2", "-ar", String(WAVEFORM_RATE), ...CAP, "-f", "s16le", "pipe:1"];
 }
 
 /** Raw mono s16le at WAVEFORM_RATE, read from stdout and reduced to peaks in code. */
@@ -208,6 +243,8 @@ export interface ExportSegmentInput {
   path: string;
   /** The original picture's size as probed (see `steadyShape`). */
   size?: FrameSize;
+  /** The sound is read from this plain copy instead of `path` (see `flatSoundArgs`). */
+  soundPath?: string;
   hasAudio: boolean;
   /** The file's sound has one channel. It goes to both sides at full level, as the preview plays it. */
   mono?: boolean;
@@ -548,7 +585,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
   const videoIn: string[] = [];
   // B-roll inputs come after the segments', in the same order chunkArgs lists them.
   let brollInput = segs.length;
-  // Session 22: the stretched sounds come after the B-roll.
+  // Session 22: the stretched sounds come after the B-roll, as do the plain copies read in place of a file's own sound.
   let soundInput = segs.length + segs.reduce((n, s) => n + (s.broll?.length ?? 0), 0);
   segs.forEach((s, i) => {
     // The input is opened `leadMs` early so the crossfade has sound to blend; the picture starts at the real span.
@@ -590,7 +627,7 @@ export function chunkFilterGraph(segs: readonly ExportSegmentInput[], o: ExportS
     const len = samples(s.leadMs) + samples((s.frames * 1000) / fps) + samples(s.tailMs);
     // A stretched sound is already stereo (see pcmArgs).
     const source = s.speed?.sound !== undefined ? `[${soundInput++}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,`
-      : s.hasAudio && !s.speed ? `[${i}:a:${s.audioIndex ?? 0}]${soundFilter(s, AUDIO_RATE)},${s.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
+      : s.hasAudio && !s.speed ? `[${s.soundPath !== undefined ? `${soundInput++}:a:0` : `${i}:a:${s.audioIndex ?? 0}`}]${soundFilter(s, AUDIO_RATE)},${s.mono ? `${MONO_TO_STEREO},` : ""}aformat=sample_fmts=fltp:channel_layouts=stereo,apad,` : `anullsrc=r=${AUDIO_RATE}:cl=stereo,`;
     // The file's own sound was opened `pre` early along with the picture; those samples are not part of the piece.
     const skip = s.hasAudio && !s.speed ? samples(pre) : 0;
     parts.push(`${source}atrim=${skip ? `start_sample=${skip}:end_sample=${skip + len}` : `end_sample=${len}`},asetpts=PTS-STARTPTS[a${i}]`);
@@ -627,7 +664,12 @@ export function chunkArgs(segs: readonly ExportSegmentInput[], graphPath: string
   for (const s of segs) {
     for (const b of s.broll ?? []) inputs.push(...(b.size ? STEADY_INPUT : []), "-ss", sec(b.srcStartMs - (b.preMs ?? 0)), "-t", sec((b.preMs ?? 0) + ((b.to - b.from) * 1000) / o.fps + 500), ...SOURCE(b.path));
   }
-  for (const s of segs) if (s.speed?.sound !== undefined) inputs.push("-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", s.speed.sound);
+  // In the order the graph numbers them.
+  for (const s of segs) {
+    if (s.speed?.sound !== undefined) inputs.push("-protocol_whitelist", "file", "-f", "f32le", "-ar", String(AUDIO_RATE), "-ac", "2", "-i", s.speed.sound);
+    // Opened exactly where the picture's input is, so the same samples are skipped.
+    else if (!s.speed && s.hasAudio && s.soundPath !== undefined) inputs.push("-ss", sec(s.srcStartMs - s.leadMs - (s.preMs ?? 0)), "-t", sec((s.preMs ?? 0) + (s.frames * 1000) / o.fps + s.leadMs + s.tailMs + 500), ...SOURCE(s.soundPath));
+  }
   inputs.push("-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "pipe:0");
   return [
     "-hide_banner", "-loglevel", "error", "-y",

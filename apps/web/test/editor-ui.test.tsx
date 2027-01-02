@@ -115,6 +115,23 @@ describe("edits this browser kept", () => {
     expect(localStorage.getItem("rw-recovery:p")).not.toBeNull();
   });
 
+  it("restores a copy too large to save, as the offer says, so that room can then be made", async () => {
+    const doc = mine();
+    const extra = Array.from({ length: 30_000 }, (_, i) => ({ id: `B:${i}`, assetId: "B", kind: "word" as const, start: i * 10, end: i * 10 + 5, text: "w", pin: "p".repeat(200) }));
+    const big = { ...doc, project: { ...doc.project, tokens: [...doc.project.tokens, ...extra] } };
+    const { setBigStore } = await import("../lib/recovery");
+    const held = new Map([["rw-recovery:p:old", JSON.stringify({ base: null, at: Date.now(), document: big })]]);
+    setBigStore({ put: async (k, v) => { held.set(k, v); }, delete: async (k) => { held.delete(k); }, entries: async () => [...held] });
+    try {
+      await editor();
+      fireEvent.click(await screen.findByRole("button", { name: "Restore them" }));
+      // It is in the editor and being sent (the server is what says it is too big), and the old copy stays.
+      await waitFor(() => expect(lastPut?.document.project.tokens.length).toBeGreaterThan(30_000), { timeout: 20_000 });
+      expect(screen.queryByText(/that change was not made/)).toBeNull();
+      expect(held.has("rw-recovery:p:old")).toBe(true);
+    } finally { setBigStore(undefined); }
+  }, 60_000);
+
   it("keeps the offer's copy while other saves succeed, and drops it on Discard", async () => {
     keep();
     await editor();

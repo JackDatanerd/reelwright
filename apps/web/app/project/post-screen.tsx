@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PLATFORM_TEXT, POST_PLATFORMS, PUBLISH_LIMITS, EDIT_TOO_BIG, brandedStyle, coverAt, coverTime, endCardMs, createTimeMap, parseHashtags, platformText, setPublish, summarize, type Check, type PostPlatform, type Project, type PublishChange, type PublishCover, type Ratio } from "@reelwright/core";
 import { fontFileFor, coveredRects, resolveTemplate, styleForRatio, zoneById } from "@reelwright/templates";
 import { formatBytes } from "../../lib/exports";
-import { APPS, canShareVideo, drawCoverTitle, exportIsStale, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
+import { APPS, canShareVideo, drawCoverTitle, exportIsStale, fetchVideo, postChecks, postProjectChecks, type FinishedExport } from "../../lib/publish";
 import { ExportPanel, type ExportMeasured } from "./export-panel";
 import { ResultsPanel } from "./results-panel";
 
@@ -134,17 +134,24 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
   const [file, setFile] = useState<{ of: string; file: File } | null>(null);
   const [sending, setSending] = useState<"" | "fetching">("");
   const [shareProblem, setShareProblem] = useState("");
+  const [percent, setPercent] = useState<number | null>(null);
   const ready2 = file && done && file.of === done.exportId ? file.file : null;
+  const fetching = useRef<AbortController | null>(null);
+  // Leaving the screen, or a newer video, stops the one being fetched.
+  useEffect(() => () => { fetching.current?.abort(); fetching.current = null; setSending(""); }, [done?.exportId]);
   const prepare = async () => {
     if (!done) return;
-    setSending("fetching"); setShareProblem("");
+    const stop = new AbortController();
+    fetching.current = stop;
+    setSending("fetching"); setShareProblem(""); setPercent(null);
     try {
-      const r = await fetch(done.videoUrl);
-      if (!r.ok) throw new Error("bad");
-      setFile({ of: done.exportId, file: new File([await r.blob()], "reelwright.mp4", { type: "video/mp4" }) });
-    } catch { setShareProblem("The video could not be fetched. Use Download instead; if the link is old, press Refresh links."); }
-    setSending("");
+      const blob = await fetchVideo(done.videoUrl, { signal: stop.signal, expectedBytes: done.videoBytes, onProgress: (f) => { if (!stop.signal.aborted) setPercent(Math.floor(f * 100)); } });
+      if (!stop.signal.aborted) setFile({ of: done.exportId, file: new File([blob], "reelwright.mp4", { type: "video/mp4" }) });
+    } catch { if (!stop.signal.aborted) setShareProblem("The video could not be fetched. Use Download instead; if the link is old, press Refresh links."); }
+    // A newer fetch, or a stop, has its own say.
+    if (fetching.current === stop) { fetching.current = null; setSending(""); }
   };
+  const stopFetching = () => { fetching.current?.abort(); fetching.current = null; setSending(""); };
   const send = async () => {
     if (!ready2) return;
     setShareProblem("");
@@ -199,7 +206,8 @@ export function PostScreen({ videos = [], projectId, project, ready, whyNot, sav
             <div className="row">
               {ready2
                 ? <button onClick={() => void send()}>Send to another app</button>
-                : <button className="secondary" disabled={sending !== ""} onClick={() => void prepare()}>{sending ? "Getting the video…" : "Get the video ready to send"}</button>}
+                : <button className="secondary" disabled={sending !== ""} onClick={() => void prepare()}>{sending ? `Getting the video…${percent === null ? "" : ` ${percent}%`}` : "Get the video ready to send"}</button>}
+              {sending !== "" && <button className="secondary" onClick={stopFetching}>Cancel</button>}
               <span className="muted">Opens your device’s share sheet. Choose {to.app} if it is listed.</span>
             </div>
           )}

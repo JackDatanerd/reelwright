@@ -41,10 +41,12 @@ export function createHistory(initial: Project, limit = 200): History {
  * Record a new state. Committing the same object, or one that says the same (a no-op edit), changes nothing. Clears redo. What hangs on a cut
  * (nudges, cut sounds) is brought into line with the edit on the way (anchors.ts).
  */
-export function commit(h: History, next: Project, merge?: HistoryMerge): History {
+export function commit(h: History, next: Project, merge?: HistoryMerge,
+  /** For a copy the person kept and asked to have back: it is taken even when too large to save, and they then make room. */
+  oversize = false): History {
   if (next === h.present) return h;
   const present = reconcileCuts(h.present, next);
-  if (overfills(h.present, present)) return { ...h, refused: (h.refused ?? 0) + 1 };
+  if (!oversize && overfills(h.present, present)) return { ...h, refused: (h.refused ?? 0) + 1 };
   const tag = merge ? { merge } : {};
   if (merge && h.merge?.key === merge.key && merge.at - h.merge.at <= HISTORY_MERGE_MS && h.past.length) {
     // Moved and moved back: the step would do nothing, so it is taken away. The next move starts a new one.

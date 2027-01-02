@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
-import { ApiError, api, explain, signInState } from "../lib/api";
+import { ApiError, explain, signInState } from "../lib/api";
+import { deleteAccount, settleDeletion } from "../lib/account";
 import { ThemeSwitch } from "./theme-switch";
 import { clearRecoveries, dropProjectRecoveries, hasRecoveries } from "../lib/recovery";
 import { StorageUsed } from "./storage-used";
@@ -26,6 +27,8 @@ export default function Home() {
       const session = await sb.auth.getSession().then((r) => r.data.session, () => null);
       if (!live) return;
       setSession(session); setUnreachable(s.state === "unreachable"); setReady(true);
+      // Not while the sign-in merely cannot be reached: that says nothing about the account.
+      if (s.state !== "unreachable") void settleDeletion(session?.user.id ?? null).catch(() => {});
     };
     void check();
     const again = () => void check();
@@ -129,14 +132,11 @@ function Projects({ userId, email }: { userId: string; email: string }) {
   async function removeAccount() {
     if (!window.confirm("Delete your account with every project, clip and export? This cannot be undone.")) return;
     try {
-      await api("/api/account", { method: "DELETE", body: { confirm: "delete" } });
-      // Signed out first: a tab that still saw the session would take the mark away again.
-      await supabase().auth.signOut({ scope: "local" });
-      await clearRecoveries(userId);
+      await deleteAccount(userId);
     } catch (e) { setErr(explain(e instanceof ApiError ? e.code : "network")); }
   }
   async function signOut() {
-    if (await hasRecoveries() && !window.confirm("This browser holds a copy of edits that may not have been saved. Signing out deletes it. Sign out anyway?")) return;
+    if (await hasRecoveries(userId) && !window.confirm("This browser holds a copy of edits that may not have been saved. Signing out deletes it. Sign out anyway?")) return;
     setLeaving(true);
     const auth = supabase().auth;
     // Everywhere when the server answers. When it cannot be reached that keeps this device signed in, so then sign out

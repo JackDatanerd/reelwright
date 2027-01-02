@@ -2212,3 +2212,24 @@ nothing else moves). The sound labels are matched from general knowledge, not fr
 
 Not verified: real audio (nobody has listened to the new edges), real ElevenLabs labels, a real browser, the Playwright
 tests, the whole media-worker suite (its opening and click tests were run).
+
+## Web saving and data (audit of Section 15, round 5)
+
+No migration. Deploy the API Worker and web app together (either order is safe).
+
+Fixed:
+- Face finding sent its ranges encoded twice, so the Worker never saw them: a recording over the search limit was
+  always answered "choose a part", and shorter ones were searched whole.
+- A running transcription or face search is now resumed even when the day's allowance is used up.
+- A signed-out draft said "Network error".
+- Restoring a browser copy too large to save did nothing and hid the offer.
+- Browser copies now say whose they are: signing out leaves another person's on a shared browser.
+- A lost reply to "Delete my account" is looked into (at once, and at the next visit), so the copies still go.
+- Fetching a video to send to another app shows its progress, can be cancelled, and gives up after a minute of nothing.
+
+Already fixed by storage round 4: a failed or cancelled re-export hiding the last video, and the 30-export list limit.
+
+Audits of Section 15 are frozen after this round (five rounds).
+
+Not verified: a real browser, real Supabase (including what `getUser` answers for a deleted account), real storage,
+the Playwright tests.

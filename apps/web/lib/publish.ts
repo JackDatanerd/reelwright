@@ -20,6 +20,41 @@ export interface FinishedExport {
   videoBytes: number | null;
 }
 
+/** A download that has brought nothing for this long is dead. */
+export const FETCH_STALL_MS = 60_000;
+
+/** A finished video as a file to hand to another app: says how far it is, can be stopped, and never waits for ever. */
+export async function fetchVideo(url: string, opts: { signal?: AbortSignal; expectedBytes?: number | null; onProgress?: (fraction: number) => void; stallMs?: number } = {}): Promise<Blob> {
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  if (opts.signal?.aborted) cancel();
+  opts.signal?.addEventListener("abort", cancel);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(cancel, opts.stallMs ?? FETCH_STALL_MS); };
+  try {
+    alive();
+    const r = await fetch(url, { signal: stop.signal });
+    if (!r.ok) throw new Error(`http_${r.status}`);
+    if (!r.body) return await r.blob();
+    const total = Number(r.headers.get("content-length")) || opts.expectedBytes || 0;
+    const reader = r.body.getReader();
+    const parts: BlobPart[] = [];
+    let got = 0;
+    for (;;) {
+      alive();
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.byteLength;
+      if (total) opts.onProgress?.(Math.min(1, got / total));
+    }
+    return new Blob(parts, { type: "video/mp4" });
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", cancel);
+  }
+}
+
 /** Has the picture or sound changed since this export? A Worker that sends no fingerprint leaves only the version. */
 export function exportIsStale(e: { renderKey?: string | null; docVersion: number; ratio?: Ratio | undefined }, keyNow: ((ratio?: Ratio) => string) | undefined, savedVersion: number | null): boolean {
   if (e.renderKey && keyNow) return e.renderKey !== keyNow(e.ratio);

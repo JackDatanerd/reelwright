@@ -87,7 +87,11 @@ export async function prepareDraft(asset: DraftAsset, params: DraftParams, d: Dr
 export const liveDraftDeps: DraftDeps = {
   async hasTranscript(assetId) {
     const r = await supabase().from("transcripts").select("asset_id").eq("asset_id", assetId).limit(1);
-    if (r.error) throw new ApiError(0, "network");
+    if (r.error) {
+      // Signed out, the database refuses the question: that is not a connection problem.
+      if ((await signInState()).state === "out") throw new ApiError(401, "unauthorized");
+      throw new ApiError(0, "network");
+    }
     return (r.data ?? []).length > 0;
   },
   async startTranscribe(assetId, params) { await api(`/api/assets/${assetId}/transcribe`, { method: "POST", body: params }); },

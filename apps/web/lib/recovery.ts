@@ -111,7 +111,7 @@ export function keepRecovery(projectId: string, slot: string, project: Project |
   const key = recoveryKey(projectId, slot);
   if (!project) return dropRecovery(key).then(() => true);
   if (hasLeft(owner)) return Promise.resolve(false);
-  const value = JSON.stringify({ base, at: now, document: serializeDocument(project) });
+  const value = JSON.stringify({ base, at: now, document: serializeDocument(project), ...(owner ? { owner } : {}) });
   try {
     localStorage.setItem(key, value);
     return inTurn(async () => { await bigStore()?.delete(key); }).then(() => true, () => true);
@@ -192,18 +192,28 @@ export async function readRecoveries(projectId: string, server: Project): Promis
   return offers;
 }
 
-export const hasRecoveries = async (): Promise<boolean> => (await stored(anyCopy)).size > 0;
-
-async function dropAll(wanted: (key: string) => boolean): Promise<void> {
-  await Promise.all([...(await stored(wanted)).keys()].map(dropRecovery));
+/**
+ * Whether a copy is this person's to lose: theirs, or one that says nothing (an earlier page wrote it). Another person's,
+ * on a shared browser, is not.
+ */
+const ownedBy = (owner: string | null) => (values: string[]): boolean => !owner || values.some((raw) => {
+  try { const by = (JSON.parse(raw) as { owner?: unknown } | null)?.owner; return typeof by !== "string" || by === owner; } catch { return true; }
+});
+async function copiesOf(owner: string | null): Promise<string[]> {
+  return [...(await stored(anyCopy))].filter(([, values]) => ownedBy(owner)(values)).map(([key]) => key);
 }
+
+export const hasRecoveries = async (owner: string | null = null): Promise<boolean> => (await copiesOf(owner)).length > 0;
+
 /** A deleted project's copies can never be restored. */
-export const dropProjectRecoveries = (projectId: string): Promise<void> => dropAll(ofProject(projectId));
+export async function dropProjectRecoveries(projectId: string): Promise<void> {
+  await Promise.all([...(await stored(ofProject(projectId))).keys()].map(dropRecovery));
+}
 
 /** Signing out, or deleting the account: nothing of the person's stays behind. */
 export async function clearRecoveries(owner: string | null = null): Promise<void> {
   // Marked first, so nothing can be written back between the removal and the mark.
   if (owner) { try { localStorage.setItem(LEFT + owner, "1"); } catch { /* no storage */ } }
-  for (const k of localKeys()) if (anyCopy(k) || k.startsWith("rw-upload:")) localRemove(k);
-  await dropAll(anyCopy);
+  for (const k of localKeys()) if (k.startsWith("rw-upload:")) localRemove(k);
+  await Promise.all((await copiesOf(owner)).map(dropRecovery));
 }

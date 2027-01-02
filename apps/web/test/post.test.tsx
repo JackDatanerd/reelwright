@@ -177,6 +177,15 @@ describe("sending to another app", () => {
     expect([shared[0]!.name, shared[0]!.type]).toEqual(["reelwright.mp4", "video/mp4"]);
     expect(within(screen.getByRole("region", { name: "Video" })).queryByRole("alert")).toBeNull();
   });
+  it("can be cancelled while the video is being fetched", async () => {
+    withShare(async () => {});
+    vi.stubGlobal("fetch", (_u: string, i: RequestInit) => new Promise((_r, no) => i.signal!.addEventListener("abort", () => no(new Error("stopped")))));
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Get the video ready to send" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Get the video ready to send" })).toHaveProperty("disabled", false);
+    expect(within(screen.getByRole("region", { name: "Video" })).queryByRole("alert")).toBeNull();
+  });
   it("points to Download when sharing is refused", async () => {
     withShare(async () => { throw Object.assign(new Error("no"), { name: "NotAllowedError" }); });
     open();

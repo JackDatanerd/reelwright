@@ -82,7 +82,7 @@ export const liveDeps: FacesDeps = {
   async fetchTrack(assetId) {
     try { return await api<unknown>(`/api/assets/${assetId}/faces`); } catch (e) { if (e instanceof ApiError && e.status === 404) return null; throw e; }
   },
-  async start(assetId, ranges) { await api(`/api/assets/${assetId}/faces`, { method: "POST", ...(ranges ? { body: JSON.stringify({ ranges }) } : {}) }); },
+  async start(assetId, ranges) { await api(`/api/assets/${assetId}/faces`, { method: "POST", ...(ranges ? { body: { ranges } } : {}) }); },
   async jobState(assetId) {
     const r = await supabase().from("jobs").select("status,error").eq("asset_id", assetId).eq("kind", "faces").order("created_at", { ascending: false }).limit(1);
     const row = (r.data ?? [])[0] as { status: string; error: string | null } | undefined;

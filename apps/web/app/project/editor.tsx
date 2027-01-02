@@ -600,7 +600,8 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     // One too large to save stays as well: an Undo here would otherwise write over the only copy, and Redo could not
     // return it.
     void keepRecovery(projectId, slot.current, project, offer.base, Date.now(), owner.current).then((kept) => { if (kept && !offer.tooLarge && !offer.lost.length) void dropRecovery(offer.key); });
-    commitNext(h, project);
+    // Not `commitNext`: that refuses a copy too large to save, and the offer said it could be restored.
+    setHistory(commit(h, { ...project, version: h.present.version + 1 }, undefined, true));
     setTranscriptTry((n) => n + 1); // a transcript newer than the copy joins it again
   };
   const downloadRecovery = (r: Recovery) => download(r.document, "reelwright-unsaved-edits.json");

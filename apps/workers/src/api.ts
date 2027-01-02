@@ -388,6 +388,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (had && (had.sound_track ?? null) === (params.soundTrack ?? null) && had.main_language === params.mainLanguage && same(had.secondary_languages, params.secondaryLanguages)) return c.json({ error: "same_languages" }, 409);
     }
 
+    // Already being transcribed: that job is the answer, whatever is left of the day's allowance.
+    if (await d.db.liveJob(asset.id, "transcribe")) return c.json({ status: "already_running", jobId: null }, 202);
     // Say now, before anything is paid for, when the transcript could not be saved.
     const durationMs = asset.duration_ms ?? 0;
     if (!(await hasRoomFor(d, c.get("token"), asset.project_id, asset.id, durationMs))) return c.json({ error: "project_full" }, 409);
@@ -431,6 +433,8 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (asked === "too_long") return c.json({ error: "choose_part" }, 422);
     // Both report how far they are in the same place, so one at a time.
     if (await d.db.liveJob(asset.id, "process_media")) return c.json({ error: "asset_busy" }, 409);
+    // Already being searched: that job is the answer, whatever is left of the day's allowance.
+    if (await d.db.liveJob(asset.id, "faces")) return c.json({ status: "already_running", jobId: null }, 202);
     const spent = await d.db.spend(asset.owner_id, "faces", 1, LIMITS.maxFaceRunsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
     const job = await refundOnError(d, spent, () => d.db.createJobIfNone(asset.id, asset.owner_id, "faces", asked ?? undefined, spent));

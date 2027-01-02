@@ -79,7 +79,7 @@ export function createStore(opts: { accountId: string; bucketName: string; acces
     async delete(key) { await opts.bucket.delete(key); },
     async deletePrefix(prefix) {
       // Only ever one asset's or one export's folder: an empty or short prefix would empty the bucket.
-      if (!/^u\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/(exports\/)?[0-9a-f-]{36}\/$/i.test(prefix)) throw new Error("bad_prefix");
+      if (!/^u\/[0-9a-f-]{36}\/([0-9a-f-]{36}\/(exports\/)?|fonts\/)[0-9a-f-]{36}\/$/i.test(prefix)) throw new Error("bad_prefix");
       let cursor: string | undefined;
       do {
         const page = await opts.bucket.list({ prefix, ...(cursor ? { cursor } : {}) });

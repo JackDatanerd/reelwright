@@ -25,6 +25,7 @@ export interface ExportView {
 
 /** Every reason an export can fail or be refused, in words a person can act on. */
 export const EXPORT_ERROR_TEXT: Record<string, string> = {
+  font_missing: "A font used by the captions or a title has been removed. Choose another font, then export.",
   // from the renderer, stored on a failed export
   ffmpeg_failed: "Rendering failed. Try again; if it keeps failing, your video may use a format we cannot render.",
   input_failed: "One of your clips could not be read while rendering. Try again.",

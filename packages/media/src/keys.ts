@@ -14,6 +14,9 @@ export function exportPrefix(userId: string, projectId: string, exportId: string
 }
 
 export const keys = {
+  /** An uploaded font: its own folder, so removing it is removing the folder. */
+  fontPrefix: (owner: string, id: string) => `u/${owner}/fonts/${id}/`,
+  font: (owner: string, id: string) => `u/${owner}/fonts/${id}/font`,
   original: (p: string, ext: string) => `${p}original.${ext}`,
   proxy: (p: string) => `${p}proxy.mp4`,
   audio: (p: string) => `${p}audio.m4a`,

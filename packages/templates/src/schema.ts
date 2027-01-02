@@ -1,5 +1,5 @@
 import type { CaptionCustom } from "./custom";
-import { FONT_FAMILY_IDS, type FontFamilyId } from "./fonts";
+import { FONT_FAMILY_IDS, type AnyFontId } from "./fonts";
 
 // SPEC 7: a template is the whole look of the captions: font, size, colours, stroke, box, position,
 // safe zones, case, punctuation, word limits, animation and active word. A template is DATA and styling
@@ -29,7 +29,7 @@ export type Color = string;
 export interface Template {
   id: string;
   name: string;
-  font: { family: FontFamilyId; weight: number; px: number; /** A long word may shrink the text, never below this. */ minPx: number };
+  font: { family: AnyFontId; weight: number; px: number; /** A long word may shrink the text, never below this. */ minPx: number };
   /** Line height as a multiple of the font size. */
   lineHeight: number;
   fill: Color;

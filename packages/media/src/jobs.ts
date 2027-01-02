@@ -148,6 +148,8 @@ export interface ExportRequest {
   planKey: string;
   /** One entry per asset the plan reads. The gate lets the container read exactly these keys. */
   inputs: Array<{ assetId: string; key: string; soundTrack?: number }>;
+  /** Uploaded fonts the captions or titles use. */
+  fonts?: Array<{ id: string; key: string }>;
 }
 
 export interface ExportInfo { durationMs: number; frames: number; bytes: number }

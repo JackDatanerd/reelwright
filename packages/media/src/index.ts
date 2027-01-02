@@ -6,3 +6,4 @@ export * from "./audio";
 export * from "./ffmpeg";
 export * from "./stretch";
 export * from "./gate";
+export * from "./font-file";

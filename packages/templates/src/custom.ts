@@ -1,11 +1,11 @@
-import { FONT_FAMILY_IDS, type FontFamilyId } from "./fonts";
+import { FONT_FAMILY_IDS, isUserFontId, type AnyFontId } from "./fonts";
 import { ACTIVE_WORD_MODES, ALIGN_MODES, ANIMATION_KINDS, isColor, type ActiveWordMode, type AlignMode, type AnimationKind, type Template } from "./schema";
 
 // The user's own look, on top of the template and the brand. Saved inside project.captionStyle, so it is read as
 // UNTRUSTED: every value is checked on its own and an odd one is dropped, never the whole setting.
 
 export interface CaptionCustom {
-  font?: FontFamilyId;
+  font?: AnyFontId;
   weight?: number;
   size?: number;
   lineHeight?: number;
@@ -35,7 +35,7 @@ export interface CaptionCustom {
   animationMs?: number;
 }
 
-type Rule = { kind: "number"; range: readonly [number, number] } | { kind: "boolean" } | { kind: "color" } | { kind: "choice"; of: readonly string[] };
+type Rule = { kind: "number"; range: readonly [number, number] } | { kind: "boolean" } | { kind: "color" } | { kind: "font" } | { kind: "choice"; of: readonly string[] };
 const num = (lo: number, hi: number): Rule => ({ kind: "number", range: [lo, hi] });
 const bool: Rule = { kind: "boolean" };
 const color: Rule = { kind: "color" };
@@ -43,7 +43,7 @@ const choice = (of: readonly string[]): Rule => ({ kind: "choice", of });
 
 /** What each setting may be. The editor takes its sliders' ends from here too. */
 export const CUSTOM_RULES = {
-  font: choice(FONT_FAMILY_IDS),
+  font: { kind: "font" },
   weight: num(100, 900),
   size: num(24, 200),
   lineHeight: num(0.8, 2),
@@ -75,6 +75,7 @@ export const CUSTOM_RULES = {
 export type CustomKey = keyof typeof CUSTOM_RULES;
 
 function clean(rule: Rule, v: unknown): number | boolean | string | undefined {
+  if (rule.kind === "font") return isUserFontId(v) || (FONT_FAMILY_IDS as readonly unknown[]).includes(v) ? (v as string) : undefined;
   if (rule.kind === "boolean") return typeof v === "boolean" ? v : undefined;
   if (rule.kind === "color") return isColor(v) && v.length === 7 ? v.toLowerCase() : undefined;
   if (rule.kind === "choice") return typeof v === "string" && rule.of.includes(v) ? v : undefined;
@@ -129,4 +130,14 @@ export function applyCustom(t: Template, c: CaptionCustom): void {
   if (c.animationMs !== undefined) t.animation.durationMs = c.animationMs;
   // A template with no entrance has no length for one either.
   else if (c.animation && c.animation !== "none" && t.animation.durationMs === 0) t.animation.durationMs = 180;
+}
+
+/** The ids of the uploaded fonts these stored styles ask for. */
+export function userFontsIn(styles: readonly unknown[]): string[] {
+  const out = new Set<string>();
+  for (const style of styles) {
+    const custom = typeof style === "object" && style !== null ? (style as { custom?: { font?: unknown } }).custom : undefined;
+    if (isUserFontId(custom?.font)) out.add(custom!.font.slice(2));
+  }
+  return [...out];
 }

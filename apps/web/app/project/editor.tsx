@@ -58,6 +58,7 @@ import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useEmojiFont, useFonts, useTemplateFont } from "../../lib/use-template-font";
 import { CaptionTimingPanel } from "./caption-timing-panel";
+import { MyFontsPanel, SavedStylesPanel } from "./my-styles-panel";
 import { TitlesPanel } from "./titles-panel";
 import { WordLookPanel } from "./word-look-panel";
 import { StylePanel } from "./style-panel";
@@ -1734,6 +1735,14 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
                 <StylePanel style={history.present.captionStyle} shown={template} disabled={!!raw || !!previewing} choose={chooseStyle} />
+              </section>
+              <section aria-label="Saved styles" data-tab="captions">
+                <h2>Saved styles</h2>
+                <SavedStylesPanel style={history.present.captionStyle} disabled={!!raw || !!previewing} choose={chooseStyle} />
+              </section>
+              <section aria-label="Your fonts" data-tab="captions">
+                <h2>Your fonts</h2>
+                <MyFontsPanel style={history.present.captionStyle} disabled={!!raw || !!previewing} choose={chooseStyle} />
               </section>
               <section aria-label="Titles" data-tab="captions">
                 <h2>Titles on screen</h2>

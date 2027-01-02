@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ANIMATION_KINDS, ALIGN_MODES, ACTIVE_WORD_MODES, CUSTOM_RULES, FONT_CATEGORY, FONT_FAMILIES, fontFileFor, normalizeCaptionStyle, withCustom, withoutCustom, type CaptionCustom, type CaptionStyleSetting, type CustomKey, type FontCategory, type FontFamilyId, type Template } from "@reelwright/templates";
+import { ANIMATION_KINDS, ALIGN_MODES, ACTIVE_WORD_MODES, CUSTOM_RULES, FONT_CATEGORY, FONT_FAMILIES, fontFileFor, isUserFontId, normalizeCaptionStyle, withCustom, withoutCustom, type CaptionCustom, type CaptionStyleSetting, type AnyFontId, type CustomKey, type FontCategory, type FontFamilyId, type Template } from "@reelwright/templates";
 import type { HistoryMerge } from "@reelwright/core";
 import { ensureTemplateFont } from "../../lib/fonts";
+import { fontStore } from "../../lib/user-fonts";
 
 // Every setting of the captions' look, on top of the chosen template. What is shown is what is drawn (the resolved
 // template); what is saved is only what the person changed.
@@ -33,7 +34,9 @@ export function StylePanel({ style, shown, disabled, choose, title }: Props) {
   const custom = normalizeCaptionStyle(style).custom ?? {};
   /** A drag of a slider or a colour well is one undo step, not hundreds. */
   const set = (change: Change) => choose(withCustom(style, change), { key: `${id}-${Object.keys(change).join("-")}`, at: Date.now() });
-  const family = FONT_FAMILIES.find((f) => f.id === shown.font.family)!;
+  const mine = fontStore.useSeen().items;
+  // An uploaded font is one file: it has no other thicknesses.
+  const family = FONT_FAMILIES.find((f) => f.id === shown.font.family) ?? { weights: [400] as readonly number[] };
   const weight = fontFileFor(shown.font.family, shown.font.weight).weight;
   const heaviest = family.weights[family.weights.length - 1]!;
   const lightest = family.weights[0]!;
@@ -73,12 +76,18 @@ export function StylePanel({ style, shown, disabled, choose, title }: Props) {
         <summary>Font and text</summary>
         <div className="field">
           <label htmlFor={`${id}-font`}>Font</label>
-          <select id={`${id}-font`} value={shown.font.family} disabled={disabled} onChange={(e) => set({ font: e.currentTarget.value as FontFamilyId })}>
+          <select id={`${id}-font`} value={shown.font.family} disabled={disabled} onChange={(e) => set({ font: e.currentTarget.value as AnyFontId })}>
             {(Object.keys(CATEGORY_LABEL) as FontCategory[]).map((c) => (
               <optgroup key={c} label={CATEGORY_LABEL[c]}>
                 {FONT_FAMILIES.filter((f) => FONT_CATEGORY[f.id] === c).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
               </optgroup>
             ))}
+            {(mine.length > 0 || isUserFontId(shown.font.family)) && (
+              <optgroup label="Your fonts">
+                {mine.map((f) => <option key={f.id} value={`u:${f.id}`}>{f.name}</option>)}
+                {isUserFontId(shown.font.family) && !mine.some((f) => `u:${f.id}` === shown.font.family) && <option value={shown.font.family}>A font of yours</option>}
+              </optgroup>
+            )}
           </select>
         </div>
         <FontGallery chosen={shown.font.family} disabled={disabled} onPick={(font) => set({ font })} />
@@ -150,7 +159,7 @@ export function StylePanel({ style, shown, disabled, choose, title }: Props) {
 }
 
 /** Each name in its own font. The fonts are fetched only when this is opened. */
-function FontGallery({ chosen, disabled, onPick }: { chosen: FontFamilyId; disabled: boolean; onPick(id: FontFamilyId): void }) {
+function FontGallery({ chosen, disabled, onPick }: { chosen: AnyFontId; disabled: boolean; onPick(id: FontFamilyId): void }) {
   const [open, setOpen] = useState(false);
   const [, setLoaded] = useState(0);
   useEffect(() => {

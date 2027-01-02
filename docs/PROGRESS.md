@@ -1,3 +1,20 @@
+# Caption timing, saved styles and uploaded fonts (caption editor, stage 2c) — SPEC 13.21
+
+- Caption timing: drag a caption's edges, or a title, on the desktop timeline; the "Caption timing" panel nudges by
+  0.1 s on any screen. Stored on the word a caption starts or ends with (`Token.inShift` / `outShift`).
+- Saved styles: a caption look saved by name, usable in every project (`caption_presets`, 50 each).
+- Uploaded fonts: .ttf/.otf up to 5 MB, 20 each (`user_fonts`, R2 `u/<user>/fonts/<id>/font`). Used by captions and
+  titles; drawn at one weight. The export is refused if the font was removed.
+
+**Run `supabase/migrations/20270122000100_presets_and_fonts.sql` BEFORE deploying.** Deploy the media worker, API
+Worker and web app together.
+
+Limits: the font check is a shape check, not a sanitiser (the browser sanitises for the preview; the export parses the
+file inside its own container). Letters an uploaded font lacks are not warned about. The brand panel's font and the end
+card still offer built-in fonts only. Font files do not count against the storage allowance (at most 100 MB a person).
+
+NOT verified: the migration on a real Supabase, a real Cloudflare upload and export with a font, Safari.
+
 # Timeline and cuts (audit of Section 9, round 5)
 
 Fixed:

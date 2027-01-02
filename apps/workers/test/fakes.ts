@@ -1,4 +1,4 @@
-import { StorageFull } from "../src/env";
+import { type FontRow, type PresetRow, StorageFull } from "../src/env";
 import type { AssetRow, NewAsset, CommandLog, MomentsRow, Db, Deps, DocumentBackupRow, DocumentRow, ExportRow, JobRow, ObjectStore, PostResultRow, ProjectRow, TranscriptRow } from "../src/env";
 import type { ExportRequest, ExportRunResult, FacesRequest, FacesRunResult, QueueMessage, RunRequest, RunResult, Pending } from "@reelwright/media";
 import { LIMITS, TRANSIENT_JOB_ERRORS } from "@reelwright/media";
@@ -60,7 +60,26 @@ export function makeWorld() {
     const row: AssetRow = { ...a, kind: a.kind ?? "video", id: id(), status: "uploading", ext: a.ext as AssetRow["ext"], duration_ms: null, width: null, height: null, fps: null, has_audio: null, error: null };
     assets.push(row); return row;
   };
+  const fontRows: FontRow[] = [];
+  const presetRows: PresetRow[] = [];
   const db: Db = {
+    async fonts(owner) { return fontRows.filter((f) => f.owner_id === owner).map((f) => ({ ...f })); },
+    async addFont(f) {
+      if (fontRows.filter((x) => x.owner_id === f.ownerId).length >= 20) return "full";
+      const row = { id: crypto.randomUUID(), owner_id: f.ownerId, name: f.name, bytes: f.bytes, created_at: new Date().toISOString() };
+      fontRows.push(row); return { ...row };
+    },
+    async deleteFont(id, owner) { const i = fontRows.findIndex((f) => f.id === id && f.owner_id === owner); if (i < 0) return false; fontRows.splice(i, 1); return true; },
+    async presets(owner) { return presetRows.filter((p) => p.owner_id === owner).map((p) => ({ ...p })); },
+    async savePreset(p) {
+      let row = presetRows.find((x) => x.owner_id === p.ownerId && x.name === p.name);
+      if (!row) {
+        if (presetRows.filter((x) => x.owner_id === p.ownerId).length >= 50) return "full";
+        presetRows.push((row = { id: crypto.randomUUID(), owner_id: p.ownerId, name: p.name, style: p.style, updated_at: "" }));
+      }
+      row.style = p.style; return { ...row };
+    },
+    async deletePreset(id, owner) { const i = presetRows.findIndex((p) => p.id === id && p.owner_id === owner); if (i < 0) return false; presetRows.splice(i, 1); return true; },
     async userResultConsent(token) { return consents.has(uidOf(token)!); },
     async userPostResults(token) { return postResults.filter((r) => r.owner_id === uidOf(token)); },
     async giveResultConsent(owner) { consents.add(owner); },

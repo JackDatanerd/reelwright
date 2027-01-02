@@ -1,5 +1,5 @@
 import { LIMITS } from "@reelwright/media";
-import { StorageFull, type AssetRow, type Db, type DocumentBackupRow, SetAsideRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type MomentsRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
+import { type FontRow, type PresetRow, StorageFull, type AssetRow, type Db, type DocumentBackupRow, SetAsideRow, type DocumentRow, type ExportRow, type ExportStatusRow, type JobRow, type MomentsRow, type PostResultRow, type ProjectRow, type TranscriptRow } from "./env";
 
 /** What create_export and requeue_export answer. */
 const exportOutcome = (r: unknown): ExportRow | null => {
@@ -38,6 +38,8 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
   const list = async <T>(path: string): Promise<T[]> => (await (await ok(await fetchImpl(rest(path), { headers: svc }))).json()) as T[];
   const rpc = async <T>(name: string, args: unknown): Promise<T> => (await (await ok(await fetchImpl(rest(`rpc/${name}`), { method: "POST", headers: svc, body: JSON.stringify(args) }))).json()) as T;
   const remove = async (path: string) => { await ok(await fetchImpl(rest(path), { method: "DELETE", headers: svc })); };
+  /** True when a row was really there to delete. */
+  const removed = async (path: string) => ((await (await ok(await fetchImpl(rest(path), { method: "DELETE", headers: { ...svc, prefer: "return=representation" } }))).json()) as unknown[]).length > 0;
   /** A conditional PATCH: true when a row matched. */
   const patched = async (path: string, body: unknown) => ((await (await ok(await fetchImpl(rest(path), { method: "PATCH", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify(body) }))).json()) as unknown[]).length > 0;
   // A function, never a filtered PATCH: PostgREST applies an `or=` filter to the returned row as well, which no longer
@@ -63,6 +65,23 @@ export function createDb(url: string, anonKey: string, serviceKey: string, fetch
     async userAsset(token, id) {
       return one<AssetRow>(await fetchImpl(rest(`assets?id=eq.${enc(id)}&select=*`), { headers: user(token) }));
     },
+    async fonts(ownerId) { return list<FontRow>(`user_fonts?owner_id=eq.${enc(ownerId)}&select=*&order=created_at.asc&limit=100`); },
+    async addFont(f) {
+      const r = await fetchImpl(rest("user_fonts"), { method: "POST", headers: { ...svc, prefer: "return=representation" }, body: JSON.stringify({ owner_id: f.ownerId, name: f.name, bytes: f.bytes }) });
+      if (!r.ok) { if ((await r.text()).includes("too_many_fonts")) return "full"; throw new Error(`db_${r.status}`); }
+      return ((await r.json()) as FontRow[])[0]!;
+    },
+    async deleteFont(id, ownerId) { return removed(`user_fonts?id=eq.${enc(id)}&owner_id=eq.${enc(ownerId)}`); },
+    async presets(ownerId) { return list<PresetRow>(`caption_presets?owner_id=eq.${enc(ownerId)}&select=*&order=name.asc&limit=100`); },
+    async savePreset(p) {
+      const r = await fetchImpl(rest("caption_presets?on_conflict=owner_id,name"), {
+        method: "POST", headers: { ...svc, prefer: "resolution=merge-duplicates,return=representation" },
+        body: JSON.stringify({ owner_id: p.ownerId, name: p.name, style: p.style, updated_at: new Date().toISOString() }),
+      });
+      if (!r.ok) { if ((await r.text()).includes("too_many_presets")) return "full"; throw new Error(`db_${r.status}`); }
+      return ((await r.json()) as PresetRow[])[0]!;
+    },
+    async deletePreset(id, ownerId) { return removed(`caption_presets?id=eq.${enc(id)}&owner_id=eq.${enc(ownerId)}`); },
     async reserveAsset(a) {
       return rpc("reserve_asset", {
         p_project: a.project_id, p_owner: a.owner_id, p_filename: a.filename, p_content_type: a.content_type, p_size: a.size_bytes, p_ext: a.ext,

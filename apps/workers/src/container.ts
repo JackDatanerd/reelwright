@@ -50,7 +50,7 @@ export class MediaContainer extends DurableObject<Env> {
 
   /** Session 8. The same image serves POST /export; only the gate's allow-lists differ. */
   async runExport(req: ExportRequest, attempt: number): Promise<ExportRunResult | Pending | Unstarted> {
-    const out = await this.call<ExportRunResult>(attempt, "/export", req, { kind: "export", prefix: req.prefix, planKey: req.planKey, inputKeys: req.inputs.map((i) => i.key) });
+    const out = await this.call<ExportRunResult>(attempt, "/export", req, { kind: "export", prefix: req.prefix, planKey: req.planKey, inputKeys: [...req.inputs.map((i) => i.key), ...(req.fonts ?? []).map((f) => f.key)] });
     return out ?? { ok: false, error: "ffmpeg_failed" };
   }
 

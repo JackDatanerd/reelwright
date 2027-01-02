@@ -170,7 +170,17 @@ export interface DocumentBackupRow { previous_document: unknown; previous_saved_
 /** A file that could not be read, and the earlier copy of that time (20270109000100, 20270112000100). */
 export interface SetAsideRow { set_aside_document: unknown; set_aside_at: string | null; set_aside_previous_document: unknown; set_aside_previous_saved_at: string | null }
 
+export interface FontRow { id: string; owner_id: string; name: string; bytes: number; created_at: string }
+export interface PresetRow { id: string; owner_id: string; name: string; style: Record<string, unknown>; updated_at: string }
+
 export interface Db {
+  /** The person's own fonts and saved caption styles. Every call names the owner. */
+  fonts(ownerId: string): Promise<FontRow[]>;
+  addFont(f: { ownerId: string; name: string; bytes: number }): Promise<FontRow | "full">;
+  deleteFont(id: string, ownerId: string): Promise<boolean>;
+  presets(ownerId: string): Promise<PresetRow[]>;
+  savePreset(p: { ownerId: string; name: string; style: Record<string, unknown> }): Promise<PresetRow | "full">;
+  deletePreset(id: string, ownerId: string): Promise<boolean>;
   /** Reads with the USER's token, so row-level security decides what exists. */
   userProject(token: string, projectId: string): Promise<ProjectRow | null>;
   userAsset(token: string, assetId: string): Promise<AssetRow | null>;

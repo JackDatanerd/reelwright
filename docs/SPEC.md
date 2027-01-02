@@ -231,5 +231,8 @@ each with its own start, length, caption-style settings and place, for hook titl
 words can have their own text colour, highlight, size, bold, italic and underline. Both are drawn by the
 caption renderer in preview and export. A title's time is a time in the finished video; cuts made later do
 not move it. Saved clips keep their own titles.
+13.21 Caption timing, saved styles, own fonts (2027-01-02). The person can move when any caption appears and
+leaves (never overlapping its neighbour), save a caption look by name and use it in any project, and upload
+TrueType or OpenType fonts for captions and titles. Preview and export draw an uploaded font from the same file.
 13.17 Not planned. Payments, collaboration, graph editor, extra workspaces, translation,
 stabilisation, video enhancement, the Share button.

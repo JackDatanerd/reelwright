@@ -1,9 +1,9 @@
 import { Hono, type Context } from "hono";
 import { DOCUMENT_LIMITS, buildOpening, documentAssetIds, isRatio, parseDocument, renderKey, parseExportLoudness, parseFaceTrack, parseResultsMeta, parseOpeningChoice, planAssetIds, type OpeningChoice, type Ratio, SFX_MAX_FILE_MS, planSfxAssetIds, serializeDocument, unknownFields, COMMAND_LIMITS, VOICE_USD_PER_HOUR, commandContext, commandPrompt, findPlannerModel, parsePlan, planCostUsd, MOMENT_LIMITS, isMomentLength, isSavedId, viewSaved, momentsPrompt, parseMoments, transcriptLines, type Planner, type PlanRequest, RATIO_SIZE, parseFeatures, parseResultEntry, shareWatched, RESULT_RULES, type Project, PlannerError, TranscriberError, salvageDocument, withoutMissingAssets, cutUnits, FACES_MAX_RANGES, FACES_SEARCH_MAX_MS, FACES_WHOLE_MAX_MS, rangesLength, type Range } from "@reelwright/core";
 import { measuredMeta } from "./export";
-import { TEMPLATES } from "@reelwright/templates";
+import { TEMPLATES, userFontsIn } from "@reelwright/templates";
 import { dropVideo, planFor } from "./export";
-import { LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
+import { FONT_UPLOAD, isFontFile, LIMITS, TRANSIENT_JOB_ERRORS, assetPrefix, checkTranscribeParams, checkUploadRequest, exportPrefix, isUuid, keys } from "@reelwright/media";
 import { StorageFull, type CommandLog, type Deps, type DocumentRow, type UploadedPart, type ExportRow } from "./env";
 import { dispatch, refund, stopContainer } from "./dispatch";
 import { finishUpload, originalKey, partCount, partSize } from "./uploads";
@@ -943,6 +943,12 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       if (sfx && (a.duration_ms ?? 0) > SFX_MAX_FILE_MS) return c.json({ error: "sfx_too_long" }, 409);
     }
 
+    // A deleted font is said now, not drawn as something else in the video.
+    const wanted = userFontsIn([built.plan.captionStyle, ...(built.plan.titles ?? []).map((t) => t.style)]);
+    if (wanted.length) {
+      const have = new Set((await d.db.fonts(project.owner_id)).map((f) => f.id));
+      if (!wanted.every((id) => have.has(id))) return c.json({ error: "font_missing" }, 422);
+    }
     const reserveBytes = exportReserve(built.plan.durationMs, ratio);
     const spent = await d.db.spend(project.owner_id, "export", 1, LIMITS.maxExportsPerDay);
     if (!spent) return c.json({ error: "daily_limit" }, 429);
@@ -1045,6 +1051,75 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
       const now = await d.db.userExport(c.get("token"), exportId);
       if (now && !now.files_removed_at) return c.json({ error: "still_running" }, 409);
     }
+    return c.json({ deleted: true });
+  });
+
+  // The person's own caption fonts.
+  app.get("/api/fonts", async (c) => {
+    const rows = await getDeps().db.fonts(c.get("userId"));
+    return c.json({ fonts: rows.map((f) => ({ id: f.id, name: f.name, bytes: f.bytes })) });
+  });
+
+  app.post("/api/fonts", async (c) => {
+    const d = getDeps();
+    const name = (c.req.query("name") ?? "").normalize("NFC").replace(/[\p{Cc}]/gu, "").trim().slice(0, FONT_UPLOAD.maxNameChars);
+    if (!name) return c.json({ error: "bad_request" }, 400);
+    const bytes = await readLimitedBytes(c.req.raw, FONT_UPLOAD.maxBytes);
+    if (bytes === "too_large") return c.json({ error: "too_large" }, 413);
+    if (!isFontFile(bytes)) return c.json({ error: "not_a_font" }, 400);
+    const userId = c.get("userId");
+    const row = await d.db.addFont({ ownerId: userId, name, bytes: bytes.byteLength });
+    if (row === "full") return c.json({ error: "too_many_fonts" }, 403);
+    try { await d.storage.putBytes(keys.font(userId, row.id), bytes, "font/ttf"); } catch (e) {
+      // No record without its file.
+      await d.db.deleteFont(row.id, userId);
+      throw e;
+    }
+    return c.json({ font: { id: row.id, name: row.name, bytes: row.bytes } }, 201);
+  });
+
+  app.get("/api/fonts/:fontId/file", async (c) => {
+    const d = getDeps();
+    const id = c.req.param("fontId");
+    const userId = c.get("userId");
+    if (!isUuid(id) || !(await d.db.fonts(userId)).some((f) => f.id === id)) return c.json({ error: "not_found" }, 404);
+    const bytes = await d.storage.getBytes(keys.font(userId, id));
+    if (!bytes) return c.json({ error: "not_found" }, 404);
+    return new Response(bytes, { headers: { "content-type": "font/ttf", "x-content-type-options": "nosniff" } });
+  });
+
+  app.delete("/api/fonts/:fontId", async (c) => {
+    const d = getDeps();
+    const id = c.req.param("fontId");
+    // The file follows from the database: deleting the row queues its folder.
+    if (!isUuid(id) || !(await d.db.deleteFont(id, c.get("userId")))) return c.json({ error: "not_found" }, 404);
+    return c.json({ deleted: true });
+  });
+
+  // Saved caption styles, usable in any of the person's projects.
+  app.get("/api/presets", async (c) => {
+    const rows = await getDeps().db.presets(c.get("userId"));
+    return c.json({ presets: rows.map((p) => ({ id: p.id, name: p.name, style: p.style })) });
+  });
+
+  app.put("/api/presets", async (c) => {
+    const raw = await readLimited(c.req.raw, 3 * DOCUMENT_LIMITS.maxCaptionStyleChars);
+    if (raw === "too_large") return c.json({ error: "bad_request" }, 413);
+    let body: { name?: unknown; style?: unknown } | null;
+    try { body = JSON.parse(raw); } catch { return c.json({ error: "bad_request" }, 400); }
+    const name = typeof body?.name === "string" ? body.name.normalize("NFC").replace(/[\p{Cc}]/gu, "").trim() : "";
+    const style = body?.style;
+    if (!name || name.length > 40 || typeof style !== "object" || style === null || Array.isArray(style) || JSON.stringify(style).length > DOCUMENT_LIMITS.maxCaptionStyleChars) {
+      return c.json({ error: "bad_request" }, 400);
+    }
+    const row = await getDeps().db.savePreset({ ownerId: c.get("userId"), name, style: style as Record<string, unknown> });
+    if (row === "full") return c.json({ error: "too_many_presets" }, 403);
+    return c.json({ preset: { id: row.id, name: row.name, style: row.style } });
+  });
+
+  app.delete("/api/presets/:presetId", async (c) => {
+    const id = c.req.param("presetId");
+    if (!isUuid(id) || !(await getDeps().db.deletePreset(id, c.get("userId")))) return c.json({ error: "not_found" }, 404);
     return c.json({ deleted: true });
   });
 

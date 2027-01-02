@@ -1,6 +1,7 @@
 import { createCanvas, loadImage, GlobalFonts, type Canvas } from "@napi-rs/canvas";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, extFamily, extFile, resolveTemplate, resolveTitle, type Template } from "@reelwright/templates";
+import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, extFamily, extFile, resolveTemplate, resolveTitle, userFontFamily, type Template } from "@reelwright/templates";
 import { OUTPUT_SIZE, type RenderCaption, type Size } from "./layout";
 import { drawCaption, drawTitles, paintKey, titlesAt, titlesKey, type Ctx2D, type RenderTitle } from "./draw";
 import { drawEndCard, type EndCard, type EndCardCtx } from "./end-card";
@@ -15,6 +16,14 @@ export function registerFonts(fontDir: string): void {
   for (const [file, family] of faces) {
     if (!GlobalFonts.registerFromPath(join(fontDir, file), family)) throw new Error(`font_failed: ${file}`);
   }
+}
+
+/**
+ * Register one uploaded font under the name the shared renderer asks for. Read into memory: the file is deleted with
+ * the job's folder. False when the text engine cannot use it.
+ */
+export function registerUserFont(path: string, id: string): boolean {
+  return Boolean(GlobalFonts.register(readFileSync(path), userFontFamily(`u:${id}`)));
 }
 
 /** The caption on screen at `timeMs`: start <= t < end (same rule as core's captionAt). */

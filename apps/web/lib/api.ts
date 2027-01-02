@@ -74,6 +74,19 @@ export function api<T>(path: string, init: { method?: string; body?: unknown; ti
   });
 }
 
+/** A file served by the Worker itself, signed in like any other request. */
+export async function fetchBytes(path: string): Promise<ArrayBuffer> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${config.apiUrl}${path}`, { headers: { authorization: `Bearer ${await token()}` }, signal: stop.signal });
+    if (!res.ok) throw new ApiError(res.status, res.status === 404 ? "not_found" : "error");
+    return await res.arrayBuffer();
+  } catch (e) {
+    throw e instanceof ApiError ? e : new ApiError(0, "network");
+  } finally { clearTimeout(timer); }
+}
+
 /** An upload that has not moved for this long is dead: give up, so it can be sent again. */
 export const UPLOAD_STALL_MS = 90_000;
 
@@ -99,6 +112,10 @@ export function putFile(url: string, file: Blob, headers: Record<string, string>
 }
 
 export const ERROR_TEXT: Record<string, string> = {
+  not_a_font: "That is not a TrueType or OpenType font file (.ttf or .otf).",
+  too_many_fonts: "You have 20 fonts, which is the most. Remove one first.",
+  too_many_presets: "You have 50 saved styles, which is the most. Remove one first.",
+  font_missing: "A font used by the captions or a title has been removed. Choose another font, then export.",
   upload_failed: "Storage refused the upload. Try again.",
   upload_incomplete: "Part of the file did not arrive. Choose the same file again to send the rest.",
   not_failed: "That file is not in a failed state any more.",

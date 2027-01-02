@@ -1,12 +1,12 @@
 /// <reference lib="dom" />
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "@playwright/test";
 import { createCanvas } from "@napi-rs/canvas";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_TITLE_STYLE, EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, TEMPLATES, extFamily, extFile, resolveTitle } from "@reelwright/templates";
-import { drawFrame, registerFonts } from "../src/node";
+import { drawFrame, registerFonts, registerUserFont } from "../src/node";
 import { drawTitles } from "../src";
 
 // Does a real Chromium canvas draw the same caption pixels as the Node canvas the exporter uses?
@@ -273,4 +273,33 @@ describe("an on-screen title looks the same in the preview and the export", () =
     expect.soft(r.bigFraction).toBeLessThan(BIG_LIMIT);
     expect.soft(inkDelta(node, box, px)).toBeLessThanOrEqual(1);
   }, 120_000);
+});
+
+describe("an uploaded font looks the same in the preview and the export", () => {
+  const ID = "11111111-1111-4111-8111-111111111111";
+  // A light face and a heavy one: neither canvas may thicken or thin what was uploaded.
+  const files = ["/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"];
+  const words = [{ start: 0, end: 1600, words: [{ text: "Brand", start: 100, end: 500 }, { text: "Font", start: 500, end: 900, look: { bold: true } }, { text: "Qgy", start: 900, end: 1600 }] }];
+  files.forEach((file, i) => {
+    it(file.split("/").pop()!, async (ctx) => {
+      if (!page || !existsSync(file)) { if (process.env.RW_REQUIRE_BROWSER) throw new Error(`browser-match needs Chromium and ${file}`); ctx.skip(); return; }
+      const id = ID.slice(0, -1) + String(i);
+      const style = { templateId: "subtitle", custom: { font: `u:${id}`, weight: 900 } };
+      expect(registerUserFont(file, id)).toBe(true);
+      await page.evaluate(async ({ family, data }) => {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        const face = new FontFace(family, bytes.buffer);
+        await face.load();
+        document.fonts.add(face);
+      }, { family: `RW User ${id}`, data: readFileSync(file).toString("base64") });
+      const node = drawFrame(words, style, 600);
+      const box = boxOf(node.rgba)!;
+      const px = await browserCrop(style, 600, box, words);
+      const r = compare(node.rgba, box, px);
+      console.log(`user font ${file.split("/").pop()} mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}%`);
+      expect.soft(r.mean).toBeLessThan(MEAN_LIMIT);
+      expect.soft(r.bigFraction).toBeLessThan(BIG_LIMIT);
+      expect.soft(inkDelta(node.rgba, box, px)).toBeLessThanOrEqual(1);
+    }, 120_000);
+  });
 });

@@ -12,6 +12,15 @@ export const FONT_FAMILIES: ReadonlyArray<{ id: FontFamilyId; name: string; weig
   return { id, name: mine[0]!.name, weights: mine.map((f) => f.weight).sort((a, b) => a - b) };
 });
 
+/** A font the person uploaded: `u:` and the id of its record. */
+export type UserFontId = `u:${string}`;
+export type AnyFontId = FontFamilyId | UserFontId;
+export const isUserFontId = (v: unknown): v is UserFontId => typeof v === "string" && /^u:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(v);
+/** The name the canvas knows an uploaded font by. */
+export const userFontFamily = (id: UserFontId): string => `RW User ${id.slice(2)}`;
+/** The bundled face behind an uploaded font, for letters it does not have. */
+export const USER_FONT_BACKING = { family: "RW Inter 600", weight: 600, file: "inter-latin-600-normal.woff2" } as const;
+
 export const isFontFamilyId = (v: unknown): v is FontFamilyId => typeof v === "string" && (FONT_FAMILY_IDS as readonly string[]).includes(v);
 
 /**
@@ -36,12 +45,14 @@ export const FALLBACK_FONTS = [
 ] as const;
 /** The bundled families behind `family`, in the order they are tried, as a CSS font list. */
 export const fontList = (family: string): string =>
-  [family, `${family} Ext`, ...FALLBACK_FONTS.map((f) => f.family), EMOJI_FONT.family].filter((f, i, all) => all.indexOf(f) === i).map((f) => `"${f}"`).join(", ");
+  [family, `${family} Ext`, ...(family.startsWith("RW User ") ? [USER_FONT_BACKING.family] : []), ...FALLBACK_FONTS.map((f) => f.family), EMOJI_FONT.family].filter((f, i, all) => all.indexOf(f) === i).map((f) => `"${f}"`).join(", ");
 /** Does `text` need the emoji face? The browser loads that (large) file only then. */
 export const hasEmoji = (text: string): boolean => /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(text.replace(/[©®™]/gu, ""));
 
 /** The file to use for a family and wanted weight: the closest weight we have. */
-export function fontFileFor(id: FontFamilyId, weight: number): FontFile {
+export function fontFileFor(id: AnyFontId, weight: number): FontFile {
+  // An uploaded font is one file: asked for at 400 whatever was chosen, so neither canvas fakes a bold of its own.
+  if (isUserFontId(id)) return { id: id as string as FontFamilyId, name: "Your font", family: userFontFamily(id), weight: 400, file: "", fallback: "sans-serif" };
   const mine = FONT_FILES.filter((f) => f.id === id);
   let best = mine[0]!;
   for (const f of mine) if (Math.abs(f.weight - weight) < Math.abs(best.weight - weight)) best = f;
@@ -49,7 +60,7 @@ export function fontFileFor(id: FontFamilyId, weight: number): FontFile {
 }
 
 /** CSS font value for the canvas, e.g. `800 84px "Montserrat", system-ui, ...`. */
-export function cssFont(id: FontFamilyId, weight: number, px: number): string {
+export function cssFont(id: AnyFontId, weight: number, px: number): string {
   const f = fontFileFor(id, weight);
   return `${f.weight} ${px}px ${fontList(f.family)}, ${f.fallback}`;
 }

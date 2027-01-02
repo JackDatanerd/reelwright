@@ -1,6 +1,6 @@
 import { buildExportPlan, isRatio, parseDocument, parseExportPlan, planAssetIds, planSfxAssetIds, resultsMeta, SFX_MAX_FILE_MS, toSrt, toVtt, type Project, type Ratio, type ResultsMeta, type TextOf } from "@reelwright/core";
 import { assetPrefix, exportPrefix, isPending, isUnstarted, keys, type ExportError, type ExportMessage, type ExportRunResult } from "@reelwright/media";
-import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio } from "@reelwright/templates";
+import { captionOptionsOf, displayWords, resolveTemplate, styleForRatio, userFontsIn } from "@reelwright/templates";
 import type { Deps, ExportRow } from "./env";
 import { firmly, handOver, refund, recording, releasing, settle, stopContainer, take, tries, notStarted, waitForRoom, type Held } from "./dispatch";
 import type { Outcome } from "./consumer";
@@ -124,6 +124,12 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
       inputs.push({ assetId: a.id, key, ...(typeof a.sound_track === "number" && a.kind !== "audio" ? { soundTrack: a.sound_track } : {}) });
     }
 
+    // Uploaded fonts: this owner's only, and still there.
+    const wanted = userFontsIn([plan.captionStyle, ...(plan.titles ?? []).map((t) => t.style)]);
+    const mine = wanted.length ? new Set((await d.db.fonts(row.owner_id)).map((f) => f.id)) : new Set<string>();
+    if (!wanted.every((id) => mine.has(id))) throw new Stop("asset_not_ready");
+    const fonts = wanted.map((id) => ({ id, key: keys.font(row.owner_id, id) }));
+
     const prefix = exportPrefix(row.owner_id, row.project_id, row.id);
     const textOf: TextOf = (words) => displayWords(words, template.text);
     // The delivery that claimed the attempt wrote these, and the container has been reading them since.
@@ -137,7 +143,7 @@ async function render(row: ExportRow, held: Held, used: number, d: Deps, kept?: 
     called = true;
     if (kept) { result = said = kept; answered = true; }
     else try {
-      result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs }, attempt);
+      result = await d.runExport({ exportId: row.id, prefix, planKey: keys.exportPlan(prefix), inputs, ...(fonts.length ? { fonts } : {}) }, attempt);
       answered = !isPending(result);
     } catch (e) {
       threw = true;

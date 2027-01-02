@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { EXPORT_LIMITS, MUSIC_CURVE_HZ, SFX_MAX_FILE_MS, SFX_MAX_MS, SFX_RATE, builtinSound, msToSample, sfxMarkMs, sfxTrack, brollRuns, frameSchedule, fxAt, isStill, parseExportPlan, planAssetIds, planSfxAssetIds, sampleMusicGain, speedPieces, unwarp, warp, type ExportPlan, type FrameSchedule, type SfxVoice, type SpeedKey } from "@reelwright/core";
 import { TEMPLATES } from "@reelwright/templates";
 import {
-  AUDIO_RATE, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, type PictureHold, onePassArgs, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch, type SoundPick,
+  AUDIO_RATE, FONT_UPLOAD, isFontFile, LIMITS, SOURCE_FORMATS, TARGET_LUFS, TARGET_PEAK_DB, batchStarts, chunkArgs, chunkFilterGraph, denoiseProbeArgs, endCardArgs, ffprobeArgs, isUuid, keyAllowed, keys, loudnessMeasureArgs, mixArgs, musicMixArgs, muxArgs, parseAudioProbe, parseDenoiseDelay, parseLoudness, parseProbe, holdFrame, type PictureHold, onePassArgs, pcmArgs, plainKey, sfxMixArgs, sourceMatrix, stretch, type SoundPick,
   type ExportRequest, type ExportRunResult, type FrameSize, type HdrTransfer, type ExportSegmentInput, type Loudness, type MixInput, type SegmentFx, type SourceMatrix,
 } from "@reelwright/media";
-import { captionFrames, drawFrame, endCardFrame, registerFonts } from "@reelwright/renderer/node";
+import { captionFrames, drawFrame, endCardFrame, registerFonts, registerUserFont } from "@reelwright/renderer/node";
 import { chooseAudio, pickOf, usableTracks } from "./audio";
 import { run } from "./exec";
 import { steadySound } from "./steady";
@@ -34,6 +34,10 @@ export function checkExportRequest(r: ExportRequest): boolean {
     if (seen.has(i.assetId) || !plainKey(i.key)) return false;
     if (i.soundTrack !== undefined && !(Number.isInteger(i.soundTrack) && i.soundTrack >= 0 && i.soundTrack < 64)) return false;
     seen.add(i.assetId);
+  }
+  if (r.fonts !== undefined) {
+    if (!Array.isArray(r.fonts) || r.fonts.length > FONT_UPLOAD.maxPerUser) return false;
+    for (const f of r.fonts) if (typeof f !== "object" || f === null || !isUuid(f.id) || typeof f.key !== "string" || !plainKey(f.key)) return false;
   }
   return true;
 }
@@ -217,6 +221,14 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
     const keyOf = new Map(req.inputs.map((i) => [i.assetId, i.key]));
     const trackOf = new Map(req.inputs.map((i) => [i.assetId, i.soundTrack]));
     if (!planAssetIds(plan).every((id) => keyOf.has(id))) return fail("plan_invalid");
+
+    // Uploaded fonts, checked again before the text engine reads them. The captions are never drawn in another font.
+    for (const f of req.fonts ?? []) {
+      const path = join(dir, `font-${f.id}`);
+      try { await storage.download(f.key, path); } catch { return fail("input_failed"); }
+      if ((await stat(path)).size > FONT_UPLOAD.maxBytes || !isFontFile(await readFile(path))) return fail("font_failed");
+      if (!registerUserFont(path, f.id)) return fail("font_failed");
+    }
 
     // 2) The originals this plan reads, each fetched and probed once.
     const local = new Map<string, { path: string; size: FrameSize; hasAudio: boolean; mono: boolean; pick: SoundPick; hdr: HdrTransfer | null; matrix: SourceMatrix | null; times: Float64Array; soundEndMs: number; soundPath?: string }>();

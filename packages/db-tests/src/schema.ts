@@ -21,3 +21,15 @@ export function missingFrom(want: Schema, live: OpenApi): string[] {
   }).map((c) => `column ${c}`);
   return [...missing, ...want.functions.filter((f) => !live.paths?.[`/rpc/${f}`]).map((f) => `function ${f}()`)];
 }
+
+/** Every definition in `public`, as public.schema_fingerprint() words it: "trigger assets.assets_failed" and so on. */
+export type Fingerprint = Record<string, string>;
+
+export async function fingerprintOf(db: PGlite): Promise<Fingerprint> {
+  return (await db.query<{ v: Fingerprint }>("select public.schema_fingerprint() as v")).rows[0]!.v;
+}
+
+/** What the live database lacks or words differently. What it has besides (the owner's own) is left alone. */
+export function differences(want: Fingerprint, live: Fingerprint): string[] {
+  return Object.keys(want).sort().flatMap((k) => (!(k in live) ? [`missing: ${k}`] : live[k] !== want[k] ? [`differs: ${k}`] : []));
+}

@@ -10,6 +10,8 @@ import { handleJob } from "../src/consumer";
 import type { Deps } from "../src/env";
 import { handleExport } from "../src/export";
 import { createDb } from "../src/supabase";
+import { migratedDb } from "../../../packages/db-tests/src/migrated";
+import { differences, fingerprintOf, type Fingerprint } from "../../../packages/db-tests/src/schema";
 import { sweep } from "../src/sweep";
 import { api, jwt, restFetch, sql, sqlLater, startStack } from "./stack";
 
@@ -218,6 +220,19 @@ describe("two writers at once", () => {
   });
 });
 
+// The deploy check compares this with what the tests' own Postgres makes of the same migrations. Another version of
+// Postgres must word them alike, or a database that is up to date would be refused.
+describe("what the database is made of", () => {
+  it("reads the same here, over the API, as in the tests", async () => {
+    const mine = await migratedDb();
+    const want = await fingerprintOf(mine);
+    await mine.close();
+    const asked = await restFetch(`${api}/rest/v1/rpc/schema_fingerprint`, { method: "POST", headers: { authorization: `Bearer ${jwt({ role: "service_role" })}`, "content-type": "application/json" }, body: "{}" });
+    expect(asked.status).toBe(200);
+    expect(differences(want, (await asked.json()) as Fingerprint)).toEqual([]);
+  }, 60_000);
+});
+
 describe("the database and the app agree on which clips a project names", () => {
   it("finds every kind of reference", () => {
     const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -394,11 +409,16 @@ describe("every other request", () => {
     expect(made.status).toBe(201);
     const id = (made.body as { id: string }[])[0]!.id;
     expect((await web(tokenA, `projects?id=eq.${id}`, "PATCH", { name: "renamed" })).status).toBe(200);
+    // As apps/web asks them.
     for (const q of [
       "projects?select=id,name,created_at&order=created_at.desc",
-      `assets?select=id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind&project_id=eq.${project}&order=created_at.desc`,
-      `jobs?select=asset_id,status,error&kind=eq.transcribe&asset_id=in.(${asset})&order=created_at.desc`,
-      `transcripts?select=asset_id,warnings&project_id=eq.${project}&order=created_at`,
+      `projects?select=name&id=eq.${project}`,
+      `assets?select=id,filename,status,error,size_bytes,duration_ms,has_audio,width,height,kind,warning,sound_tracks,sound_used&project_id=eq.${project}&order=created_at.desc`,
+      `jobs?select=asset_id,kind,status,error,params&kind=in.(transcribe,process_media)&asset_id=in.(${asset})&order=created_at.desc`,
+      `jobs?select=status,error&kind=eq.faces&asset_id=eq.${asset}&order=created_at`,
+      `jobs?select=status,error&kind=eq.transcribe&asset_id=eq.${asset}`,
+      `transcripts?select=asset_id,warnings,sound_track&project_id=eq.${project}&order=created_at`,
+      `transcripts?select=asset_id&asset_id=eq.${asset}`,
     ]) expect((await web(tokenA, q)).status).toBe(200);
     expect((await web(tokenB, "projects?select=id")).body).toEqual([]);
     expect((await web(tokenA, "rpc/claim_job", "POST", { p_id: asset, p_attempts: 0, p_lease_before: new Date(), p_started_at: new Date() })).status).toBe(403);
@@ -422,6 +442,14 @@ describe("every other request", () => {
     expect(await db.userSetAside(tokenA, project)).toMatchObject({ set_aside_document: doc(1), set_aside_previous_document: doc(0) });
     expect(await db.userSetAsideAt(tokenB, project)).toBeNull();
     expect(await db.userSetAside(tokenB, project)).toBeNull();
+    // A later one keeps the one before it, again for its owner only.
+    expect(await db.userSetAsideOlder(tokenA, project)).toEqual([]);
+    expect(await db.saveDocument({ projectId: project, ownerId: A, expectedVersion: 2, version: 3, document: doc(3), setAside: doc(2) })).toBe("saved");
+    const [older] = await db.userSetAsideOlder(tokenA, project);
+    expect(older).toEqual({ id: expect.any(Number), at: expect.any(String) });
+    expect(await db.userSetAsideCopy(tokenA, project, older!.id)).toMatchObject({ set_aside_document: doc(1), set_aside_previous_document: doc(0), set_aside_at: expect.any(String) });
+    expect(await db.userSetAsideOlder(tokenB, project)).toEqual([]);
+    expect(await db.userSetAsideCopy(tokenB, project, older!.id)).toBeNull();
     // The ordinary read does not carry the copy along.
     expect(await db.userDocument(tokenA, project)).not.toHaveProperty("previous_document");
   });
@@ -445,6 +473,13 @@ describe("every other request", () => {
     await db.setSweepCursor("orphans-test", "u/a");
     await db.setSweepCursor("orphans-test", "u/b");
     expect(await db.sweepCursor("orphans-test")).toBe("u/b");
+  });
+
+  it("keeps the latest moments found in each video", async () => {
+    const row = { asset_id: asset, owner_id: A, project_id: project, length: "short", items: [{ n: 1 }] };
+    await db.saveMoments(row, new Date().toISOString());
+    await db.saveMoments({ ...row, length: "long", items: [] }, new Date().toISOString());
+    expect(await db.projectMoments(project)).toEqual([{ ...row, length: "long", items: [] }]);
   });
 
   it("has tried every method of the database client", () => {

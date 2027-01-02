@@ -27,6 +27,9 @@ export function makeWorld() {
   const setAside = new Map<string, unknown>();
   /** The rest of what a set-aside keeps: when, and the earlier copy of that time (the database trigger). */
   const setAsideInfo = new Map<string, { at: string; previous: unknown; previousSavedAt: string | null }>();
+  /** Earlier set-asides, newest first (the database trigger keeps five). */
+  const setAsideOlder = new Map<string, { id: number; document: unknown; at: string; previous: unknown; previousSavedAt: string | null }[]>();
+  let setAsideIds = 0;
   const exportRows: ExportRow[] = [];
   const deleted: string[] = [];
   const costs: { owner_id: string; project_id: string; duration_ms: number }[] = [];
@@ -225,6 +228,15 @@ export function makeWorld() {
       const info = setAsideInfo.get(pid);
       return { set_aside_document: setAside.get(pid) ?? null, set_aside_at: info?.at ?? null, set_aside_previous_document: info?.previous ?? null, set_aside_previous_saved_at: info?.previousSavedAt ?? null };
     },
+    async userSetAsideOlder(token, pid) {
+      const u = uidOf(token);
+      return documents.some((x) => x.project_id === pid && x.owner_id === u) ? (setAsideOlder.get(pid) ?? []).map((x) => ({ id: x.id, at: x.at })) : [];
+    },
+    async userSetAsideCopy(token, pid, id) {
+      const u = uidOf(token);
+      const x = documents.some((d) => d.project_id === pid && d.owner_id === u) ? setAsideOlder.get(pid)?.find((o) => o.id === id) : undefined;
+      return x ? { set_aside_document: x.document, set_aside_at: x.at, set_aside_previous_document: x.previous, set_aside_previous_saved_at: x.previousSavedAt } : null;
+    },
     async userDocument(token, pid) { const u = uidOf(token); return documents.find((x) => x.project_id === pid && x.owner_id === u) ?? null; },
     async hasTranscript(aid) { return transcripts.some((t) => t.asset_id === aid); },
     async transcriptLanguages(where) {
@@ -278,6 +290,8 @@ export function makeWorld() {
       if (a.version <= row.version) throw new Error("document version must increase");
       row.version = a.version; row.document = a.document;
       if (a.setAside !== undefined) {
+        const last = setAsideInfo.get(a.projectId);
+        if (last) setAsideOlder.set(a.projectId, [{ id: ++setAsideIds, document: setAside.get(a.projectId), ...last }, ...(setAsideOlder.get(a.projectId) ?? [])].slice(0, 5));
         setAside.set(a.projectId, a.setAside);
         const kept = backups.get(a.projectId), before = setAsideInfo.get(a.projectId);
         setAsideInfo.set(a.projectId, { at: new Date().toISOString(), previous: kept?.previous_document ?? before?.previous ?? null, previousSavedAt: kept?.previous_saved_at ?? before?.previousSavedAt ?? null });

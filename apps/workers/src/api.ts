@@ -531,7 +531,9 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    return c.json({ at: await d.db.userSetAsideAt(c.get("token"), projectId) });
+    const at = await d.db.userSetAsideAt(c.get("token"), projectId);
+    const older = at ? await d.db.userSetAsideOlder(c.get("token"), projectId) : [];
+    return c.json({ at, ...(older.length ? { older } : {}) });
   });
   app.get("/api/projects/:projectId/document/set-aside/files", async (c) => {
     const d = getDeps();
@@ -539,7 +541,10 @@ export function createApi(getDeps: () => Deps, allowedOrigins: () => string[], o
     if (!isUuid(projectId)) return c.json({ error: "not_found" }, 404);
     const project = await d.db.userProject(c.get("token"), projectId);
     if (!project || project.owner_id !== c.get("userId")) return c.json({ error: "not_found" }, 404);
-    const row = await d.db.userSetAside(c.get("token"), projectId);
+    // One set aside before the latest, by its number in the list above.
+    const older = c.req.query("older");
+    if (older !== undefined && !/^[1-9]\d{0,14}$/.test(older)) return c.json({ error: "not_found" }, 404);
+    const row = older === undefined ? await d.db.userSetAside(c.get("token"), projectId) : await d.db.userSetAsideCopy(c.get("token"), projectId, Number(older));
     if (!row?.set_aside_at) return c.json({ error: "not_found" }, 404);
     return c.json({ at: row.set_aside_at, document: row.set_aside_document, previous: row.set_aside_previous_document ?? null, previousSavedAt: row.set_aside_previous_saved_at });
   });

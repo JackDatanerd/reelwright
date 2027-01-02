@@ -2250,3 +2250,18 @@ Audits of Section 15 are frozen after this round (five rounds).
 
 Not verified: a real browser, real Supabase (including what `getUser` answers for a deleted account), real storage,
 the Playwright tests.
+
+## Section 1 (database and access rules) audit, round 2
+Run migration `20270124000100_database_audit.sql` (after 20270123000100), THEN redeploy the API Worker and the web app.
+Fixed: the deploy check could not see a skipped or half-run migration that only changes a constraint, trigger, function
+body, index or permission; run-out storage holds stayed for ever; a second unreadable-file replacement overwrote the
+first set-aside files; a remade transcript kept its old date; `moments` had no owner check; `sound_tracks` had no type
+check; trigger functions without a fixed search path; row-level security not forced on four tables; sequence rights left
+to the browser roles; two sweeper queries without an index; the contract test's copy of the browser's queries had fallen
+behind, and two database methods (moments) were never tried, which fails the contract job.
+Added: `schema_fingerprint()`, which `check:staging` now compares with the migrations; `set_aside_history` (five per
+project), offered in the editor; tests that the numbers and lists SQL repeats from the code still agree.
+Keep in mind: anything changed by hand in the Supabase dashboard on an object the migrations make now stops a deploy,
+and the check names it. Extra objects of your own are ignored.
+Verified locally: contract suite on Postgres 15, 16 and 17 with PostgREST 14.3.
+NOT checked: hosted Supabase, PostgREST 12 (CI covers it), a real browser.

@@ -560,7 +560,7 @@ describe("audit of the database rules", () => {
     const r = await db.query<{ grantee: string; t: string; p: string }>(`select grantee, table_name as t, string_agg(privilege_type, ',' order by privilege_type) as p from information_schema.role_table_grants where table_schema = 'public' and grantee in ('anon', 'authenticated') group by 1, 2 order by 1, 2`);
     expect(r.rows.map((x) => `${x.grantee} ${x.t} ${x.p}`)).toEqual([
       "authenticated assets SELECT", "authenticated jobs SELECT", "authenticated post_results SELECT", "authenticated profiles SELECT",
-      "authenticated project_documents SELECT", "authenticated projects DELETE,SELECT", "authenticated result_consent SELECT", "authenticated transcripts SELECT",
+      "authenticated project_documents SELECT", "authenticated projects DELETE,SELECT", "authenticated result_consent SELECT", "authenticated set_aside_history SELECT", "authenticated transcripts SELECT",
     ]);
   });
   it("the browser cannot choose or change a project's id or dates, but can rename", async () => {

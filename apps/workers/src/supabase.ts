@@ -204,6 +204,14 @@ export function createDb(url: string, anonKey: string, serviceKey: string, send:
     async userSetAside(token, projectId) {
       return one<SetAsideRow>(await fetchImpl(rest(`project_documents?project_id=eq.${enc(projectId)}&select=set_aside_document,set_aside_at,set_aside_previous_document,set_aside_previous_saved_at`), { headers: user(token) }));
     },
+    async userSetAsideOlder(token, projectId) {
+      const r = await fetchImpl(rest(`set_aside_history?project_id=eq.${enc(projectId)}&select=id,set_aside_at&order=id.desc`), { headers: user(token) });
+      if (!r.ok) throw new Error(`db_${r.status}`);
+      return ((await r.json()) as { id: number; set_aside_at: string }[]).map((x) => ({ id: x.id, at: x.set_aside_at }));
+    },
+    async userSetAsideCopy(token, projectId, id) {
+      return one<SetAsideRow>(await fetchImpl(rest(`set_aside_history?project_id=eq.${enc(projectId)}&id=eq.${id}&select=set_aside_document:document,set_aside_at,set_aside_previous_document:previous_document,set_aside_previous_saved_at:previous_saved_at`), { headers: user(token) }));
+    },
     async hasTranscript(assetId) {
       const r = await fetchImpl(rest(`transcripts?asset_id=eq.${enc(assetId)}&select=id&limit=1`), { headers: svc });
       if (!r.ok) throw new Error(`db_${r.status}`);

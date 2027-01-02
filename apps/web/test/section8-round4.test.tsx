@@ -5,14 +5,16 @@ import { SetAside } from "../app/project/set-aside";
 
 let at: string | null = null;
 let previous: unknown = null;
+let older: { id: number; at: string }[] | undefined;
 const calls: string[] = [];
 vi.mock("../lib/api", () => ({
   api: async (path: string) => {
     calls.push(path);
-    return path.endsWith("/files") ? { at, document: "the file", previous, previousSavedAt: null } : { at };
+    if (path.includes("?older=")) return { at, document: "the older file", previous: null, previousSavedAt: null };
+    return path.endsWith("/files") ? { at, document: "the file", previous, previousSavedAt: null } : { at, older };
   },
 }));
-afterEach(() => { cleanup(); calls.length = 0; at = null; previous = null; });
+afterEach(() => { cleanup(); calls.length = 0; at = null; previous = null; older = undefined; });
 
 const show = (putBack = vi.fn(async () => "The earlier copy is back."), download = vi.fn()) => {
   render(<SetAside path="/p/document" disabled={false} download={download} putBack={putBack} />);
@@ -46,5 +48,14 @@ describe("files set aside", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Put the earlier copy back" }));
     await screen.findByText("There was no earlier copy to set aside.");
     expect(putBack).not.toHaveBeenCalled();
+  });
+
+  it("offers a file set aside before the latest one too", async () => {
+    at = "2026-12-30T10:00:00Z"; older = [{ id: 7, at: "2026-12-01T10:00:00Z" }];
+    const { download } = show();
+    await screen.findByText(/Set aside earlier/);
+    fireEvent.click(screen.getAllByRole("button", { name: "Download that file" })[1]!);
+    await vi.waitFor(() => expect(download).toHaveBeenCalledWith("the older file", "reelwright-set-aside-project-2.json"));
+    expect(calls).toContain("/p/document/set-aside/files?older=7");
   });
 });

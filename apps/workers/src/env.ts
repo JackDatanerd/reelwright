@@ -293,6 +293,9 @@ export interface Db {
   /** When a file was last set aside; null = never. */
   userSetAsideAt(token: string, projectId: string): Promise<string | null>;
   userSetAside(token: string, projectId: string): Promise<SetAsideRow | null>;
+  /** Files set aside before the latest ones, newest first. */
+  userSetAsideOlder(token: string, projectId: string): Promise<{ id: number; at: string }[]>;
+  userSetAsideCopy(token: string, projectId: string, id: number): Promise<SetAsideRow | null>;
   /** Service role. */
   hasTranscript(assetId: string): Promise<boolean>;
   /** "exists" when a transcript for the asset was already stored (a duplicate delivery), which is fine. */

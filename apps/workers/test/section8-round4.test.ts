@@ -32,4 +32,24 @@ describe("the files set aside by a repair", () => {
     });
     for (const path of ["/document/set-aside", "/document/set-aside/files"]) expect((await call("GET", path, U2)).status).toBe(404);
   });
+
+  it("are all kept when a second file has to be set aside later", async () => {
+    const d = serializeDocument(project());
+    const broken = (n: number) => ({ ...d, project: { ...d.project, version: n, brand: { colors: { text: "red" } } } });
+    w.documents.push({ project_id: P1, owner_id: U1, version: 5, document: broken(5) });
+    w.backups.set(P1, { previous_document: d, previous_saved_at: "2026-12-01T00:00:00Z" });
+    expect((await call("POST", "/document/repair", U1)).status).toBe(200);
+    const row = w.documents[0]!;
+    row.document = broken(row.version);
+    const second = row.document;
+    expect((await call("POST", "/document/repair", U1)).status).toBe(200);
+
+    const listed = (await (await call("GET", "/document/set-aside", U1)).json()) as { older: { id: number; at: string }[] };
+    expect(listed.older).toHaveLength(1);
+    const path = `/document/set-aside/files?older=${listed.older[0]!.id}`;
+    expect(((await (await call("GET", path, U1)).json()) as { document: unknown }).document).toEqual(broken(5));
+    expect(((await (await call("GET", "/document/set-aside/files", U1)).json()) as { document: unknown }).document).toEqual(second);
+    expect((await call("GET", path, U2)).status).toBe(404);
+    for (const bad of ["999", "0", "x", ""]) expect((await call("GET", `/document/set-aside/files?older=${bad}`, U1)).status).toBe(404);
+  });
 });

@@ -38,20 +38,36 @@ function cutNames(p: Project): (clipId: string, from: number, to: number) => str
   };
 }
 
-export function cutsOf(tm: TimeMap, p: Project): Cut[] {
-  const out: Cut[] = [];
+/** The names of the end of one piece of the timeline, whether or not a cut is there. */
+export interface PieceName { index: number; wordId: string | null; anchor: string | null; isCut: boolean }
+
+/**
+ * Names every piece end in one walk. The cuts and the sounds that follow them (anchors.ts) both read this, so that they
+ * cannot disagree about what a cut is called.
+ */
+export function pieceNames(tm: TimeMap, p: Project): PieceName[] {
+  const out: PieceName[] = [];
   let carried: string | null = null;
   const name = cutNames(p);
-  for (let i = 0; i + 1 < tm.segments.length; i++) {
-    const a = tm.segments[i]!, b = tm.segments[i + 1]!, prev = tm.segments[i - 1];
+  for (let i = 0; i < tm.segments.length; i++) {
+    const a = tm.segments[i]!, b = tm.segments[i + 1], prev = tm.segments[i - 1];
     const word = lastWordIn(p, a.clipId, a.srcStart, a.srcEnd)?.id ?? null;
     const runsOn = prev !== undefined && prev.clipId !== a.clipId && prev.assetId === a.assetId && prev.srcEnd === a.srcStart;
     carried = word ?? (runsOn ? carried : null);
-    if (a.assetId === b.assetId && a.srcEnd === b.srcStart) continue;
-    const wordId = name(a.clipId, a.srcStart, a.srcEnd);
-    out.push({ at: b.tlStart, clipId: a.clipId, wordId, anchor: carried ?? wordId, srcEnd: a.srcEnd });
+    const isCut = b !== undefined && !(a.assetId === b.assetId && a.srcEnd === b.srcStart);
+    // Only a real cut takes a pause's name: the end of the video, or a join with no cut, leaves it for the next.
+    const wordId = isCut ? name(a.clipId, a.srcStart, a.srcEnd) : cutMark(p, a.clipId, a.srcStart, a.srcEnd)?.id ?? null;
+    out.push({ index: i, wordId, anchor: carried ?? wordId, isCut });
   }
   return out;
+}
+
+export function cutsOf(tm: TimeMap, p: Project): Cut[] {
+  return pieceNames(tm, p).flatMap((n) => {
+    if (!n.isCut) return [];
+    const a = tm.segments[n.index]!;
+    return [{ at: tm.segments[n.index + 1]!.tlStart, clipId: a.clipId, wordId: n.wordId, anchor: n.anchor, srcEnd: a.srcEnd }];
+  });
 }
 
 /** Index of the nearest value in an ascending list, or -1 when it is empty. */
@@ -159,6 +175,9 @@ type Verdict = { end: number; beat: number; moved: number } | { note: Exclude<Nu
 /** Whether the timeline really has this cut at `at` once the nudge is in: a split half beside it may be re-fitted. */
 const lands = (cuts: readonly Nudgeable[], cut: Nudgeable, at: number): boolean => cuts.some((c) => c.clipId === cut.clipId && c.wordId === cut.wordId && c.at === at);
 
+/** How far from the beat a nudge may land: slowed footage skips whole milliseconds, never two in a row. */
+const NUDGE_SLACK_MS = 1;
+
 /**
  * Where the piece before `cut` would have to end. `now` is the cut as it stands, after the nudges before it. `holds`
  * refuses an end that would not leave the cut on the beat.
@@ -175,32 +194,44 @@ function judge(p: Project, cut: Nudgeable, words: ReadonlyMap<string, Token>, be
   // exact answer a step either side.
   const speed = isNormalSpeed(clip.speed) ? undefined : clip.speed;
   let merged = false;
+  // The source times the piece may end at: through silence only, never emptying the piece, never into the clip's next
+  // piece, and (a pause names its cut only while enough of it is heard, see cutMark) never shortening that pause away.
+  const minEnd = Math.max(bounds.lo, cut.srcStart + 1, word.kind === "word" ? 0 : Math.max(word.start, cut.srcStart) + MIN_PAUSE_MARK_MS);
+  const maxEnd = cut.nextStart === undefined ? bounds.hi : Math.min(bounds.hi, cut.nextStart - 1);
   const i = nearestIndex(beats, cut.at);
   const other = beats[i]! < cut.at ? i + 1 : i - 1;
   for (const beat of [beats[i]!, beats[other]]) {
     if (beat === undefined) continue;
     const moved = beat - cut.at;
     const guess = speed ? Math.round(unwarp(speed, Math.round(warp(speed, cut.srcEnd)) + moved)) : cut.srcEnd + moved;
-    for (const end of speed ? [guess, guess - 1, guess + 1, guess - 2, guess + 2] : [guess]) {
-      if (end < bounds.lo || end > bounds.hi || end <= cut.srcStart) continue;
-      // The time map takes a nudge only short of the next piece; and the cut is gone if the two sides play straight on.
-      if (cut.nextStart !== undefined && end >= cut.nextStart) continue;
-      // A pause names its cut only while enough of it is heard (cutMark): a nudge must not shorten it past that.
-      if (word.kind !== "word" && end - Math.max(word.start, cut.srcStart) < MIN_PAUSE_MARK_MS) continue;
-      if (cut.tlStart + outputMs(speed, cut.srcStart, end) !== beat) continue;
-      if (end === cut.joinsAt || !holds(end, beat)) { merged = true; continue; }
-      return { end, beat, moved };
+    // Slowed footage cannot play every millisecond, so the cut may land NUDGE_SLACK_MS off the beat: still on it.
+    const tries = (speed ? [guess, guess - 1, guess + 1, guess - 2, guess + 2] : [guess])
+      .map((end) => ({ end, at: cut.tlStart + outputMs(speed, cut.srcStart, end) }))
+      .filter((t) => t.end >= minEnd && t.end <= maxEnd && Math.abs(t.at - beat) <= NUDGE_SLACK_MS)
+      .sort((a, b) => Math.abs(a.at - beat) - Math.abs(b.at - beat));
+    for (const { end, at } of tries) {
+      // The cut is gone if the two sides play straight on.
+      if (end === cut.joinsAt || !holds(end, at)) { merged = true; continue; }
+      return { end, beat: at, moved: at - cut.at };
     }
   }
+  const near = beats[i]! - cut.at;
+  const no = (rest: string): Verdict => ({ note: "no_room", reason: `The nearest beat is ${Math.abs(near)} ms ${near < 0 ? "earlier" : "later"}. ${rest}` });
+  if (merged) return { note: "no_room", reason: "Moving this cut to the beat would run the two pieces into each other, so there would be no cut left. It was left as it is." };
+  if (maxEnd < minEnd) return no("There is no silence at this cut to move it through without going into a word, so it was left as it is.");
   // How far the cut can move, as heard (output ms).
   const v = speedAt(clip.speed, cut.srcEnd);
-  const earlier = Math.round(Math.max(0, cut.srcEnd - bounds.lo) / v), later = Math.round(Math.max(0, bounds.hi - cut.srcEnd) / v);
-  const near = beats[i]! - cut.at;
-  if (merged) return { note: "no_room", reason: "Moving this cut to the beat would run the two pieces into each other, so there would be no cut left. It was left as it is." };
-  return {
-    note: "no_room",
-    reason: `The nearest beat is ${Math.abs(near)} ms ${near < 0 ? "earlier" : "later"}. The silence here lets the cut move ${earlier} ms earlier or ${later} ms later, so it cannot reach a beat without going into a word.`,
-  };
+  const heard = (end: number) => Math.round((end - cut.srcEnd) / v);
+  // What stops it on each side.
+  const behind = minEnd > bounds.lo ? "leaving the piece before it too short to play" : "going into a word";
+  const ahead = maxEnd < bounds.hi ? "running into the next part of the line" : bounds.nextWord ? "going into a word" : "running out of video";
+  // A cut can sit a few ms outside the silence it may move through (it ends where a cut word starts). It then has no
+  // room at all one way, and a move the other way has to be at least big enough to bring it back inside.
+  if (maxEnd < cut.srcEnd && near > 0) return no(`This cut cannot move later without ${ahead}.`);
+  if (maxEnd < cut.srcEnd && near > heard(maxEnd)) return no(`To stay clear of what follows, this cut can only move between ${-heard(maxEnd)} and ${-heard(minEnd)} ms earlier.`);
+  if (minEnd > cut.srcEnd && near < 0) return no(`This cut cannot move earlier without ${behind}.`);
+  if (minEnd > cut.srcEnd && near < heard(minEnd)) return no(`To stay clear of what comes before, this cut can only move between ${heard(minEnd)} and ${heard(maxEnd)} ms later.`);
+  return no(`This cut can move ${Math.max(0, -heard(minEnd))} ms earlier or ${Math.max(0, heard(maxEnd))} ms later, so it cannot reach a beat without ${near < 0 ? behind : ahead}.`);
 }
 
 const wordsOf = (p: Project): Map<string, Token> => new Map(p.tokens.map((t) => [t.id, t]));

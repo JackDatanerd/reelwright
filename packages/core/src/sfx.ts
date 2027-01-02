@@ -195,7 +195,14 @@ export const SFX_MESSAGE: Record<SfxNote, string> = {
   licence_needed: "Say where this sound came from and under what licence.",
   no_change: "Nothing to change.",
 };
-export interface SfxResult { project: Project; changed: boolean; note?: SfxNote }
+export interface SfxResult {
+  project: Project;
+  changed: boolean;
+  note?: SfxNote;
+  /** Set when only some of the marks could be filled: how many were, and how many were not. */
+  added?: number;
+  left?: number;
+}
 const same = (project: Project, note: SfxNote): SfxResult => ({ project, changed: false, note });
 
 export function withSfx(p: Project, sfx: readonly Sfx[]): Project {
@@ -236,21 +243,23 @@ export function addSfx(p: Project, sound: NewSound, anchors: readonly SfxAnchor[
   const cuts = cutsOf(tm, p);
   const list = [...(p.sfx ?? [])];
   const used = new Set(list.map((s) => s.id));
-  let added = 0, taken = 0;
+  let added = 0, taken = 0, left = 0;
   for (const anchor of anchors) {
     const there = anchor.on === "start" ? tm.duration > 0 : anchor.on === "beat" ? Number.isInteger(anchor.atMs) && anchor.atMs >= 0 && anchor.atMs < tm.duration : cuts.some((c) => c.clipId === anchor.clipId && c.anchor === anchor.wordId);
     if (!there) return same(p, "bad_mark");
     if (list.some((s) => sfxKey(s) === sfxKey(source) && sameAnchor(s.anchor, anchor))) { taken++; continue; }
-    if (list.length >= MAX_SFX) return same(p, "too_many");
+    // Fill what room there is, and say how many marks went without.
+    if (list.length >= MAX_SFX) { left++; continue; }
     const id = freeId(used);
     used.add(id);
     list.push({ id, ...source, anchor: { ...anchor }, gainDb: clampGain(gainDb, SFX_DEFAULT_GAIN_DB) });
     added++;
   }
-  if (!added) return same(p, taken ? "taken" : "no_change");
+  if (!added) return same(p, left ? "too_many" : taken ? "taken" : "no_change");
   // One file has one licence: the one just given also applies where it was used before.
   const final = source.assetId === undefined ? list : list.map((s) => (s.assetId === source.assetId ? { ...s, licence: source.licence! } : s));
-  return edited(p, final);
+  const done = edited(p, final);
+  return left ? { ...done, note: "too_many", added, left } : done;
 }
 
 export function removeSfx(p: Project, id: string): SfxResult {

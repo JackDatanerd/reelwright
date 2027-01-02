@@ -950,7 +950,7 @@ export function Editor({ projectId, transcribed, durations, request, name, media
     const h = histRef.current;
     if (!h || raw || previewing) return;
     setMsg("");
-    if (r.changed) { setNote(done); setHistory(commit(h, r.project)); } else setNote(r.note && r.note !== "no_change" ? SFX_MESSAGE[r.note] : "");
+    if (r.changed) { setNote(r.left ? `Added ${r.added} sound effect${r.added === 1 ? "" : "s"}. ${SFX_MESSAGE.too_many} ${r.left} mark${r.left === 1 ? " has" : "s have"} none.` : done); setHistory(commit(h, r.project)); } else setNote(r.note && r.note !== "no_change" ? SFX_MESSAGE[r.note] : "");
   };
   const cutChoices = useMemo((): CutChoice[] => {
     if (!shownProject || raw || !derived.timeMap) return [];

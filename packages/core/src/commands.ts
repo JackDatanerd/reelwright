@@ -43,7 +43,7 @@ export type Command =
   | { op: "shorten_pauses"; line?: number }
   | { op: "set_style"; template?: string; case?: "as_typed" | "upper" | "lower" | "title" | "default"; punctuation?: "keep" | "strip" | "trim_end" | "default"; maxWords?: number; highlight?: boolean; popStress?: boolean; color?: string }
   | { op: "mark_keywords"; line: number; text: string; on?: boolean }
-  | { op: "set_effect"; effect: "punch" | "whip" | "shake" | "flash"; on: boolean; line?: number }
+  | { op: "set_effect"; effect: "punch" | "pulse" | "whip" | "shake" | "flash"; on: boolean; line?: number }
   | { op: "set_speed"; from: number; to?: number; line?: number }
   | { op: "add_sound"; sound: "riser" | "hit" | "whoosh"; at: "start" | "after_line"; line?: number }
   | { op: "remove_sounds"; sound?: "riser" | "hit" | "whoosh" }
@@ -83,7 +83,7 @@ export const COMMAND_SPEC: Record<CommandName, Spec> = {
   shorten_pauses: { about: "Shorten long pauses (no line = all lines).", required: {}, optional: { line } },
   set_style: { about: "Change the caption template, letter case, punctuation, words per caption (maxWords, 0 = the template's own), highlighting of marked words, the pop on stressed words, or the colour of the word being spoken. For case, punctuation and color, \"default\" goes back to the template's own.", required: {}, optional: { template: { type: "template" }, case: oneOf("as_typed", "upper", "lower", "title", "default"), punctuation: oneOf("keep", "strip", "trim_end", "default"), maxWords: int(0, 8), highlight: bool, popStress: bool, color: { type: "color" } }, some: true },
   mark_keywords: { about: "Highlight these exact words in a line (on false removes the highlight).", required: { line, text: phrase }, optional: { on: bool } },
-  set_effect: { about: "Turn a picture effect on or off: punch (zoomed in), whip (whip-pan into the line), shake or flash on the beat. No line = all lines.", required: { effect: oneOf("punch", "whip", "shake", "flash"), on: bool }, optional: { line } },
+  set_effect: { about: "Turn a picture effect on or off: punch (stays zoomed in), pulse (zoom pulse on the beat), whip (whip-pan into the line), shake or flash on the beat. No line = all lines.", required: { effect: oneOf("punch", "pulse", "whip", "shake", "flash"), on: bool }, optional: { line } },
   set_speed: { about: "Playback speed in percent, 100 is normal. `to` makes a ramp from `from` to `to`. No line = all lines.", required: { from: int(SPEED.minPct, SPEED.maxPct) }, optional: { to: int(SPEED.minPct, SPEED.maxPct), line } },
   add_sound: { about: "Add a built-in sound effect at the start of the video, or on the cut after a line (then give `line`).", required: { sound: SOUNDS, at: oneOf("start", "after_line") }, optional: { line } },
   remove_sounds: { about: "Remove sound effects (no sound = all of them).", required: {}, optional: { sound: SOUNDS } },
@@ -131,7 +131,7 @@ function speedText(clip: Clip): string | undefined {
   return keys.every((k) => k.pct === first) ? String(first) : `${first}-${last}`;
 }
 
-const effectsOf = (clip: Clip): string[] => (["punch", "whip", "shake", "flash"] as const).filter((e) => clip.fx?.[e] || (e === "punch" && clip.fx?.punchOn));
+const effectsOf = (clip: Clip): string[] => (["punch", "pulse", "whip", "shake", "flash"] as const).filter((e) => (e === "pulse" ? clip.fx?.punchOn : clip.fx?.[e]));
 
 function soundAt(sfx: Sfx, lines: readonly LineInfo[]): string {
   const a = sfx.anchor;
@@ -311,7 +311,7 @@ export function describeCommand(c: Command, templates: readonly CommandTemplate[
       return `Captions: ${parts.join(", ")}`;
     }
     case "mark_keywords": return `${c.on === false ? "Remove the highlight from" : "Highlight"} ${quote(c.text)} in line ${c.line}`;
-    case "set_effect": return `Turn ${c.effect} ${c.on ? "on" : "off"} for ${on(c.line)}`;
+    case "set_effect": return `Turn ${c.effect === "pulse" ? "zoom pulse" : c.effect} ${c.on ? "on" : "off"} for ${on(c.line)}`;
     case "set_speed": return c.to !== undefined && c.to !== c.from ? `Speed ramp ${c.from / 100}x to ${c.to / 100}x on ${on(c.line)}` : `Speed ${c.from / 100}x on ${on(c.line)}`;
     case "add_sound": return `Add a ${c.sound} ${c.at === "start" ? "at the start" : `on the cut after line ${c.line}`}`;
     case "remove_sounds": return c.sound ? `Remove every ${c.sound} sound` : "Remove all sound effects";
@@ -566,10 +566,18 @@ function applyOne(p: Project, c: Command, lines: readonly LineInfo[], split: Map
     };
     case "mark_keywords": return { project: setEmphasis(p, matched(c.text).map((t) => t.id), c.on !== false) };
     case "set_effect": {
-      if (c.on && (c.effect === "shake" || c.effect === "flash") && !p.music?.triggers) return none("Shake and flash follow the music's beats. Turn them on once in the Effects panel first.");
+      const timed = c.effect === "shake" || c.effect === "flash" || c.effect === "pulse";
+      const triggers = p.music?.triggers;
+      if (c.on && timed && !triggers) return none("Zoom pulse, shake and flash follow the music's beats. Turn one on once in the Effects panel first.");
+      // A track with no steady beat still has hits; with neither, nothing would ever fire.
+      const source = triggers && !triggers.beats.length ? "hit" as const : "beat" as const;
+      if (c.on && timed && source === "hit" && !triggers!.hits.length) return none("This music track has no steady beat and no hits, so nothing would fire. Choose another track.");
       // "Punch" off takes off a punch on the beats as well.
-      const change = c.effect === "punch" ? { punch: c.on, ...(c.on ? {} : { punchOn: null }) } : c.effect === "whip" ? { whip: c.on } : { [c.effect]: c.on ? "beat" as const : null };
-      return each((q, id) => setClipFx(q, id, change));
+      const change = c.effect === "punch" ? { punch: c.on, ...(c.on ? {} : { punchOn: null }) }
+        : c.effect === "whip" ? { whip: c.on }
+        : { [c.effect === "pulse" ? "punchOn" : c.effect]: c.on ? source : null };
+      const done = each((q, id) => setClipFx(q, id, change));
+      return c.on && timed && source === "hit" ? { ...done, note: "This track has no steady beat, so it follows the track's hits instead." } : done;
     }
     case "set_speed": return each((q, id) => setClipSpeed(q, id, c.from, c.to ?? c.from).project);
     case "add_sound": {

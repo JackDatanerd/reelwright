@@ -81,6 +81,9 @@ function clipSegmentsSource(p: Project, clip: Clip, paddingMs: number): Array<[n
   const spanStart = clip.spanStart ?? range[0]!.start;
   const spanEnd = clip.spanEnd ?? range[range.length - 1]!.end;
   const cut = new Set(clip.removed);
+  // Every token cut: nothing survives for any padding to sit beside, so the line plays nothing. A half of a split line
+  // reaches past its last token, and would otherwise keep a few frames there.
+  if (range.every((t) => cut.has(t.id))) return [];
   const holes: Array<[number, number]> = [];
   // Neighbouring cut tokens are one cut, together with the short silence between them that has no token of its own
   // (a pause under 200 ms): otherwise cutting a stretch of words would leave a sliver of pause between each pair.

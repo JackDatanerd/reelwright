@@ -2,7 +2,8 @@
 // change which word that is while the cut itself stays, or take the cut away altogether. This keeps both true:
 // a sound moves to the new word of its cut, and a nudge whose cut is gone is dropped, so it cannot sit unseen and
 // later move a split or a trim. Every edit passes through here (history.commit and the commands). Pure.
-import { clipSpans, cutMark } from "./timemap";
+import { pieceNames } from "./beat-cuts";
+import { clipSpans, createTimeMap, cutMark } from "./timemap";
 import type { Clip, Project, Sfx } from "./types";
 
 /** The end of one piece of a clip: token positions of its last word and of the next word heard in the clip. */
@@ -10,12 +11,13 @@ interface PieceEnd { word: string; lo: number; /** Infinity for the clip's last 
 
 const indexOf = (p: Project): Map<string, number> => new Map(p.tokens.map((t, i) => [t.id, i]));
 
+/** The piece ends a nudge can hang on. */
 function pieceEnds(p: Project, clip: Clip, index: ReadonlyMap<string, number>): Map<string, PieceEnd> {
   const cut = new Set(clip.removed);
   const words = p.tokens.slice(index.get(clip.firstTokenId), index.get(clip.lastTokenId)! + 1).filter((t) => t.kind === "word" && !cut.has(t.id));
   // Where the pieces end BEFORE any nudge: a nudge only moves an end through silence.
   const { cutAt: _nudges, ...plain } = clip;
-  const out = new Map<string, PieceEnd>();
+  const found: Found[] = [];
   let j = -1;
   const spans = clipSpans(p, plain);
   spans.forEach(([start, end], n) => {
@@ -23,37 +25,46 @@ function pieceEnds(p: Project, clip: Clip, index: ReadonlyMap<string, number>): 
     const word = words[j];
     // A piece with no word of its own is named by its pause.
     const mark = word && word.end > start ? word : cutMark(p, clip.id, start, end);
-    if (!mark) return;
-    const lo = index.get(mark.id)!;
-    const next = words.find((w) => index.get(w.id)! > lo);
-    out.set(mark.id, { word: mark.id, lo, hi: next ? index.get(next.id)! : n === spans.length - 1 ? Infinity : p.tokens.length });
+    if (mark) found.push({ word: mark.id, lo: index.get(mark.id)!, last: n === spans.length - 1 });
+  });
+  return bounded(p, clip, index, found);
+}
+
+interface Found { word: string; lo: number; /** The clip's last piece. */ last: boolean }
+
+/** Gives each piece end of one clip, in order, the token position its stretch of removed tokens stops before. */
+function bounded(p: Project, clip: Clip, index: ReadonlyMap<string, number>, found: readonly Found[]): Map<string, PieceEnd> {
+  const cut = new Set(clip.removed);
+  const words = p.tokens.slice(index.get(clip.firstTokenId), index.get(clip.lastTokenId)! + 1).filter((t) => t.kind === "word" && !cut.has(t.id));
+  const out = new Map<string, PieceEnd>();
+  found.forEach((e, n) => {
+    // Two pieces of one pause would share its name: the first has it, as in cutNames.
+    if (out.has(e.word)) return;
+    const word = words.find((w) => index.get(w.id)! > e.lo);
+    // Up to the next word heard; with none left to hear, up to the next piece.
+    const hi = e.last ? Infinity : word ? index.get(word.id)! : found[n + 1]?.lo ?? p.tokens.length;
+    out.set(e.word, { word: e.word, lo: e.lo, hi });
   });
   return out;
 }
 
-/** The last word of the sound that runs straight into `clip` from the line before, when the clip's first piece holds none. */
-function carriedWord(p: Project, clip: Clip, index: ReadonlyMap<string, number>): string | null {
-  const prev = p.sequence[p.sequence.indexOf(clip) - 1];
-  if (!prev || prev.assetId !== clip.assetId) return null;
-  const first = clipSpans(p, clip)[0];
-  const spans = clipSpans(p, prev);
-  const last = spans[spans.length - 1];
-  if (!first || !last || last[1] !== first[0]) return null;
-  const wordIn = (c: Clip, [from, to]: [number, number]) =>
-    p.tokens.slice(index.get(c.firstTokenId), index.get(c.lastTokenId)! + 1).filter((t) => t.kind === "word" && !c.removed.includes(t.id) && t.start < to && t.end > from).pop()?.id ?? null;
-  if (wordIn(clip, first) !== null) return null;
-  return wordIn(prev, last) ?? (spans.length === 1 ? carriedWord(p, prev, index) : null);
-}
-
-/** Piece ends as a sound names them: a first piece with no word of its own goes by the word carried into it. */
-function soundEnds(p: Project, clip: Clip, index: ReadonlyMap<string, number>): Map<string, PieceEnd> {
-  const ends = pieceEnds(p, clip, index);
-  const carried = carriedWord(p, clip, index);
-  if (carried === null) return ends;
-  const lo = index.get(carried)!;
-  const own = [...ends.values()].map((e) => e.lo);
-  const first = p.tokens.slice(index.get(clip.firstTokenId), index.get(clip.lastTokenId)! + 1).find((t) => t.kind === "word" && !clip.removed.includes(t.id));
-  return new Map([[carried, { word: carried, lo, hi: own.length && first ? index.get(first.id)! : Infinity }], ...ends]);
+/** Piece ends as a sound names them: exactly as the timeline names its cuts. */
+function soundEnds(p: Project): (clip: Clip) => Map<string, PieceEnd> {
+  const index = indexOf(p);
+  const tm = createTimeMap(p);
+  const found = new Map<string, Found[]>();
+  for (const n of pieceNames(tm, p)) {
+    const clipId = tm.segments[n.index]!.clipId;
+    const list = found.get(clipId) ?? [];
+    if (n.anchor !== null) list.push({ word: n.anchor, lo: index.get(n.anchor)!, last: tm.segments[n.index + 1]?.clipId !== clipId });
+    found.set(clipId, list);
+  }
+  const seen = new Map<Clip, Map<string, PieceEnd>>();
+  return (clip) => {
+    let ends = seen.get(clip);
+    if (!ends) { ends = bounded(p, clip, index, found.get(clip.id) ?? []); seen.set(clip, ends); }
+    return ends;
+  };
 }
 
 const withNudges = (clip: Clip, entries: Array<[string, number]>): Clip => {
@@ -77,17 +88,20 @@ export function reconcileCuts(before: Project, after: Project): Project {
   // Another timeline came on screen: nothing was edited, so there is nothing to carry over.
   if (before === after || before.saved?.open !== after.saved?.open) return after;
   if (!after.sfx?.some((s) => s.anchor.on === "cut") && !after.sequence.some((c) => c.cutAt)) return after;
-  const reader = (p: Project, read: typeof pieceEnds = pieceEnds) => {
+  const reader = (p: Project) => {
     const index = indexOf(p);
     const seen = new Map<Clip, Map<string, PieceEnd>>();
     return (clip: Clip) => {
       let ends = seen.get(clip);
-      if (!ends) { ends = read(p, clip, index); seen.set(clip, ends); }
+      if (!ends) { ends = pieceEnds(p, clip, index); seen.set(clip, ends); }
       return ends;
     };
   };
   const was = reader(before), is = reader(after);
-  const soundsWas = reader(before, soundEnds), soundsIs = reader(after, soundEnds);
+  // Sounds on cuts are few projects' business: the timelines are only built when one is there.
+  const onCuts = after.sfx?.some((s) => s.anchor.on === "cut") ?? false;
+  const none = () => new Map<string, PieceEnd>();
+  const soundsWas = onCuts ? soundEnds(before) : none, soundsIs = onCuts ? soundEnds(after) : none;
 
   let nudged = false;
   const sequence = after.sequence.map((clip) => {
@@ -116,13 +130,14 @@ export function reconcileCuts(before: Project, after: Project): Project {
     // The same cut: at the end of the clip still, or removing something of what it removed before.
     const to = from && [...soundsIs(clip!).values()].find((n) => (from.hi === Infinity ? n.hi === Infinity : n.hi !== Infinity && Math.max(from.lo, n.lo) < Math.min(from.hi, n.hi)));
     if (a.on === "cut" && from && !to) {
-      // The sound was named by a word of the line before (see carriedWord), and the line no longer runs on from it:
+      // The sound was named by a word of the line before (see pieceNames), and the line no longer runs on from it:
       // it goes to the cut that now ends that line.
-      const at = after.sequence.indexOf(clip!);
-      const prev = after.sequence[at - 1];
+      let prev: Clip | undefined;
+      // The line heard just before: one with every word cut plays nothing and is passed over.
+      for (let i = after.sequence.indexOf(clip!) - 1; i >= 0 && !prev; i--) if (soundsIs(after.sequence[i]!).size) prev = after.sequence[i];
       const order = indexOf(after);
-      const end = prev && order.get(a.wordId)! < order.get(clip!.firstTokenId)! && [...is(prev).values()].find((n) => n.hi === Infinity);
-      if (end) {
+      const end = prev && order.get(a.wordId)! < order.get(clip!.firstTokenId)! && [...soundsIs(prev).values()].find((n) => n.hi === Infinity);
+      if (prev && end) {
         moved = true;
         const key = `${prev.id} ${end.word} ${soundOf(s)}`;
         if (!taken.has(key)) { taken.add(key); sfx.push({ ...s, anchor: { ...a, clipId: prev.id, wordId: end.word } }); }

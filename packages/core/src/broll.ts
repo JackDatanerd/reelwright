@@ -289,7 +289,11 @@ export function splitOverlays(before: Project, after: Project, clip: Clip, k: nu
       // A mark at the split only for a piece that showed there.
       let fromStart = second ? (span ? shows && span.start <= newStart + 1 : lo === x && o.fromStart === true) : o.fromStart === true;
       let toEnd = second ? o.toEnd === true : (span ? span.end >= newStart - 1 && (shows || span.start < newStart) : hi === y && o.toEnd === true);
-      if (shows && !positions(Math.max(lo, from), Math.min(hi, to)).some(heard)) {
+      // A silent half of B-roll that sits on no word keeps its own stretch of pauses: there is no word to go by.
+      const silent = shows && !words.length && !positions(Math.max(a, x), Math.min(b, y)).some(heard) ? positions(lo, hi).filter(pause) : [];
+      if (silent.length) {
+        anchor = [silent[0]!, silent[silent.length - 1]!];
+      } else if (shows && !positions(Math.max(lo, from), Math.min(hi, to)).some(heard)) {
         // Covered, but on none of its words: hang the piece on a pause of this half. Where the piece has tokens here, it is
         // the lead-in or the tail according to where they are; where it has none, it reaches in from the other half.
         const tail = lo <= hi ? words.length > 0 && lo > words[words.length - 1]! : !second;

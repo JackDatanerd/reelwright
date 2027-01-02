@@ -1,3 +1,27 @@
+# Sound and effects (audit of Section 12, round 4)
+
+No migration. Redeploy the API Worker (it builds the export plan and accepts the command bar's new effect), then the
+web app. No media-worker change.
+
+Fixed:
+- Nudge and auto-cut to beat needed an exact millisecond, which slowed footage often cannot play: half of all beats were
+  refused at 50% speed. A cut may now land 1 ms off.
+- The refusal could quote room to move that was not usable, or blame a word when something else stopped it.
+- A sound on a cut was lost, or moved to another cut, when a pause-only line came to follow straight on, or a line with
+  no words and several cuts was edited around. `anchors.ts` named cuts by its own calculation; it now reads the same
+  walk over the timeline as `cutsOf` (`pieceNames`).
+- Splitting a silent line could shorten its B-roll.
+- Half of a split line with every word cut still played a few frames (`timemap.ts`, Section 9).
+
+Added:
+- Command bar: zoom pulse on the beat (`pulse`). On a track with no steady beat, effects follow its hits and say so;
+  with neither, the command is refused.
+- "Put on every cut" past 100 sounds fills what room there is and says how many marks have none.
+
+Known limit: a cut with under 50 ms of sound beside it has no name, so it cannot hold a sound.
+
+Run here: typecheck and unit tests, and random-edit checks of the above. NOT checked in a browser or by a real export.
+
 # Caption timing, saved styles and uploaded fonts (caption editor, stage 2c) — SPEC 13.21
 
 - Caption timing: drag a caption's edges, or a title, on the desktop timeline; the "Caption timing" panel nudges by

@@ -502,9 +502,9 @@ export function captionSyncProblems(p: Project, options?: CaptionOptions): strin
       if (seen.has(`${c.clipId}:${w.tokenId}`)) issues.push(`word ${w.tokenId} is in two captions`);
       seen.add(`${c.clipId}:${w.tokenId}`);
     }
-    if (c.start !== c.words[0]!.start) issues.push(`caption at ${c.start} does not start with its first word`);
+    if ((c.auto ?? c).start !== c.words[0]!.start) issues.push(`caption at ${c.start} does not start with its first word`);
     if (c.wordEnd !== c.words[c.words.length - 1]!.end) issues.push(`caption at ${c.start} does not end with its last word`);
-    if (c.end < c.wordEnd) issues.push(`caption at ${c.start} ends before its last word`);
+    if ((c.auto ?? c).end < c.wordEnd) issues.push(`caption at ${c.start} ends before its last word`);
     if (c.start < tm.clipStart(c.clipId) || c.end > tm.clipEnd(c.clipId)) issues.push(`caption at ${c.start} leaves its clip`);
     if (c.start < prevEnd) issues.push(`caption at ${c.start} overlaps the one before`);
     prevEnd = c.end;

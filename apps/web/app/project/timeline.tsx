@@ -4,7 +4,7 @@ import { dragTrimToken, dropIndex, snapPoints, framingKeys, type Ratio, type Cap
 import { laneGeometry } from "../../lib/music";
 import { clipLabel, trimPreview, sectionRuns, snapClick, stripMs, stripScale, stripX } from "../../lib/timeline";
 import type { Wave } from "../../lib/waveform";
-import { CaptionLane, Ruler, SectionLane, VoiceLane, type Place } from "./lanes";
+import { CaptionLane, Ruler, SectionLane, TitleLane, VoiceLane, type Place, type TitleBar } from "./lanes";
 import { clipSpeedEnds, speedText } from "./speed-panel";
 import { scrollToShow } from "../../lib/zoom";
 
@@ -15,6 +15,11 @@ export interface TimelineProps {
   project: Project;
   timeMap: TimeMap;
   captions: readonly Caption[];
+  /** Drag one end of a caption. */
+  captionEdge?: (firstTokenId: string, edge: "start" | "end", toMs: number) => void;
+  /** The titles on the picture, and moving or resizing one. */
+  titles?: readonly TitleBar[];
+  titleTime?: (id: string, start: number, duration: number) => void;
   playheadMs: number;
   selected: string | null;
   disabled: boolean;
@@ -51,7 +56,8 @@ const DRAG_PX = 4;
 const NO_WAVES: ReadonlyMap<string, Wave> = new Map();
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16", touch = false, waves = NO_WAVES }: TimelineProps) {
+const NO_TITLES: readonly TitleBar[] = [];
+export function Timeline({ project, timeMap, captions, playheadMs, selected, disabled, select, seek, trim, step, reorder, zoom = 1, music = null, broll = [], sfx = [], beats = [], snapBeats = false, ratio = "9:16", touch = false, waves = NO_WAVES, captionEdge, titles = NO_TITLES, titleTime }: TimelineProps) {
   const [drop, setDrop] = useState<{ from: string; index: number } | null>(null);
   const [drag, setDrag] = useState<{ clipId: string; edge: "start" | "end"; x0: number; token: string | null } | null>(null);
   // Worked out once per edit: each of these reads the whole transcript or every caption.
@@ -93,6 +99,7 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
     const share = (ms: number) => (boxes ? stripX(boxes, ms) / width : ms / total);
     return {
       width,
+      ms: (x) => (boxes ? stripMs(boxes, x) : (x / width) * total),
       px: (ms) => share(ms) * width,
       css: (ms) => `${share(ms) * 100}%`,
       span: (start, end) => ({ left: `${share(start) * 100}%`, width: `${(share(end) - share(start)) * 100}%` }),
@@ -115,6 +122,12 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
   const seekRef = useRef(seek);
   seekRef.current = seek;
   const goTo = useCallback((ms: number) => seekRef.current(ms), []);
+  const edgeRef = useRef(captionEdge);
+  edgeRef.current = captionEdge;
+  const dragEdge = useCallback((id: string, edge: "start" | "end", ms: number) => edgeRef.current?.(id, edge, ms), []);
+  const titleRef = useRef(titleTime);
+  titleRef.current = titleTime;
+  const dragTitle = useCallback((id: string, start: number, duration: number) => titleRef.current?.(id, start, duration), []);
   const headRef = useRef(playheadMs);
   headRef.current = playheadMs;
   // Worked out once per edit, not on every step of the playhead, from the captions on screen.
@@ -158,7 +171,8 @@ export function Timeline({ project, timeMap, captions, playheadMs, selected, dis
       {/* The desktop-only lanes: a phone keeps the strip and the lanes it can act on. */}
       {!touch && <Ruler total={total} at={at} seek={goToX} />}
       {!touch && runs.length > 0 && <SectionLane runs={runs} at={at} seek={goTo} />}
-      {!touch && captions.length > 0 && <CaptionLane captions={captions} at={at} seek={goTo} />}
+      {!touch && titles.length > 0 && <TitleLane titles={titles} at={at} total={total} seek={goTo} change={dragTitle} />}
+      {!touch && captions.length > 0 && <CaptionLane captions={captions} at={at} seek={goTo} edge={disabled ? undefined : dragEdge} />}
       {broll.length > 0 && (
         <div className="tl-broll" style={{ width: laneWidth }} data-testid="broll-lane" role="group" aria-label="B-roll lane">
           {broll.map((b) => (

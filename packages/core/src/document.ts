@@ -10,6 +10,7 @@ import { SAVED_LIMITS, fitSaved, isSavedId, savedAssetIds } from "./saved";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
 import { TITLE_LIMITS } from "./titles";
 import { normalizeWordLook } from "./word-look";
+import { CAPTION_SHIFT_MAX_MS } from "./captions";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
@@ -102,6 +103,12 @@ export function parseToken(raw: unknown, i: number): Token | string {
     if (!isRecord(raw.look)) return `tokens[${i}].look is invalid`;
     const own = normalizeWordLook(raw.look);
     if (own) t.look = own;
+  }
+  for (const key of ["inShift", "outShift"] as const) {
+    const v = raw[key];
+    if (kind !== "word" || v === undefined) continue;
+    if (typeof v !== "number" || !Number.isInteger(v) || Math.abs(v) > CAPTION_SHIFT_MAX_MS) return `tokens[${i}].${key} is invalid`;
+    if (v !== 0) t[key] = v;
   }
   return t;
 }
@@ -303,7 +310,7 @@ export function scrub(v: unknown, depth: number): unknown {
 type Keys<T> = Record<keyof Required<T>, true>;
 type Part<K extends keyof Project> = NonNullable<Project[K]>;
 const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true, saved: true, titles: true };
-const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true, look: true };
+const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true, look: true, inShift: true, outShift: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
 const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, followed: true, speed: true, fx: true };

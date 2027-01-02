@@ -35,6 +35,9 @@ export interface Token {
   emphasis?: boolean;
   /** This word's own look in the captions. Styling only. */
   look?: WordLook;
+  /** The person's own timing: ms the caption starting (inShift) or ending (outShift) at this word is moved. */
+  inShift?: number;
+  outShift?: number;
   /** A held gap (e.g. a silent shot) that silence removal must skip. */
   hold?: boolean;
   /** Timing was not measured from audio: a hand-added word, or a neighbour whose span was shared with one (SPEC 5). */

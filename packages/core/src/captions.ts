@@ -38,6 +38,31 @@ export interface Caption {
   wordEnd: number;
   end: number;
   hold: number;
+  /** Present when the person moved this caption: when it would have started and ended on its own. */
+  auto?: { start: number; end: number };
+}
+
+/** How far a caption's start or end may be moved, and the shortest it may become. */
+export const CAPTION_SHIFT_MAX_MS = 5_000;
+export const CAPTION_MIN_MS = 100;
+
+/** Apply the person's timing to one clip's captions. They never overlap, leave the clip or vanish. */
+function shiftCaptions(mine: Caption[], tokens: ReadonlyMap<string, Token>, clipStart: number, clipEnd: number): void {
+  const inOf = (c: Caption) => tokens.get(c.firstTokenId)?.inShift ?? 0;
+  const outOf = (c: Caption) => tokens.get(c.lastTokenId)?.outShift ?? 0;
+  if (!mine.some((c) => inOf(c) !== 0 || outOf(c) !== 0)) return;
+  const auto = mine.map((c) => ({ start: c.start, end: c.end }));
+  let floor = clipStart;
+  mine.forEach((c, k) => {
+    c.start = Math.max(floor, Math.min(auto[k]!.start + inOf(c), Math.max(auto[k]!.start, clipEnd - CAPTION_MIN_MS)));
+    floor = Math.min(clipEnd, c.start + CAPTION_MIN_MS);
+  });
+  mine.forEach((c, k) => {
+    const limit = mine[k + 1]?.start ?? clipEnd;
+    c.end = Math.max(c.start, Math.min(limit, Math.max(auto[k]!.end + outOf(c), c.start + CAPTION_MIN_MS)));
+    c.hold = Math.max(0, c.end - c.wordEnd);
+    if (c.start !== auto[k]!.start || c.end !== auto[k]!.end) c.auto = auto[k]!;
+  });
 }
 
 export interface ClipWords {
@@ -148,6 +173,7 @@ export function deriveCaptions(p: Project, options?: CaptionOptions): Caption[] 
       c.hold = Math.max(0, Math.min(opts.holdMs, limit - c.wordEnd));
       c.end = c.wordEnd + c.hold;
     });
+    shiftCaptions(mine, new Map(tokens.map((t) => [t.id, t])), tm.clipStart(clip.id), clipEnd);
     out.push(...mine);
   }
   return out;

@@ -54,6 +54,7 @@ export * from "./moments";
 export * from "./saved";
 export * from "./titles";
 export * from "./word-look";
+export * from "./caption-timing";
 export * from "./planner";
 export * from "./planner-models";
 export * from "./results";

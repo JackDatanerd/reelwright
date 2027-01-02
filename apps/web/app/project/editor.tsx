@@ -3,7 +3,7 @@ import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useR
 import {
   CAPTION_KEY_MESSAGE, WORD_EDIT_MESSAGE, buildSourceIndex, commit, createHistory, createTimeMap, deriveCaptions, mergeAtWord, rawSegments, redo, scriptItems,
   acceptHook, applyDraft, suggestHooks, type DraftFaces, type DraftReport, type HookCandidate, type HookResult,
-  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, savedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
+  RATIOS, RATIO_SIZE, blankEndCardMs, clampX, endCardSpec, needsFraming, stoppedShort, shapeToFollow, nothingToCrop, followNineSixteen, framingKeys, type Ratio, applyCleanup, applyReframePath, clipSourceRange, planReframe, faceChoices, hasSpeakerScores, setReframeShot, speechOf, segmentOf, usedRanges, savedRanges, FACES_WHOLE_MAX_MS, type FaceTrack, type FaceChoice, removeReframeKey, setReframeKey, setReframeKeys, REFRAME_MESSAGE, X_SCALE, type ReframeKey, type ReframeResult, playedMs, projectDuckBlocks, removeMusic, setMusicLevels, setMusicTrack, reorderClip, setLabels, restorePause, rippleDeleteClip, splitClip, splitTokenAt, trimClip, type TimelineResult, setAudioSettings, setHold, setCaptionStyle, setCaptionEdge, updateTitle, splitAtWord, timelineOfSource, tryEditWord, undo, addTranscript, removeTranscript, withoutMissingAssets, documentBytes, DOCUMENT_LIMITS, wordAtSource, insertWord, newWordId, setCaptionHidden, neighbourWord, splitAtCursor, mergeAtCursor, CoreError, MAX_WORD_CHARS, SCRIPT_FULL, type AudioSettings, type Caption, type CleanupSuggestion, type History, type Project, type ScriptItem, type Segment, type StartReason, type Token,
   joinClips, reuseClip, addOverlay, brollAt, brollSpans, overlaySpans, pacingPieces, framingSteps, firstVoiceMs, removeOverlay, swapClip, updateOverlay, BROLL_MESSAGE, type BrollResult,
   fxSpans, missingTriggers, renderKey, setPublish, type PublishChange, setClipSpeed, barIndex, setClipFx, setEmphasis, setMusicTriggers,
   addSfx, detectHitMs, onBeat, placeSfx, removeSfx, sfxKey, updateSfx, SFX_MESSAGE, type NewSound, type SfxResult,
@@ -57,6 +57,7 @@ import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
 import { useEmojiFont, useFonts, useTemplateFont } from "../../lib/use-template-font";
+import { CaptionTimingPanel } from "./caption-timing-panel";
 import { TitlesPanel } from "./titles-panel";
 import { WordLookPanel } from "./word-look-panel";
 import { StylePanel } from "./style-panel";
@@ -149,6 +150,8 @@ function fmt(ms: number): string {
 }
 
 /** Derived data that depends on a valid project; a broken document shows a message instead of crashing the page. */
+/** The titles as the timeline draws them: inside the video, under their own text. */
+const titleSpansOf = (titles: Project["titles"], total: number) => (titles ?? []).filter((t) => t.start < total).map((t) => ({ id: t.id, text: t.text, start: t.start, end: Math.min(total, t.start + t.duration) }));
 function derive(project: Project | undefined, options: ReturnType<typeof captionOptionsOf>): { segments: readonly Segment[]; captions: readonly Caption[]; timeMap: ReturnType<typeof createTimeMap> | null; error: string } {
   if (!project || project.sequence.length === 0) return { segments: NO_SEGMENTS, captions: NO_CAPTIONS, timeMap: null, error: "" };
   try {
@@ -1737,6 +1740,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 <TitlesPanel project={history.present} disabled={!!raw || !!previewing} durationMs={createTimeMap(history.present).duration}
                   playheadMs={player.at} seek={(ms) => void player.seek(ms)} suggestion={history.present.publish?.title ?? ""} apply={applyLook} />
               </section>
+              <section aria-label="Caption timing" data-tab="captions">
+                <h2>Caption timing</h2>
+                <CaptionTimingPanel project={history.present} captions={raw || previewing ? NO_CAPTIONS : derived.captions} options={options} playheadMs={player.timelineMs} disabled={!!raw || !!previewing} apply={applyLook} />
+              </section>
               <section aria-label="Picked words" data-tab="captions">
                 <h2>Picked words</h2>
                 <WordLookPanel project={history.present} tokenIds={markTargets} disabled={!!raw || !!previewing} apply={applyLook} />
@@ -1829,7 +1836,10 @@ export function Editor({ projectId, transcribed, durations, request, name, media
           </span>
         </div>
         {history && !raw && derived.timeMap && shownProject && (
-          <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs} selected={selectedClip} disabled={!!previewing} zoom={zoom}
+          <Timeline broll={overlayList.map((s) => ({ id: s.id, start: s.start, end: s.end, name: videos.find((v) => v.id === s.assetId)?.filename ?? "B-roll" }))} beats={beats ?? []} snapBeats={snapBeats} ratio={ratio} project={shownProject} timeMap={derived.timeMap} captions={derived.captions} playheadMs={player.timelineMs}
+            captionEdge={(id, edge, toMs) => { if (history) applyLook(setCaptionEdge(history.present, id, edge, toMs, options)); }}
+            titles={titleSpansOf(shownProject.titles, derived.timeMap.duration)}
+            titleTime={(id, start, duration) => { if (history) applyLook(updateTitle(history.present, id, { start, duration }).project); }} selected={selectedClip} disabled={!!previewing} zoom={zoom}
             sfx={sfx.placed.map((x) => ({ id: x.sfx.id, at: x.atMs, hitMs: x.sfx.hitMs, name: x.sfx.builtin ? SFX_NAME[x.sfx.builtin] : musicFiles.find((f) => f.id === x.sfx.assetId)?.filename ?? "Sound" }))}
             music={shownProject.music ? { name: musicFiles.find((f) => f.id === shownProject.music!.assetId)?.filename ?? "Music", durationMs: shownProject.music.loop ? null : (() => { const d = musicFiles.find((f) => f.id === shownProject.music!.assetId)?.durationMs ?? null; return d === null ? null : Math.max(0, d - (shownProject.music!.startMs ?? 0)); })(), blocks: duckBlocks, duckOn: shownProject.music.duck.on, gainDb: shownProject.music.gainDb } : null}
             select={(id) => { setTrimLine(null); setClipPick(id); }} seek={(ms) => void player.seek(ms)} trim={trimEdge} step={stepEdge} reorder={moveClip} touch={phone} waves={waves} />

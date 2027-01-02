@@ -2,7 +2,7 @@
 // The lanes of SPEC 13.1 that are pictures of the whole project: time ruler, sections, captions, voice.
 // They place themselves with the same `at` function as every other lane, and are memoised so that the moving
 // playhead does not redraw them.
-import { memo } from "react";
+import { memo, useState } from "react";
 import { segmentSource, type Caption, type Segment } from "@reelwright/core";
 import { rulerText, rulerTicks } from "../../lib/timeline";
 import type { Wave } from "../../lib/waveform";
@@ -13,6 +13,8 @@ export interface Place {
   span: (start: number, end: number) => { left: string; width: string };
   px: (ms: number) => number;
   width: number;
+  /** The time drawn at `x` px: the reverse of `px`. */
+  ms: (x: number) => number;
   /** The CSS width of every lane: the strip's own. */
   lane: string;
 }
@@ -34,11 +36,87 @@ export const SectionLane = memo(function SectionLane({ runs, at, seek }: { runs:
   );
 });
 
-export const CaptionLane = memo(function CaptionLane({ captions, at, seek }: { captions: readonly Caption[]; at: Place; seek: (ms: number) => void }) {
+/** A bar being dragged: by how many px, and which end of it (or all of it). */
+export interface BarDrag { key: string; part: "start" | "end" | "move"; x0: number; dx: number }
+
+/** Pointer handlers for dragging one part of one bar. Nothing changes until the pointer is let go. */
+export function useBarDrag(done: (d: BarDrag) => void) {
+  const [drag, setDrag] = useState<BarDrag | null>(null);
+  const on = (key: string, part: BarDrag["part"]) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      setDrag({ key, part, x0: e.clientX, dx: 0 });
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => { const x = e.clientX; setDrag((d) => (d && d.key === key && d.part === part ? { ...d, dx: x - d.x0 } : d)); },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (!drag || drag.key !== key || drag.part !== part) return;
+      const dx = e.clientX - drag.x0;
+      setDrag(null);
+      if (Math.abs(dx) >= 2) done({ ...drag, dx });
+    },
+    // The browser took the pointer for itself: nothing moves.
+    onPointerCancel: () => setDrag(null),
+  });
+  return { drag, on };
+}
+
+/** A time moved by `dx` px across the lanes. */
+export const moved = (at: Place, ms: number, dx: number): number => Math.max(0, Math.round(at.ms(at.px(ms) + dx)));
+
+export const CaptionLane = memo(function CaptionLane({ captions, at, seek, edge }: { captions: readonly Caption[]; at: Place; seek: (ms: number) => void; edge?: ((firstTokenId: string, edge: "start" | "end", toMs: number) => void) | undefined }) {
+  const { drag, on } = useBarDrag((d) => {
+    const c = captions.find((x) => `${x.clipId}:${x.firstTokenId}` === d.key);
+    if (c && d.part !== "move") edge?.(c.firstTokenId, d.part, moved(at, c[d.part], d.dx));
+  });
   return (
     <div className="tl-captions" style={{ width: at.lane }} data-testid="caption-lane" role="group" aria-label="Captions lane">
       {/* Not tab stops: a long video has thousands, and every caption is already reachable through the script. */}
-      {captions.map((c) => <button key={`${c.clipId}:${c.firstTokenId}`} tabIndex={-1} className="tl-caption" style={at.span(c.start, c.end)} title={c.text} aria-label={`Caption: ${c.text}`} onClick={() => seek(c.start)}>{c.text}</button>)}
+      {/* The edge handles are for a pointer; the "Caption timing" panel does the same from the keyboard and on a phone. */}
+      {captions.map((c) => {
+        const key = `${c.clipId}:${c.firstTokenId}`;
+        const mine = drag?.key === key ? drag : null;
+        const start = mine?.part === "start" ? Math.min(moved(at, c.start, mine.dx), c.end) : c.start;
+        const end = mine?.part === "end" ? Math.max(moved(at, c.end, mine.dx), c.start) : c.end;
+        return (
+          <span key={key}>
+            <button tabIndex={-1} className="tl-caption" data-moved={c.auto ? "true" : undefined} style={at.span(start, end)} title={c.text} aria-label={`Caption: ${c.text}`} onClick={() => seek(c.start)}>{c.text}</button>
+            {edge && (["start", "end"] as const).map((part) => <span key={part} className="tl-edge" data-edge={part} aria-hidden="true" style={{ left: at.css(part === "start" ? start : end) }} {...on(key, part)} />)}
+          </span>
+        );
+      })}
+    </div>
+  );
+});
+
+export interface TitleBar { id: string; text: string; start: number; end: number }
+
+export const TitleLane = memo(function TitleLane({ titles, at, total, seek, change }: { titles: readonly TitleBar[]; at: Place; total: number; seek: (ms: number) => void; change: (id: string, start: number, duration: number) => void }) {
+  const shaped = (t: TitleBar, d: BarDrag | null) => {
+    if (!d || d.key !== t.id) return t;
+    if (d.part === "start") return { ...t, start: Math.min(moved(at, t.start, d.dx), t.end - 300) };
+    if (d.part === "end") return { ...t, end: Math.max(moved(at, t.end, d.dx), t.start + 300) };
+    const length = t.end - t.start;
+    const start = Math.max(0, Math.min(total - length, moved(at, t.start, d.dx)));
+    return { ...t, start, end: start + length };
+  };
+  const { drag, on } = useBarDrag((d) => {
+    const t = titles.find((x) => x.id === d.key);
+    if (!t) return;
+    const next = shaped(t, d);
+    change(t.id, Math.max(0, next.start), next.end - Math.max(0, next.start));
+  });
+  return (
+    <div className="tl-titles" style={{ width: at.lane }} data-testid="title-lane" role="group" aria-label="Titles lane">
+      {titles.map((raw) => {
+        const t = shaped(raw, drag);
+        return (
+          <span key={t.id}>
+            <button tabIndex={-1} className="tl-title" style={at.span(t.start, t.end)} title={t.text} aria-label={`Title: ${t.text}`} onClick={() => seek(t.start)} {...on(t.id, "move")}>{t.text}</button>
+            {(["start", "end"] as const).map((part) => <span key={part} className="tl-edge" data-edge={part} aria-hidden="true" style={{ left: at.css(t[part]) }} {...on(t.id, part)} />)}
+          </span>
+        );
+      })}
     </div>
   );
 });

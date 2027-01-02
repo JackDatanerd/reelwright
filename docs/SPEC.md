@@ -226,5 +226,10 @@ time and every editing tool works on it. The whole video is set aside unchanged 
 Clips are exported one at a time or all in a row from the open page; each keeps its own finished video,
 and removing a clip leaves its video. A Hook lab opening of a saved clip is applied with Use and then
 exported as the clip. Exports by an "Export all" that has not started stop if the page is closed.
+13.20 Titles and word looks (2027-01-02). The person can put up to 20 pieces of text on the picture,
+each with its own start, length, caption-style settings and place, for hook titles and labels. Any chosen
+words can have their own text colour, highlight, size, bold, italic and underline. Both are drawn by the
+caption renderer in preview and export. A title's time is a time in the finished video; cuts made later do
+not move it. Saved clips keep their own titles.
 13.17 Not planned. Payments, collaboration, graph editor, extra workspaces, translation,
 stabilisation, video enhancement, the Share button.

@@ -152,7 +152,7 @@ export function makeMeasure(t: Template): Measure {
   try { ctx = typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null; } catch { ctx = null; }
   if (ctx && typeof ctx.measureText === "function") {
     const c = ctx;
-    return (text, px) => { c.font = cssFont(t.font.family, t.font.weight, px); return c.measureText(text).width; };
+    return (text, px, weight) => { c.font = cssFont(t.font.family, weight ?? t.font.weight, px); return c.measureText(text).width; };
   }
   return (text, px) => [...text].length * px * 0.55;
 }

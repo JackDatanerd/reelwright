@@ -1,7 +1,7 @@
 import { chunkWords, resolveOptions, type CaptionOptions, type ChunkWord, type ResolvedCaptionOptions, type StartReason } from "./chunker";
 import { CoreError } from "./errors";
 import { createTimeMap, type TimeMap } from "./timemap";
-import type { Clip, Project, Token } from "./types";
+import type { Clip, Project, Token, WordLook } from "./types";
 
 // SPEC 5: captions are DERIVED runs of surviving words, never stored. Call deriveCaptions
 // whenever the project, the cuts, the flags or the template limits change.
@@ -15,6 +15,7 @@ export interface CaptionWord {
   end: number;
   /** Session 20: marked for emphasis. */
   emphasis?: true;
+  look?: WordLook;
 }
 
 export interface Caption {
@@ -126,7 +127,7 @@ export function deriveCaptions(p: Project, options?: CaptionOptions): Caption[] 
         firstTokenId: first.id,
         lastTokenId: last.id,
         tokenIds: tokens.slice(s.index, endIdx + 1).map((t) => t.id),
-        words: words.slice(s.index, endIdx + 1).map((w, i) => ({ tokenId: tokens[s.index + i]!.id, text: w.text, start: w.start, end: w.end, ...(tokens[s.index + i]!.emphasis ? { emphasis: true as const } : {}) })),
+        words: words.slice(s.index, endIdx + 1).map((w, i) => ({ tokenId: tokens[s.index + i]!.id, text: w.text, start: w.start, end: w.end, ...(tokens[s.index + i]!.emphasis ? { emphasis: true as const } : {}), ...(tokens[s.index + i]!.look ? { look: tokens[s.index + i]!.look } : {}) })),
         text: words.slice(s.index, endIdx + 1).map((w) => w.text).join(" "),
         startReason: s.reason,
         srcStart: first.start,

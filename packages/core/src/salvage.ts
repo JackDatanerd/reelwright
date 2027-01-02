@@ -5,13 +5,13 @@ import { BRAND_COLOR_KEYS, BRAND_LIMITS, parseBrand } from "./brand";
 import { MAX_OVERLAYS, overlayProblems } from "./broll";
 import {
   DOCUMENT_LIMITS, DOCUMENT_SCHEMA_VERSION, parseClip, parseDocument, parseMusic, parseOverlay, parsePublish, parseSavedClip, parseSfx, parseTimeline,
-  parseToken, scrub, serializeDocument, unknownFields, upgradeDocument,
-} from "./document";
+  parseToken, scrub, serializeDocument, unknownFields, upgradeDocument, parseTitles } from "./document";
 import { PUBLISH_LIMITS } from "./publish";
 import { MAX_SFX, sfxProblems } from "./sfx";
 import { SAVED_LIMITS } from "./saved";
+import { TITLE_LIMITS } from "./titles";
 import { cutUnits } from "./text";
-import type { Brand, Clip, Overlay, Project, Publish, SavedClip, Sfx, Token } from "./types";
+import type { Brand, Clip, Overlay, Project, Publish, SavedClip, Sfx, Token, Title } from "./types";
 import { clipProblems } from "./validate";
 
 export interface Salvage {
@@ -26,7 +26,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 // Every setting a word or a line may carry. Typed, so that a new field cannot be left off and dropped by a repair.
 const WORD_EXTRAS = Object.keys({
-  conf: true, speaker: true, pin: true, break: true, captionHidden: true, hold: true, estimated: true, emphasis: true, joined: true,
+  conf: true, speaker: true, pin: true, break: true, captionHidden: true, hold: true, estimated: true, emphasis: true, joined: true, look: true,
 } satisfies Record<Exclude<keyof Token, "id" | "assetId" | "kind" | "start" | "end" | "text">, true>);
 const CLIP_EXTRAS = Object.keys({
   label: true, tightened: true, cutAt: true, speed: true, fx: true, spanStart: true, spanEnd: true, reframe: true, wholePicture: true, reframeAt: true, followed: true,
@@ -305,6 +305,17 @@ function salvage(raw: unknown): Salvage | null {
     if (isRecord(p.audio) && typeof p.audio.loudness === "boolean" && typeof p.audio.denoise === "boolean") project.audio = { loudness: p.audio.loudness, denoise: p.audio.denoise };
     else lost.push("the sound settings");
   }
+  let badTitles = 0;
+  const titles: Title[] = [];
+  list(p.titles).forEach((value) => {
+    const t = parseTitles([value], "titles");
+    if (typeof t === "string" || titles.length >= TITLE_LIMITS.max) badTitles++;
+    else titles.push(t[0]!);
+  });
+  if (titles.length) project.titles = titles;
+  if (badTitles) lost.push(many(badTitles, "title"));
+  else if (p.titles != null && !Array.isArray(p.titles)) lost.push("the titles");
+
   // Saved clips, one by one. A damaged one costs only itself; the whole video's waiting timeline likewise.
   if (p.saved !== undefined) {
     const raw = isRecord(p.saved) ? p.saved : {};

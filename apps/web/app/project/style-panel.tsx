@@ -14,6 +14,8 @@ interface Props {
   shown: Template;
   disabled: boolean;
   choose(next: CaptionStyleSetting, merge?: HistoryMerge): void;
+  /** This styles a title on screen: there is no spoken word, and "Word by word" means nothing. */
+  title?: string | undefined;
 }
 
 const CATEGORY_LABEL: Record<FontCategory, string> = { sans: "Clean", display: "Bold and titles", serif: "Serif", hand: "Handwritten", mono: "Typewriter" };
@@ -25,10 +27,12 @@ const ALIGN_LABEL = { left: "Align left", center: "Align centre", right: "Align 
 const rgb = (c: string): string => c.slice(0, 7);
 const opacityOf = (c: string): number => (c.length === 9 ? Math.round((parseInt(c.slice(7), 16) / 255) * 100) : 100);
 
-export function StylePanel({ style, shown, disabled, choose }: Props) {
+export function StylePanel({ style, shown, disabled, choose, title }: Props) {
+  // Two of these can be on the page at once, so their fields are named apart.
+  const id = title === undefined ? "sty" : `title-${title}`;
   const custom = normalizeCaptionStyle(style).custom ?? {};
   /** A drag of a slider or a colour well is one undo step, not hundreds. */
-  const set = (change: Change) => choose(withCustom(style, change), { key: `caption-${Object.keys(change).join("-")}`, at: Date.now() });
+  const set = (change: Change) => choose(withCustom(style, change), { key: `${id}-${Object.keys(change).join("-")}`, at: Date.now() });
   const family = FONT_FAMILIES.find((f) => f.id === shown.font.family)!;
   const weight = fontFileFor(shown.font.family, shown.font.weight).weight;
   const heaviest = family.weights[family.weights.length - 1]!;
@@ -40,8 +44,8 @@ export function StylePanel({ style, shown, disabled, choose }: Props) {
     if (rule.kind !== "number") return null;
     return (
       <div className="field">
-        <label htmlFor={`sty-${key}`}>{label} <span className="muted">{Math.round(value * 100) / 100}{unit}</span></label>
-        <input id={`sty-${key}`} type="range" min={rule.range[0]} max={rule.range[1]} step={step} value={value} disabled={disabled} onChange={(e) => set({ [key]: Number(e.currentTarget.value) })} />
+        <label htmlFor={`${id}-${key}`}>{label} <span className="muted">{Math.round(value * 100) / 100}{unit}</span></label>
+        <input id={`${id}-${key}`} type="range" min={rule.range[0]} max={rule.range[1]} step={step} value={value} disabled={disabled} onChange={(e) => set({ [key]: Number(e.currentTarget.value) })} />
       </div>
     );
   };
@@ -56,8 +60,8 @@ export function StylePanel({ style, shown, disabled, choose }: Props) {
   );
   const pick = <T extends string>(key: CustomKey, label: string, value: T, of: readonly T[], names: Record<T, string>) => (
     <div className="field">
-      <label htmlFor={`sty-${key}`}>{label}</label>
-      <select id={`sty-${key}`} value={value} disabled={disabled} onChange={(e) => set({ [key]: e.currentTarget.value })}>
+      <label htmlFor={`${id}-${key}`}>{label}</label>
+      <select id={`${id}-${key}`} value={value} disabled={disabled} onChange={(e) => set({ [key]: e.currentTarget.value })}>
         {of.map((v) => <option key={v} value={v}>{names[v]}</option>)}
       </select>
     </div>
@@ -68,8 +72,8 @@ export function StylePanel({ style, shown, disabled, choose }: Props) {
       <details open>
         <summary>Font and text</summary>
         <div className="field">
-          <label htmlFor="sty-font">Font</label>
-          <select id="sty-font" value={shown.font.family} disabled={disabled} onChange={(e) => set({ font: e.currentTarget.value as FontFamilyId })}>
+          <label htmlFor={`${id}-font`}>Font</label>
+          <select id={`${id}-font`} value={shown.font.family} disabled={disabled} onChange={(e) => set({ font: e.currentTarget.value as FontFamilyId })}>
             {(Object.keys(CATEGORY_LABEL) as FontCategory[]).map((c) => (
               <optgroup key={c} label={CATEGORY_LABEL[c]}>
                 {FONT_FAMILIES.filter((f) => FONT_CATEGORY[f.id] === c).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -80,8 +84,8 @@ export function StylePanel({ style, shown, disabled, choose }: Props) {
         <FontGallery chosen={shown.font.family} disabled={disabled} onPick={(font) => set({ font })} />
         {family.weights.length > 1 && (
           <div className="field">
-            <label htmlFor="sty-weight">Thickness</label>
-            <select id="sty-weight" value={weight} disabled={disabled} onChange={(e) => set({ weight: Number(e.currentTarget.value) })}>
+            <label htmlFor={`${id}-weight`}>Thickness</label>
+            <select id={`${id}-weight`} value={weight} disabled={disabled} onChange={(e) => set({ weight: Number(e.currentTarget.value) })}>
               {family.weights.map((w) => <option key={w} value={w}>{WEIGHT_LABEL[w] ?? w}</option>)}
             </select>
           </div>
@@ -104,7 +108,7 @@ export function StylePanel({ style, shown, disabled, choose }: Props) {
         <summary>Colours and outline</summary>
         <div className="row">
           {colour("textColor", "Text", shown.fill)}
-          {shown.emphasis?.fill && colour("markColor", "Marked words", shown.emphasis.fill)}
+          {title === undefined && shown.emphasis?.fill && colour("markColor", "Marked words", shown.emphasis.fill)}
           {colour("strokeColor", "Outline", shown.stroke)}
         </div>
         {slider("strokeWidth", "Outline thickness", shown.strokePx)}
@@ -135,8 +139,8 @@ export function StylePanel({ style, shown, disabled, choose }: Props) {
 
       <details>
         <summary>Movement</summary>
-        {pick("wordStyle", "The word being spoken", shown.activeWord.mode, ACTIVE_WORD_MODES, WORD_LABEL)}
-        {pick("animation", "How a caption appears", shown.animation.kind, ANIMATION_KINDS, ANIMATION_LABEL)}
+        {title === undefined && pick("wordStyle", "The word being spoken", shown.activeWord.mode, ACTIVE_WORD_MODES, WORD_LABEL)}
+        {pick("animation", title === undefined ? "How a caption appears" : "How it appears", shown.animation.kind, title === undefined ? ANIMATION_KINDS : ANIMATION_KINDS.filter((k) => k !== "reveal"), ANIMATION_LABEL)}
         {shown.animation.kind !== "none" && shown.animation.kind !== "reveal" && slider("animationMs", "Entrance length", shown.animation.durationMs, 10, " ms")}
       </details>
 

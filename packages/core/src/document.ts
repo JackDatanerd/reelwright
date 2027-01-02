@@ -8,12 +8,14 @@ import { BUILTIN_SFX, LICENCE_MAX, MAX_SFX, cleanLicence, isBuiltinSfx } from ".
 import { parseBrand, isDamagedLogo } from "./brand";
 import { SAVED_LIMITS, fitSaved, isSavedId, savedAssetIds } from "./saved";
 import { PUBLISH_LIMITS, parseHashtags } from "./publish";
+import { TITLE_LIMITS } from "./titles";
+import { normalizeWordLook } from "./word-look";
 import { speedProblem, type SpeedKey } from "./speed";
 import { copyKey, keysProblem, type ReframeKey } from "./reframe";
 import { validateProject } from "./validate";
 import { TEMPO_CHOICES, type TempoChoice } from "./beats";
 import { MAX_SPEAKER_CHARS, MAX_WORD_CHARS } from "./tokens";
-import type { SavedClip, SavedClips, Timeline, AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, MusicSettings, Project, Publish, PublishCover, Token, Overlay, Sfx } from "./types";
+import type { SavedClip, SavedClips, Timeline, AudioSettings, Brand, BrandColors, BrandEndCard, Clip, ClipFx, MusicSettings, Project, Publish, PublishCover, Token, Overlay, Sfx, Title, WordLook } from "./types";
 
 // The saved form of a project (Session 5). One JSON object per project, written by the owner's
 // browser through the API with an optimistic version check, so it must be parsed as UNTRUSTED input:
@@ -95,6 +97,11 @@ export function parseToken(raw: unknown, i: number): Token | string {
     if (v === undefined) continue;
     if (typeof v !== "boolean") return `tokens[${i}].${flag} is invalid`;
     if (v) t[flag] = true;
+  }
+  if (kind === "word" && raw.look !== undefined) {
+    if (!isRecord(raw.look)) return `tokens[${i}].look is invalid`;
+    const own = normalizeWordLook(raw.look);
+    if (own) t.look = own;
   }
   return t;
 }
@@ -295,8 +302,8 @@ export function scrub(v: unknown, depth: number): unknown {
 // A field added to one of these types must be added to its list here, or the build fails.
 type Keys<T> = Record<keyof Required<T>, true>;
 type Part<K extends keyof Project> = NonNullable<Project[K]>;
-const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true, saved: true };
-const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true };
+const PROJECT_KEYS: Keys<Project> = { tokens: true, sequence: true, music: true, captionStyle: true, version: true, audio: true, overlays: true, sfx: true, publish: true, brand: true, excluded: true, saved: true, titles: true };
+const TOKEN_KEYS: Keys<Token> = { id: true, assetId: true, kind: true, start: true, end: true, text: true, conf: true, emphasis: true, break: true, joined: true, pin: true, captionHidden: true, estimated: true, hold: true, speaker: true, look: true };
 // Fields that no longer mean anything. A page still sending one is old, not new: drop it without a word.
 const RETIRED_TOKEN_KEYS = { timingFlag: true };
 const CLIP_KEYS: Keys<Clip> = { id: true, assetId: true, firstTokenId: true, lastTokenId: true, removed: true, tightened: true, spanStart: true, spanEnd: true, cutAt: true, label: true, reframe: true, wholePicture: true, reframeAt: true, followed: true, speed: true, fx: true };
@@ -316,7 +323,9 @@ const ANCHOR_KEYS: Record<EachKey<Sfx["anchor"]>, true> = { on: true, clipId: tr
 const PUBLISH_KEYS: Keys<Publish> = { title: true, caption: true, hashtags: true, cover: true, coverTitle: true };
 const COVER_KEYS: Keys<PublishCover> = { clipId: true, assetId: true, srcMs: true, card: true };
 const SAVED_KEYS: Keys<SavedClips> = { clips: true, open: true, main: true };
-const TIMELINE_KEYS: Keys<Timeline> = { sequence: true, overlays: true, sfx: true, publish: true };
+const TIMELINE_KEYS: Keys<Timeline> = { sequence: true, overlays: true, sfx: true, publish: true, titles: true };
+const TITLE_KEYS: Keys<Title> = { id: true, text: true, start: true, duration: true, style: true };
+const LOOK_KEYS: Keys<WordLook> = { color: true, bg: true, scale: true, bold: true, italic: true, underline: true };
 const SAVED_CLIP_KEYS: Keys<SavedClip> = { ...TIMELINE_KEYS, id: true, name: true };
 const BRAND_KEYS: Keys<Brand> = { colors: true, font: true, logo: true, endCard: true };
 const COLOR_KEYS: Keys<BrandColors> = { text: true, accent: true, outline: true, panel: true };
@@ -352,6 +361,7 @@ export function unknownFields(raw: unknown): string[] {
   each(p.tokens, (raw) => {
     const t = look(raw, { ...TOKEN_KEYS, ...RETIRED_TOKEN_KEYS }, "tokens.");
     choice(t.kind, ["word", "gap"], "tokens.kind");
+    look(t.look, LOOK_KEYS, "tokens.look.");
     choice(t.break, ["force", "forbid"], "tokens.break");
   });
   const music = look(p.music, MUSIC_KEYS, "music.");
@@ -388,6 +398,7 @@ export function unknownFields(raw: unknown): string[] {
       choice(look(x.anchor, ANCHOR_KEYS, "sfx.anchor.").on, ["cut", "beat", "start"], "sfx.anchor.on");
     });
     look(look(t.publish, PUBLISH_KEYS, "publish.").cover, COVER_KEYS, "publish.cover.");
+    each(t.titles, (raw) => look(raw, TITLE_KEYS, "titles."));
   };
   timeline(p);
   const saved = look(p.saved, SAVED_KEYS, "saved.");
@@ -434,6 +445,24 @@ export function parseTimeline(raw: unknown, name: string): Timeline | string {
     const publish = parsePublish(raw.publish);
     if (typeof publish === "string") return `${name}.${publish}`;
     out.publish = publish;
+  }
+  if (raw.titles !== undefined) {
+    const titles = parseTitles(raw.titles, `${name}.titles`);
+    if (typeof titles === "string") return titles;
+    if (titles.length) out.titles = titles;
+  }
+  return out;
+}
+
+export function parseTitles(raw: unknown, name: string): Title[] | string {
+  if (!Array.isArray(raw) || raw.length > TITLE_LIMITS.max) return `${name} are invalid or too many`;
+  const out: Title[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const t: unknown = raw[i];
+    if (!isRecord(t) || !isId(t.id) || typeof t.text !== "string" || [...t.text].length > TITLE_LIMITS.maxText || !isMs(t.start) || !isMs(t.duration) || t.duration < TITLE_LIMITS.minMs || !isRecord(t.style)) return `${name}[${i}] is invalid`;
+    const style = JSON.stringify(t.style);
+    if (style.length > TITLE_LIMITS.maxStyleChars) return `${name}[${i}].style is too large`;
+    out.push({ id: t.id, text: t.text, start: t.start, duration: t.duration, style: JSON.parse(style) as Record<string, unknown> });
   }
   return out;
 }
@@ -523,6 +552,11 @@ export function parseDocument(raw: unknown, maxBytes: number = DOCUMENT_LIMITS.m
     const publish = parsePublish(p.publish);
     if (typeof publish === "string") return bad(publish);
     project.publish = publish;
+  }
+  if (p.titles !== undefined) {
+    const titles = parseTitles(p.titles, "titles");
+    if (typeof titles === "string") return bad(titles);
+    if (titles.length) project.titles = titles;
   }
   if (p.brand !== undefined) {
     const brand = parseBrand(p.brand);

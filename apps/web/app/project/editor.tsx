@@ -10,10 +10,10 @@ import {
   cutsOf, lateCuts, loopRange, nearestBeat, nudgeCut, seenBroll, setMusicBar, setMusicTiming, timelineBeats, type Cut, type LoopUnit, type SfxAnchor, OPENING_NAME, type OpeningKind,
   pacingReport, PACING_LIMITS, pathAt, preflight, suggestCleanup, segmentSource,
   brandedStyle, endCardMs, setBrand, type BrandChange, EDIT_TOO_BIG,
-  beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice, STEP_TOO_BIG, type HistoryMerge } from "@reelwright/core";
+  beatSync, summarize, scaleBeats, setMusicTempo, type TempoChoice, STEP_TOO_BIG, type HistoryMerge, titleSpans, titleStyle } from "@reelwright/core";
 import {
   CASE_MODES, PUNCTUATION_MODES, TEMPLATES, ACCENT_SWATCHES, MAX_WORDS_CHOICES, captionOptionsOf, withActiveColor, withMaxWords, normalizeCaptionStyle, resolveTemplate, sameStyle, templateById, withCase, withPunctuation, withTemplate,
-  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor, looksSame } from "@reelwright/templates";
+  ZONES, styleForRatio, withBox, zoneById, type CaptionBox, type CaptionStyleSetting, type CaseMode, type PunctuationMode, type ZoneId, hasEmoji, placementFor, looksSame, resolveTitle } from "@reelwright/templates";
 import { worstBlock } from "@reelwright/renderer";
 import { api, explain, ApiError } from "../../lib/api";
 import { LOAD_TEXT, LoadProblem, RESTORE_TEXT, createSaver, goneText, mergeTranscript, readDocument, type SaveState } from "../../lib/editor";
@@ -56,7 +56,9 @@ import { ReframePanel, type AutoState } from "./reframe-panel";
 import { DraftCard } from "./draft-card";
 import { findFaces, liveDeps } from "../../lib/faces";
 import { REFRAME_TEXT, xOfPercent } from "../../lib/reframe";
-import { useEmojiFont, useTemplateFont } from "../../lib/use-template-font";
+import { useEmojiFont, useFonts, useTemplateFont } from "../../lib/use-template-font";
+import { TitlesPanel } from "./titles-panel";
+import { WordLookPanel } from "./word-look-panel";
 import { StylePanel } from "./style-panel";
 import { projectMissingLetters } from "../../lib/letters";
 import { BOX_TEXT, boxKey, fixForZone, holdBox, widestBox, makeMeasure, nudgeBox, ownBox, touchesZone, type Dir } from "../../lib/caption-box";
@@ -353,7 +355,13 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const font = useTemplateFont(baseTemplate);
   // Any text in the project can carry emoji (captions, hooks, cover, end card). The face is big, so it loads only then.
   const emojiNeeded = useMemo(() => hasEmoji(JSON.stringify(project ?? null)), [project]);
-  const fontEpoch = font.epoch + useEmojiFont(emojiNeeded);
+  // Titles on screen, and the extra faces they and bold words need.
+  const looks = useMemo(() => {
+    const titles = (project?.titles ?? []).map((t) => ({ t, template: resolveTitle(titleStyle(t, { ...styled(project!.captionStyle) })) }));
+    const bold = project?.tokens.some((t) => t.look?.bold) ? [{ ...baseTemplate, font: { ...baseTemplate.font, weight: 900 } }] : [];
+    return { titles, faces: [...titles.map((x) => x.template), ...bold] };
+  }, [project?.titles, project?.tokens, project?.captionStyle, baseTemplate, styled]); // eslint-disable-line react-hooks/exhaustive-deps
+  const fontEpoch = font.epoch + useFonts(looks.faces) + useEmojiFont(emojiNeeded);
   // "Listen" plays the project as it would be with one suggestion applied. Nothing is changed or saved.
   const [preview, setPreview] = useState<{ id: string; of: Project; project: Project } | null>(null);
   const previewing = preview && preview.of === project ? preview : null;
@@ -372,7 +380,11 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   // B-roll (Session 21): where each piece shows, and the same joined up as the export plan carries it.
   const overlayList = useMemo(() => (shownProject && !raw && derived.timeMap ? overlaySpans(shownProject, derived.timeMap) : []), [shownProject, raw, derived.timeMap]);
   const broll = useMemo(() => (shownProject && !raw && derived.timeMap ? brollSpans(shownProject, derived.timeMap) : []), [shownProject, raw, derived.timeMap]);
-  const player = usePlayer({
+  const titleSheets = useMemo(() => {
+    const total = project ? createTimeMap(project).duration : 0;
+    return looks.titles.flatMap(({ t, template }) => titleSpans([t], total).map((span) => ({ start: span.start, end: span.end, words: span.words, template })));
+  }, [project, looks]);
+  const player = usePlayer({ titles: titleSheets,
     broll,
     fx: spans,
     reframeOf,
@@ -627,6 +639,12 @@ export function Editor({ projectId, transcribed, durations, request, name, media
   const chooseStyle = useCallback((next: CaptionStyleSetting, merge?: HistoryMerge) => {
     setNote("");
     setHistory((h) => (!h || sameStyle(h.present.captionStyle, next) ? h : commit(h, setCaptionStyle(h.present, { ...next }), merge)));
+  }, []);
+
+  /** An edit to titles or to words' looks: one undo step, or one per drag. */
+  const applyLook = useCallback((next: Project, merge?: HistoryMerge) => {
+    setNote("");
+    setHistory((h) => (!h || next === h.present ? h : commit(h, { ...next, version: h.present.version + 1 }, merge)));
   }, []);
 
   // Session 16: caption box and safe zones. The box is a STYLE override (one undo step); zones are only a view.
@@ -1712,6 +1730,15 @@ export function Editor({ projectId, transcribed, durations, request, name, media
                 )}
                 <p className="muted">A template changes how captions look and how long they may be. It never changes your words or the breaks you set.</p>
                 <StylePanel style={history.present.captionStyle} shown={template} disabled={!!raw || !!previewing} choose={chooseStyle} />
+              </section>
+              <section aria-label="Titles" data-tab="captions">
+                <h2>Titles on screen</h2>
+                <TitlesPanel project={history.present} disabled={!!raw || !!previewing} durationMs={createTimeMap(history.present).duration}
+                  playheadMs={player.at} seek={(ms) => void player.seek(ms)} suggestion={history.present.publish?.title ?? ""} apply={applyLook} />
+              </section>
+              <section aria-label="Picked words" data-tab="captions">
+                <h2>Picked words</h2>
+                <WordLookPanel project={history.present} tokenIds={markTargets} disabled={!!raw || !!previewing} apply={applyLook} />
               </section>
               <section aria-label="Keywords" data-tab="captions">
                 <h2>Keywords</h2>

@@ -5,8 +5,9 @@ import { chromium } from "@playwright/test";
 import { createCanvas } from "@napi-rs/canvas";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, TEMPLATES, extFamily, extFile } from "@reelwright/templates";
+import { DEFAULT_TITLE_STYLE, EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, TEMPLATES, extFamily, extFile, resolveTitle } from "@reelwright/templates";
 import { drawFrame, registerFonts } from "../src/node";
+import { drawTitles } from "../src";
 
 // Does a real Chromium canvas draw the same caption pixels as the Node canvas the exporter uses?
 // The golden-frame test in apps/media-worker proves "export == the shared renderer in Node". This proves the other
@@ -220,5 +221,56 @@ describe("the comparison can fail (negative controls)", () => {
     const shifted = compare(first.rgba, fbox, await browserCrop({ templateId: "first-pop" }, 1000, { ...fbox, x: fbox.x + 2, y: fbox.y + 2 }));
     expect(shifted.mean > MEAN_LIMIT || shifted.bigFraction > BIG_LIMIT, `shifted 2px: mean ${shifted.mean.toFixed(1)}, ${(shifted.bigFraction * 100).toFixed(1)}%`).toBe(true);
     if (process.env.RW_VERBOSE) console.log(`control: other template mean ${other.mean.toFixed(1)} big ${(other.bigFraction * 100).toFixed(1)}%; shifted 2px mean ${shifted.mean.toFixed(1)} big ${(shifted.bigFraction * 100).toFixed(1)}%`);
+  }, 120_000);
+});
+
+describe("word looks and title line breaks look the same in the preview and the export", () => {
+  const words = [{ start: 0, end: 1600, words: [
+    { text: "Bold", start: 100, end: 500, look: { bold: true, color: "#ff5a1f" } },
+    { text: "big", start: 500, end: 900, look: { scale: 1.6, underline: true } },
+    { text: "slanted", start: 900, end: 1200, look: { italic: true, bg: "#7c3aed" }, newLine: true },
+    { text: "plain", start: 1200, end: 1600 },
+  ] }];
+  for (const templateId of ["subtitle", TEMPLATES[1]!.id]) {
+    it(templateId, async (ctx) => {
+      if (!page) { if (process.env.RW_REQUIRE_BROWSER) throw new Error(`browser-match needs Chromium: ${launchError}`); ctx.skip(); return; }
+      for (const ms of [600, 1300]) {
+        const node = drawFrame(words, { templateId }, ms);
+        const box = boxOf(node.rgba)!;
+        const px = await browserCrop({ templateId }, ms, box, words);
+        const r = compare(node.rgba, box, px);
+        console.log(`looks ${templateId} @${ms}ms mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}%`);
+        expect.soft(r.mean).toBeLessThan(MEAN_LIMIT);
+        expect.soft(r.bigFraction).toBeLessThan(BIG_LIMIT);
+        expect.soft(inkDelta(node.rgba, box, px)).toBeLessThanOrEqual(1);
+      }
+    }, 120_000);
+  }
+});
+
+describe("an on-screen title looks the same in the preview and the export", () => {
+  it("default style, two typed lines, over an empty frame", async (ctx) => {
+    if (!page) { if (process.env.RW_REQUIRE_BROWSER) throw new Error(`browser-match needs Chromium: ${launchError}`); ctx.skip(); return; }
+    const style = DEFAULT_TITLE_STYLE;
+    const words = [{ text: "Nobody" }, { text: "tells" }, { text: "you" }, { text: "this", newLine: true }];
+    const ms = 1500;
+    const canvas = createCanvas(W, H);
+    const g = canvas.getContext("2d");
+    drawTitles(g as never, [{ start: 0, end: 3000, words, template: resolveTitle(style) }], { width: W, height: H }, ms);
+    const node = g.getImageData(0, 0, W, H).data;
+    const box = boxOf(node)!;
+    const arr = await page.evaluate(({ style, words, ms, box, W, H }) => {
+      const RW = (globalThis as unknown as { RW: { drawTitles: Function; resolveTitle: Function; OUTPUT_SIZE: unknown } }).RW;
+      const c = document.createElement("canvas"); c.width = W; c.height = H;
+      const ctx = c.getContext("2d")!;
+      RW.drawTitles(ctx, [{ start: 0, end: 3000, words, template: RW.resolveTitle(style) }], RW.OUTPUT_SIZE, ms);
+      return Array.from(ctx.getImageData(box.x, box.y, box.w, box.h).data);
+    }, { style, words, ms, box, W, H });
+    const px = new Uint8ClampedArray(arr as number[]);
+    const r = compare(node, box, px);
+    console.log(`title @${ms}ms mean ${r.mean.toFixed(3)} >32: ${(r.bigFraction * 100).toFixed(3)}%`);
+    expect.soft(r.mean).toBeLessThan(MEAN_LIMIT);
+    expect.soft(r.bigFraction).toBeLessThan(BIG_LIMIT);
+    expect.soft(inkDelta(node, box, px)).toBeLessThanOrEqual(1);
   }, 120_000);
 });

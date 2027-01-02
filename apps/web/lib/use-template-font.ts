@@ -30,3 +30,18 @@ export function useEmojiFont(needed: boolean): number {
   }, [needed]);
   return epoch;
 }
+
+/** Loads every face these looks need (titles, bold words). `epoch` goes up as they become ready. */
+export function useFonts(templates: readonly Template[]): number {
+  const [epoch, setEpoch] = useState(0);
+  const wanted = [...new Set(templates.map((t) => `${t.font.family}/${t.font.weight}`))].sort().join();
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    for (const t of templates) void ensureTemplateFont(t).then((ok) => { if (live && ok) setEpoch((n) => n + 1); });
+    return () => { live = false; };
+    // The faces are named by `wanted`, not by the objects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted]);
+  return epoch;
+}

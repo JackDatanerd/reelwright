@@ -1,3 +1,6 @@
+import { TITLE_LIMITS, titleSpans, titleStyle, type TitleSpan } from "./titles";
+import { normalizeWordLook } from "./word-look";
+import type { WordLook } from "./types";
 import { MAX_OVERLAYS, brollSpans, type BrollSpan } from "./broll";
 import { deriveCaptions } from "./captions";
 import { RATIO_SIZE, framingKeys, ratioOfSize, type Ratio } from "./ratio";
@@ -57,7 +60,7 @@ export interface PlanSegment {
    */
   crop?: ReframeKey[];
 }
-export interface PlanCaptionWord { text: string; start: number; end: number; emphasis?: true }
+export interface PlanCaptionWord { text: string; start: number; end: number; emphasis?: true; look?: WordLook }
 export interface PlanCaption { start: number; end: number; words: PlanCaptionWord[] }
 
 export interface ExportPlan {
@@ -86,6 +89,8 @@ export interface ExportPlan {
   broll?: BrollSpan[];
   /** Session 23. Sound effects, mixed in after the music and before loudness (see sfx.ts). Absent = none. */
   sfx?: PlanSfx[];
+  /** Text on screen, drawn over the captions, each with its own style. Absent = none. */
+  titles?: TitleSpan[];
   /** Session 27. Shown after the last frame of the video; `durationMs` does not include it. Absent = none. */
   endCard?: EndCardSpec;
 }
@@ -168,11 +173,13 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
   const captions: PlanCaption[] = derived.map((c) => ({
     start: c.start,
     end: c.end,
-    words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.emphasis ? { emphasis: true as const } : {}) })),
+    words: c.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.emphasis ? { emphasis: true as const } : {}), ...(w.look ? { look: w.look } : {}) })),
   }));
   const { fx, broll, sfx, music } = planLayers(project, tm);
 
   const endCard = endCardSpec(project.brand);
+  const captionStyle = JSON.parse(JSON.stringify(brandedStyle(project))) as Record<string, unknown>;
+  const titles = titleSpans(project.titles, tm.duration).map((t) => ({ ...t, style: titleStyle(t, captionStyle) }));
 
   return {
     ok: true,
@@ -184,7 +191,8 @@ export function buildExportPlan(project: Project, captionOptions?: CaptionOption
       durationMs: tm.duration,
       segments,
       captions,
-      captionStyle: JSON.parse(JSON.stringify(brandedStyle(project))) as Record<string, unknown>,
+      captionStyle,
+      ...(titles.length ? { titles } : {}),
       audio: { ...audioSettings(project) },
       ...(fx.length ? { fx } : {}),
       ...(broll.length ? { broll } : {}),
@@ -201,6 +209,24 @@ const isMs = (v: unknown): v is number => typeof v === "number" && Number.isInte
 const isFade = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 50;
 
 export type ParsePlanResult = { ok: true; plan: ExportPlan } | { ok: false; reason: string };
+
+function parsePlanTitles(raw: unknown, total: number): TitleSpan[] | string {
+  if (!Array.isArray(raw) || raw.length > TITLE_LIMITS.max) return "titles are invalid";
+  const out: TitleSpan[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const t: unknown = raw[i];
+    if (!isRecord(t) || !isMs(t.start) || !isMs(t.end) || t.end <= t.start || t.end > total || !isRecord(t.style) || !Array.isArray(t.words) || t.words.length === 0 || t.words.length > TITLE_LIMITS.maxText) return `titles[${i}] is invalid`;
+    const words: TitleSpan["words"] = [];
+    for (const w of t.words as unknown[]) {
+      if (!isRecord(w) || typeof w.text !== "string" || [...w.text].length > 100) return `titles[${i}] has an invalid word`;
+      words.push({ text: w.text, ...(w.newLine === true ? { newLine: true as const } : {}) });
+    }
+    const style = JSON.stringify(t.style);
+    if (style.length > 2 * TITLE_LIMITS.maxStyleChars) return `titles[${i}].style is too large`;
+    out.push({ start: t.start, end: t.end, words, style: JSON.parse(style) as Record<string, unknown> });
+  }
+  return out;
+}
 
 /**
  * Check and rebuild a plan read back from storage. The container treats the plan as untrusted input too:
@@ -262,7 +288,8 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     for (let k = 0; k < c.words.length; k++) {
       const w: unknown = c.words[k];
       if (!isRecord(w) || typeof w.text !== "string" || [...w.text].length > 100 || !isMs(w.start) || !isMs(w.end) || w.end < w.start) return bad(`captions[${i}].words[${k}] is invalid`);
-      words.push({ text: w.text, start: w.start, end: w.end, ...(w.emphasis === true ? { emphasis: true as const } : {}) });
+      const look = normalizeWordLook(w.look);
+      words.push({ text: w.text, start: w.start, end: w.end, ...(w.emphasis === true ? { emphasis: true as const } : {}), ...(look ? { look } : {}) });
     }
     captions.push({ start: c.start, end: c.end, words });
     prevEnd = c.end;
@@ -271,6 +298,11 @@ export function parseExportPlan(input: unknown): ParsePlanResult {
     planVersion: 1, ...RATIO_SIZE[ratio], fps: EXPORT_FPS, durationMs: total, segments, captions,
     captionStyle: JSON.parse(JSON.stringify(input.captionStyle)) as Record<string, unknown>,
   };
+  if (input.titles !== undefined) {
+    const titles = parsePlanTitles(input.titles, total);
+    if (typeof titles === "string") return bad(titles);
+    plan.titles = titles;
+  }
   if (input.fx !== undefined) {
     const fx = parsePlanFx(input.fx, total);
     if (typeof fx === "string") return bad(fx);

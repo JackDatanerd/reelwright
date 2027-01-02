@@ -296,3 +296,25 @@ export function sameStyle(a: unknown, b: unknown): boolean {
   // normalizeCaptionStyle builds the setting in one fixed order, so equal settings are equal strings.
   return JSON.stringify(normalizeCaptionStyle(a)) === JSON.stringify(normalizeCaptionStyle(b));
 }
+
+/**
+ * A title on screen is drawn like a caption with a style of its own. It has no word being spoken and no marked words,
+ * and its words show as the person typed them unless they chose otherwise.
+ */
+export function resolveTitle(raw: unknown): Template {
+  const s = normalizeCaptionStyle(raw);
+  const t = resolveTemplate(raw);
+  t.activeWord.mode = "none";
+  t.emphasis = { fill: null, pop: false };
+  t.text = { case: s.case ?? "as_typed", punctuation: "keep" };
+  // "Word by word" follows speech, which a title has none of.
+  if (t.animation.kind === "reveal") t.animation.kind = "none";
+  return t;
+}
+
+/** What a new title starts as: large, white on a dark box, in the upper part of the picture. */
+export const DEFAULT_TITLE_STYLE: CaptionStyleSetting = {
+  templateId: DEFAULT_TEMPLATE_ID,
+  box: { cx: 0.5, cy: 0.18, w: 0.84 },
+  custom: { font: "montserrat", weight: 800, size: 76, textColor: "#ffffff", strokeWidth: 0, box: true, boxColor: "#000000", boxOpacity: 75, boxPadX: 32, boxPadY: 20, boxRadius: 24, animation: "pop", animationMs: 220 },
+};

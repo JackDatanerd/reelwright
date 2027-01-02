@@ -1,3 +1,19 @@
+# On-screen titles and single-word styling (caption editor, stage 2b) — SPEC 13.20
+
+Captions tab: a "Titles" panel (hook titles and free text, each with its own time, look and place) and a "Picked
+words" panel (colour, highlight, size, bold, italic, underline on chosen words).
+
+- `packages/core/src/titles.ts`, `word-look.ts`. `Project.titles` and the per-clip timelines; `Token.look`.
+- One renderer for preview and export (`drawTitles`, `RenderWord.look`). The export plan carries `titles`.
+- No migration. Deploy the media worker, API Worker and web app together.
+
+Limits: 20 titles, 200 characters each. A title sits at a time in the finished video, so later cuts do not move it.
+Opening a moment removes the titles of the timeline it replaces. Per-line styling is done by picking all its words.
+
+Not built yet: saved style presets, your own font uploads, dragging titles or caption times on the timeline.
+
+NOT verified: a real export on Cloudflare, Safari, dragging on the picture (titles are placed with controls).
+
 # Saved clips (repurposing, stage 4) — SPEC 13.19
 
 Moments can be saved as clips ("Save as clip", "Save all as clips"). A "Saved clips" list edits, renames, removes and

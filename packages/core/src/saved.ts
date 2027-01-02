@@ -27,7 +27,7 @@ export const SAVED_MESSAGE = {
 } as const;
 
 export function timelineOf(p: Project): Timeline {
-  return { sequence: p.sequence, ...(p.overlays ? { overlays: p.overlays } : {}), ...(p.sfx ? { sfx: p.sfx } : {}), ...(p.publish ? { publish: p.publish } : {}) };
+  return { sequence: p.sequence, ...(p.titles ? { titles: p.titles } : {}), ...(p.overlays ? { overlays: p.overlays } : {}), ...(p.sfx ? { sfx: p.sfx } : {}), ...(p.publish ? { publish: p.publish } : {}) };
 }
 
 export function withTimeline(p: Project, t: Timeline): Project {
@@ -35,6 +35,7 @@ export function withTimeline(p: Project, t: Timeline): Project {
   if (t.overlays?.length) next.overlays = t.overlays; else delete next.overlays;
   if (t.sfx?.length) next.sfx = t.sfx; else delete next.sfx;
   if (t.publish) next.publish = t.publish; else delete next.publish;
+  if (t.titles?.length) next.titles = t.titles; else delete next.titles;
   return next;
 }
 
@@ -78,7 +79,7 @@ export function fitTimeline(tokens: readonly Token[], index: ReadonlyMap<string,
     publish = rest;
   }
   if (!changed) return t;
-  return { sequence, ...(overlays.length ? { overlays } : {}), ...(sfx.length ? { sfx } : {}), ...(publish ? { publish } : {}) };
+  return { sequence, ...(t.titles ? { titles: t.titles } : {}), ...(overlays.length ? { overlays } : {}), ...(sfx.length ? { sfx } : {}), ...(publish ? { publish } : {}) };
 }
 
 const indexOf = (p: Project) => new Map(p.tokens.map((t, i) => [t.id, i]));
@@ -156,7 +157,7 @@ function withOwnIds(p: Project, t: Timeline): Timeline {
   const overlays = t.overlays?.map((o) => ({ ...o, clipId: line(o.clipId) }));
   const sfx = t.sfx?.map((s) => (s.anchor.on === "cut" ? { ...s, anchor: { ...s.anchor, clipId: line(s.anchor.clipId) } } : s));
   const publish = t.publish?.cover ? { ...t.publish, cover: { ...t.publish.cover, clipId: line(t.publish.cover.clipId) } } : t.publish;
-  return { sequence, ...(overlays ? { overlays } : {}), ...(sfx ? { sfx } : {}), ...(publish ? { publish } : {}) };
+  return { sequence, ...(t.titles ? { titles: t.titles } : {}), ...(overlays ? { overlays } : {}), ...(sfx ? { sfx } : {}), ...(publish ? { publish } : {}) };
 }
 
 function add(p: Project, entry: SavedClip): EditResult {

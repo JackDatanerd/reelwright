@@ -1,8 +1,8 @@
 import { createCanvas, loadImage, GlobalFonts, type Canvas } from "@napi-rs/canvas";
 import { join } from "node:path";
-import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, extFamily, extFile, resolveTemplate, type Template } from "@reelwright/templates";
+import { EMOJI_FONT, FALLBACK_FONTS, FONT_FILES, extFamily, extFile, resolveTemplate, resolveTitle, type Template } from "@reelwright/templates";
 import { OUTPUT_SIZE, type RenderCaption, type Size } from "./layout";
-import { drawCaption, paintKey, type Ctx2D } from "./draw";
+import { drawCaption, drawTitles, paintKey, titlesAt, titlesKey, type Ctx2D, type RenderTitle } from "./draw";
 import { drawEndCard, type EndCard, type EndCardCtx } from "./end-card";
 
 // Session 8: the Node side of the shared caption renderer. Export draws every frame with `drawCaption`, the very
@@ -41,6 +41,8 @@ export interface CaptionFrame {
 }
 
 export interface FrameOptions {
+  /** Text on screen, each with its stored style. */
+  titles?: ReadonlyArray<Omit<RenderTitle, "template"> & { style: unknown }>;
   captions: readonly (RenderCaption & { start: number; end: number })[];
   captionStyle: unknown;
   fps: number;
@@ -60,6 +62,7 @@ export function* captionFrames(o: FrameOptions): Generator<CaptionFrame> {
   const size = o.size ?? OUTPUT_SIZE;
   const { width, height } = size;
   const template: Template = resolveTemplate(o.captionStyle);
+  const titles: RenderTitle[] = (o.titles ?? []).map((t) => ({ start: t.start, end: t.end, words: t.words, template: resolveTitle(t.style) }));
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
   const blank = new Uint8ClampedArray(width * height * 4);
@@ -68,11 +71,12 @@ export function* captionFrames(o: FrameOptions): Generator<CaptionFrame> {
   for (let k = 0; k < o.frames; k++) {
     const timeMs = o.timeOf ? o.timeOf(k) : (k * 1000) / o.fps;
     const caption = captionAtTime(o.captions, timeMs);
-    const key = paintKey(caption, template, timeMs);
+    const key = `${paintKey(caption, template, timeMs)}\n${titlesKey(titles, timeMs)}`;
     if (key !== prevKey || k === 0) {
-      if (caption === null) prev = blank;
+      if (caption === null && titlesAt(titles, timeMs).length === 0) prev = blank;
       else {
-        drawCaption(ctx as unknown as Ctx2D, caption, size, template, timeMs);
+        drawCaption(ctx as unknown as Ctx2D, caption, size, template, timeMs); // clears the frame, also when there is no caption
+        drawTitles(ctx as unknown as Ctx2D, titles, size, timeMs);
         prev = ctx.getImageData(0, 0, width, height).data; // a fresh copy each call, so it can be kept
       }
       prevKey = key;

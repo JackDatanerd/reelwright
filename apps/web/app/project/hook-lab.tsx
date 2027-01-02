@@ -5,10 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { endCardSpec, firstVoiceMs,brandedStyle, 
   OPENING_KINDS, OPENING_NAME, RATIO_SIZE, brollAt, brollSpans, buildOpening, createTimeMap, deriveCaptions, framingKeys, openingEvents, openingLines,
   pathAt, placeSfx, segmentSource, suggestOpenings, summarize,
-  type Caption, type Check, type OpeningChoice, type OpeningKind, type OpeningResult, type OpeningSuggestion, type Project, type Ratio,
-} from "@reelwright/core";
-import { drawCaption, type Ctx2D } from "@reelwright/renderer";
-import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById, type Template } from "@reelwright/templates";
+  type Caption, type Check, type OpeningChoice, type OpeningKind, type OpeningResult, type OpeningSuggestion, type Project, type Ratio, titleSpans, titleStyle } from "@reelwright/core";
+import { drawCaption, drawTitles, type Ctx2D, type RenderTitle } from "@reelwright/renderer";
+import { captionOptionsOf, resolveTemplate, styleForRatio, zoneById, type Template, resolveTitle } from "@reelwright/templates";
 import { useFreshLinks } from "../../lib/use-fresh-links";
 import { api, ApiError } from "../../lib/api";
 import { explainExport, isListed, isLive, statusText, type ExportView } from "../../lib/exports";
@@ -103,7 +102,7 @@ function useMeasured(variants: ReadonlyArray<Variant | null>, ratio: Ratio): Rea
 }
 
 /** A still of the moment the first caption is up: the picture as framed, the caption, and what Reels covers. */
-function Still({ variant, template, fontEpoch, ratio }: { variant: Variant; template: Template; fontEpoch: number; ratio: Ratio }) {
+function Still({ variant, template, titles, fontEpoch, ratio }: { variant: Variant; template: Template; titles: readonly RenderTitle[]; fontEpoch: number; ratio: Ratio }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = RATIO_SIZE[ratio];
   const at = useMemo(() => {
@@ -143,8 +142,10 @@ function Still({ variant, template, fontEpoch, ratio }: { variant: Variant; temp
   }, [at.assetId, at.srcMs]);
   useEffect(() => {
     const ctx = canvas.current?.getContext?.("2d");
-    if (ctx) drawCaption(ctx as unknown as Ctx2D, at.caption, size, template, at.t);
-  }, [at, size, template, fontEpoch]);
+    if (!ctx) return;
+    drawCaption(ctx as unknown as Ctx2D, at.caption, size, template, at.t);
+    drawTitles(ctx as unknown as Ctx2D, titles, size, at.t, { settled: true });
+  }, [at, size, template, titles, fontEpoch]);
   const zone = ratio === "9:16" ? zoneById("reels") : undefined;
   const framing = picture ? stageFraming(at.keys, at.srcMs, picture.w, picture.h, size) : null;
   return (
@@ -221,6 +222,7 @@ function OpeningExport({ kind, item, kept, queued, savedVersion }: { kind: Openi
 export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, savedVersion, exports, onUse, onPreview, onClose, picks, setPicks }: HookLabProps) {
   const template = useMemo(() => resolveTemplate(brandedStyle(project, styleForRatio(project.captionStyle, ratio))), [project, ratio]);
   const options = useMemo(() => captionOptionsOf(template), [template]);
+  const titles = useMemo<RenderTitle[]>(() => titleSpans(project.titles, Number.MAX_SAFE_INTEGER).map((t) => ({ start: t.start, end: t.end, words: t.words, template: resolveTitle(titleStyle(t, { ...brandedStyle(project, project.captionStyle) })) })), [project]);
   const lines = useMemo(() => openingLines(project), [project]);
   const suggested = useMemo(() => suggestOpenings(project), [project]);
   const current = useMemo(() => variantOf(project, options, ratio), [project, options, ratio]);
@@ -314,7 +316,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
         <section className="hook-card" aria-label="Current opening">
           <h2>Current opening</h2>
           {current && <>
-            <Still variant={current} template={template} fontEpoch={fontEpoch} ratio={ratio} />
+            <Still variant={current} template={template} titles={titles} fontEpoch={fontEpoch} ratio={ratio} />
             <p className="hook-line">“{lines[0]?.text ?? ""}”</p>
             <Checklist checks={checksOf(current)} kind="current" />
           </>}
@@ -343,7 +345,7 @@ export function HookLab({ project, videos, beats, fontEpoch, ratio, saved, saved
             </div>
             {result && !result.ok && <p className="warn">{result.reason}</p>}
             {result?.ok && variant && <>
-              <Still variant={variant} template={template} fontEpoch={fontEpoch} ratio={ratio} />
+              <Still variant={variant} template={template} titles={titles} fontEpoch={fontEpoch} ratio={ratio} />
               <ol className="hook-events" aria-label="The first 3 seconds">
                 {openingEvents(variant.project, variant.captions).map((e, i) => <li key={i}><span className="hook-time">{secs(e.atMs)}</span> {e.text}</li>)}
               </ol>

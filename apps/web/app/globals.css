@@ -415,3 +415,10 @@ details.paste textarea { box-sizing: border-box; width: 100%; margin: var(--spac
 .swatches input.swatch { width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); background: none; }
 .fontgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); max-height: 240px; overflow-y: auto; margin-bottom: var(--space-2); }
 .fontgrid button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.titles .list > li { display: grid; gap: var(--space-2); }
+.title-pick { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.title-editor { display: grid; gap: var(--space-2); min-width: 0; }
+.title-editor textarea { width: 100%; }
+.title-time { display: grid; gap: 2px; font-size: var(--text-sm); }
+.title-time input { width: 6em; }

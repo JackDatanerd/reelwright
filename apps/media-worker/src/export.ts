@@ -328,7 +328,7 @@ export async function exportVideo(req: ExportRequest, storage: Storage, opts: { 
       const video = join(dir, `${name}.mp4`);
       const sound = join(dir, `${name}.wav`);
       await writeFile(graphPath, chunkFilterGraph(batch, shape));
-      const frames = captionFrames({ captions: plan.captions, captionStyle: plan.captionStyle, size: shape, fps: plan.fps, frames: count, timeOf: (k) => schedule.planTimeMs(first + k) });
+      const frames = captionFrames({ captions: plan.captions, captionStyle: plan.captionStyle, ...(plan.titles ? { titles: plan.titles } : {}), size: shape, fps: plan.fps, frames: count, timeOf: (k) => schedule.planTimeMs(first + k) });
       const r = await ffmpeg(chunkArgs(batch, graphPath, video, sound, { ...shape, frames: count }), deadline, log, frames);
       if (r.code !== 0) return failed(r.code);
       // FFmpeg also succeeds when a piece came out short, which would shift every later picture against its sound.

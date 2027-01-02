@@ -167,6 +167,7 @@ export function openMoment(p: Project, assetId: string, firstTokenId: string, la
   const clip: Clip = { ...kept, id: `moment-${n}`, assetId, firstTokenId, lastTokenId, removed: removed.filter((id) => inside.has(id)), ...(tightened.length ? { tightened } : {}) };
   const next: Project = { ...p, sequence: [clip], version: p.version + 1 };
   delete next.overlays;
+  delete next.titles; // placed in the time of what was on the timeline before
   const sfx = (p.sfx ?? []).filter((s) => s.anchor.on !== "cut");
   if (sfx.length) next.sfx = sfx; else delete next.sfx;
   if (next.publish?.cover) {

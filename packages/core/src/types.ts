@@ -33,6 +33,8 @@ export interface Token {
   captionHidden?: boolean;
   /** Session 20: marked for emphasis (highlight, pop on stress). Styling only. */
   emphasis?: boolean;
+  /** This word's own look in the captions. Styling only. */
+  look?: WordLook;
   /** A held gap (e.g. a silent shot) that silence removal must skip. */
   hold?: boolean;
   /** Timing was not measured from audio: a hand-added word, or a neighbour whose span was shared with one (SPEC 5). */
@@ -193,6 +195,8 @@ export interface Overlay {
 }
 
 export interface Project {
+  /** Text on screen over the timeline. */
+  titles?: Title[];
   /** Grouped by asset, in source-time order within each asset. */
   tokens: Token[];
   sequence: Clip[];
@@ -219,6 +223,7 @@ export interface Project {
 
 /** What differs between one video made from the project and another. */
 export interface Timeline {
+  titles?: Title[];
   sequence: Clip[];
   overlays?: Overlay[];
   sfx?: Sfx[];
@@ -246,4 +251,28 @@ export interface Brand {
 
 export function emptyProject(): Project {
   return { tokens: [], sequence: [], music: null, captionStyle: {}, version: 0 };
+}
+
+export interface WordLook {
+  /** "#rrggbb". */
+  color?: string;
+  /** A highlight behind the word, "#rrggbb". */
+  bg?: string;
+  /** Size beside the other words, 0.6 to 1.8. */
+  scale?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+}
+
+/** Text on screen (titles.ts). */
+export interface Title {
+  id: string;
+  /** May hold line breaks. */
+  text: string;
+  /** Ms from the start of the video. */
+  start: number;
+  duration: number;
+  /** Read by templates, like `captionStyle`. */
+  style: Record<string, unknown>;
 }

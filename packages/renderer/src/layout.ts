@@ -8,11 +8,15 @@ export const OUTPUT_SIZE = { width: 1080, height: 1920 } as const;
 export interface Size { width: number; height: number }
 
 /** What the renderer needs of a caption. core's Caption fits it; the renderer does not import core. */
-export interface RenderWord { text: string; start: number; end: number; emphasis?: boolean }
+/** A word's own look, on top of the template's. */
+export interface RenderLook { color?: string; bg?: string; scale?: number; bold?: boolean; italic?: boolean; underline?: boolean }
+export interface RenderWord { text: string; start: number; end: number; emphasis?: boolean; look?: RenderLook | undefined; /** This word begins a new line (titles). */ newLine?: boolean }
+/** The weight of a bold word. A family without it gives its heaviest. */
+export const BOLD_WEIGHT = 900;
 export interface RenderCaption { words: readonly RenderWord[]; start: number; end: number }
 
-/** Measures `text` in pixels at a font size. */
-export type Measure = (text: string, fontPx: number) => number;
+/** Measures `text` in pixels at a font size, in the template's weight unless another is given. */
+export type Measure = (text: string, fontPx: number, weight?: number) => number;
 
 export interface WordPlacement {
   /** Index into the caption's words, so the active word can be found. */
@@ -22,7 +26,7 @@ export interface WordPlacement {
   x: number;
   width: number;
 }
-export interface LinePlacement { /** Vertical centre of the line. */ y: number; width: number; words: WordPlacement[] }
+export interface LinePlacement { /** Vertical centre of the line. */ y: number; width: number; /** Taller than `step` when a word in it is larger. */ height: number; words: WordPlacement[] }
 export interface Block { left: number; top: number; right: number; bottom: number }
 export interface CaptionLayout {
   fontPx: number;
@@ -49,13 +53,22 @@ const EMPTY_BLOCK: Block = { left: 0, top: 0, right: 0, bottom: 0 };
  * A turned block is held in the zone by the upright rectangle around it. Letter spacing and the lean of italics are
  * added here, so `measure` only ever measures plain text.
  */
-export function layoutCaption(plain: Measure, texts: readonly string[], size: Size, t: Template): CaptionLayout {
+export function layoutCaption(plain: Measure, texts: readonly string[], size: Size, t: Template, said: readonly RenderWord[] = []): CaptionLayout {
   const spacing = t.letterSpacing ?? 0;
-  const measure: Measure = spacing === 0 ? plain : (text, px) => plain(text, px) + spacing * graphemes(text).length;
+  const measure: Measure = spacing === 0 ? plain : (text, px, weight) => plain(text, px, weight) + spacing * graphemes(text).length;
   const turn = ((t.rotation ?? 0) * Math.PI) / 180;
   const cos = Math.abs(Math.cos(turn));
   const sin = Math.abs(Math.sin(turn));
-  const items = texts.map((text, index) => ({ text, index })).filter((w) => w.text !== "");
+  // A word shown as nothing (only punctuation) still passes on its line break.
+  let broke_ = false;
+  const items = texts.flatMap((text, index) => {
+    broke_ ||= said[index]?.newLine === true;
+    if (text === "") return [];
+    const newLine = broke_;
+    broke_ = false;
+    const look = said[index]?.look;
+    return [{ text, index, newLine, scale: look?.scale ?? 1, weight: look?.bold ? BOLD_WEIGHT : undefined }];
+  });
   if (items.length === 0) return { fontPx: t.font.px, step: t.font.px * t.lineHeight, lines: [], block: EMPTY_BLOCK, frame: EMPTY_BLOCK, overflow: false, brokenWord: false };
 
   const { cx, cy, w: maxW, zone } = placementFor(t, size);
@@ -63,32 +76,38 @@ export function layoutCaption(plain: Measure, texts: readonly string[], size: Si
   // The box behind the word being spoken sticks out sideways by its padding; that room is part of the block,
   // so a boxed word at the start or end of a line still stays inside the safe zone.
   const wordBoxPadX = t.activeWord.mode === "box" ? t.activeWord.boxPadX : 0;
-  const lean = t.italic ? (ITALIC_SKEW * t.font.px) / 2 : 0;
+  const leans = items.filter((w) => t.italic || said[w.index]?.look?.italic);
+  const lean = leans.length ? (ITALIC_SKEW * t.font.px * Math.max(...leans.map((w) => w.scale))) / 2 : 0;
   const padX = Math.max(t.box.enabled ? t.box.padX : t.strokePx / 2, wordBoxPadX) + lean;
   const padY = t.box.enabled ? t.box.padY : t.strokePx / 2;
   const maxTextW = Math.max(1, maxBlockW - 2 * padX);
   const availH = size.height * (1 - zone.top - zone.bottom);
 
+  type Item = (typeof items)[number];
+  const wide = (w: Item, text: string, px: number) => measure(text, px * w.scale, w.weight);
   let fontPx = t.font.px;
-  const widest = Math.max(...items.map((w) => measure(w.text, fontPx)));
+  const widest = Math.max(...items.map((w) => wide(w, w.text, fontPx)));
   if (widest > maxTextW) fontPx = Math.max(t.font.minPx, Math.floor((fontPx * maxTextW) / widest));
 
   const wrap = (px: number) => {
     const space = measure(" ", px);
-    const rows: Array<{ words: Array<{ index: number; text: string; width: number }>; width: number }> = [];
-    let row: { words: Array<{ index: number; text: string; width: number }>; width: number } | null = null;
+    const rows: Array<{ words: Array<{ index: number; text: string; width: number; scale: number }>; width: number }> = [];
+    let row: (typeof rows)[number] | null = null;
     let broke = false;
     const pieces = items.flatMap((w) => {
-      if (px > t.font.minPx || measure(w.text, px) <= maxTextW) return [w];
+      if (px > t.font.minPx || wide(w, w.text, px) <= maxTextW) return [w];
       broke = true;
-      return cutToFit(measure, w.text, px, maxTextW).map((text) => ({ text, index: w.index }));
+      return cutToFit((text, at) => wide(w, text, at), w.text, px, maxTextW).map((text, i) => ({ ...w, text, newLine: i === 0 && w.newLine }));
     });
     for (const w of pieces) {
-      const width = measure(w.text, px);
-      if (row !== null && row.width + space + width <= maxTextW) { row.words.push({ ...w, width }); row.width += space + width; }
-      else { row = { words: [{ ...w, width }], width }; rows.push(row); }
+      const word = { index: w.index, text: w.text, width: wide(w, w.text, px), scale: w.scale };
+      if (row !== null && !w.newLine && row.width + space + word.width <= maxTextW) { row.words.push(word); row.width += space + word.width; }
+      else { row = { words: [word], width: word.width }; rows.push(row); }
     }
-    return { rows, space, step: px * t.lineHeight, broke };
+    const step = px * t.lineHeight;
+    // A line holding a larger word is as much taller.
+    const heights = rows.map((r) => step * Math.max(1, ...r.words.map((x) => x.scale)));
+    return { rows, space, step, broke, heights, height: heights.reduce((a, b) => a + b, 0) };
   };
 
   let w = wrap(fontPx);
@@ -96,7 +115,7 @@ export function layoutCaption(plain: Measure, texts: readonly string[], size: Si
   /** Width and height of the upright rectangle around the block once turned. */
   const around = (bw: number, bh: number) => ({ w: bw * cos + bh * sin, h: bw * sin + bh * cos });
   const tooBig = () => {
-    const a = around(Math.max(...w.rows.map((r) => r.width)) + 2 * padX, w.rows.length * w.step + 2 * padY);
+    const a = around(Math.max(...w.rows.map((r) => r.width)) + 2 * padX, w.height + 2 * padY);
     return a.h > availH || (turn !== 0 && a.w > availW + 0.5);
   };
   while (tooBig() && fontPx > t.font.minPx) {
@@ -106,7 +125,7 @@ export function layoutCaption(plain: Measure, texts: readonly string[], size: Si
 
   const textW = Math.max(...w.rows.map((r) => r.width));
   const blockW = textW + 2 * padX;
-  const blockH = w.rows.length * w.step + 2 * padY;
+  const blockH = w.height + 2 * padY;
   const outer = around(blockW, blockH);
   const minTop = size.height * zone.top;
   const maxTop = size.height * (1 - zone.bottom) - outer.h;
@@ -121,14 +140,18 @@ export function layoutCaption(plain: Measure, texts: readonly string[], size: Si
   const top = outerTop + outer.h / 2 - blockH / 2;
   const rtl = isRightToLeft(items.map((i) => i.text));
 
+  let down = top + padY;
   const lines: LinePlacement[] = w.rows.map((r, i) => {
+    const height = w.heights[i]!;
+    const y = down + height / 2;
+    down += height;
     let x = t.align === "left" ? left + padX : t.align === "right" ? left + blockW - padX - r.width : centreX - r.width / 2;
     const words = visualOrder(r.words, rtl).map((it) => {
       const p = { index: it.index, text: it.text, x, width: it.width };
       x += it.width + w.space;
       return p;
     });
-    return { y: top + padY + (i + 0.5) * w.step, width: r.width, words };
+    return { y, width: r.width, height, words };
   });
   const overflow = outer.w > maxBlockW + 0.5 && turn === 0 ? true : outer.h > availH + 0.5 || outer.w > availW + 0.5;
   return {

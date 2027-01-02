@@ -3,7 +3,7 @@
 // laid over it; captions are drawn on the canvas by @reelwright/renderer.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { captionAt, fxAt, RATIO_SIZE, type BrollSpan, type Caption, type FxSpan, type Ratio, type ReframeKey, type Segment } from "@reelwright/core";
-import { drawCaption, paintKey, type Ctx2D } from "@reelwright/renderer";
+import { drawCaption, drawTitles, paintKey, titlesKey, type Ctx2D, type RenderTitle } from "@reelwright/renderer";
 import type { Template } from "@reelwright/templates";
 import { unlockOnGesture } from "./audio";
 import { BrollPreview } from "./broll";
@@ -24,6 +24,8 @@ interface Options {
   template: Template;
   /** Goes up when something the drawing depends on, such as the template's font, became ready: forces a redraw. */
   renderEpoch: number;
+  /** Text on screen, drawn over the captions. */
+  titles?: readonly RenderTitle[];
   /** Session 14: the crop keys of a clip, or null for Fit. Applied to the picture at every frame. */
   reframeOf: (clipId: string) => readonly ReframeKey[] | null;
   /** Session 17: the output shape shown. */
@@ -43,7 +45,9 @@ const RECOVER_GAP_MS = 10_000;
 const NO_SPANS: readonly FxSpan[] = [];
 const NO_BROLL: readonly BrollSpan[] = [];
 
-export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16", fx = NO_SPANS, broll = NO_BROLL }: Options) {
+const NO_TITLES: readonly RenderTitle[] = [];
+
+export function usePlayer({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, ratio = "9:16", fx = NO_SPANS, broll = NO_BROLL, titles = NO_TITLES }: Options) {
   const size = RATIO_SIZE[ratio];
   const video = useRef<HTMLVideoElement>(null);
   const video2 = useRef<HTMLVideoElement>(null);
@@ -55,8 +59,8 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
   /** Session 20: the white sheet of a flash, and the blur of a whip-pan. */
   const flash = useRef<HTMLDivElement>(null);
   const blur = useRef<SVGFEGaussianBlurElement>(null);
-  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll });
-  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll };
+  const live = useRef({ segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll, titles });
+  live.current = { segments, captions, fetchUrl, activeOf, template, renderEpoch, reframeOf, fx, broll, titles };
   const [source, setSource] = useState<{ w: number; h: number } | null>(null);
   /** The last caption block drawn (frame pixels). Kept while no caption is on screen, so the caption box can still be shown. */
   const [block, setBlock] = useState<{ left: number; top: number; right: number; bottom: number; key: string } | null>(null);
@@ -293,7 +297,8 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
         // the pop-in, or the font becoming ready.
         // Paused, the caption is shown settled: parking on its first instant must not show an empty picture.
         const opts = { settled: !f.playing };
-        const key = `${paintKey(cap, tpl, f.timelineMs, opts)}#${epoch}#${shape.height}`;
+        const shownTitles = live.current.titles;
+        const key = `${paintKey(cap, tpl, f.timelineMs, opts)}~${titlesKey(shownTitles, f.timelineMs, opts)}#${epoch}#${shape.height}`;
         if (ctx && key !== drawn.current) {
           // A block measured in another shape says nothing about this one.
           // Nor does one laid out for another template or caption box.
@@ -302,6 +307,8 @@ export function usePlayer({ segments, captions, fetchUrl, activeOf, template, re
           placed = place;
           drawn.current = key;
           const laid = drawCaption(ctx as unknown as Ctx2D, cap, shape, tpl, f.timelineMs, opts);
+          drawTitles(ctx as unknown as Ctx2D, shownTitles, shape, f.timelineMs, opts);
+          canvas.current!.dataset.titles = shownTitles.filter((t) => f.timelineMs >= t.start && f.timelineMs < t.end).map((t) => t.words.map((w) => w.text).join(" ")).join(" | ");
           if (laid.lines.length > 0) { const b = laid.block; const at = boxKey(tpl); setBlock((o) => (o && o.key === at && o.left === b.left && o.top === b.top && o.right === b.right && o.bottom === b.bottom ? o : { ...b, key: at })); }
           canvas.current!.dataset.caption = cap?.text ?? ""; // the words on screen, readable by browser tests
           canvas.current!.dataset.template = tpl.id;

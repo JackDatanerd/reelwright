@@ -61,7 +61,7 @@ describe("buildOpening", () => {
     const c = choiceFor(p, "command");
     const r = built(p, c);
     expect(r.project.sequence[0]!.id).toBe(r.hookClipId);
-    expect(opening(r.project).srcStart).toBe(c.line && p.tokens.find((t) => t.id === c.line.firstTokenId)!.start);
+    expect(opening(r.project).srcStart).toBe(p.tokens.find((t) => t.id === c.line.firstTokenId)!.start - 40);
     expect(r.project.sequence[0]!.fx).toEqual({ punch: true });
     expect(r.project.sfx).toEqual([expect.objectContaining({ builtin: "hit", anchor: { on: "start" } })]);
     expect(placeSfx(r.project).placed[0]).toMatchObject({ atMs: 0, cut: false });

@@ -1,7 +1,8 @@
 // Session 20 (SPEC 13.7): words marked for emphasis. A mark is styling only: it never changes a word, a time or a
 // break. Suggestions come from a RULE (numbers, names, repeated words), each with its reason, and are only suggestions.
 import { isFiller } from "./cleanup";
-import { isSentenceEnd, normWord } from "./lexicon";
+import { endsSentence } from "./hook";
+import { hasNumber, normWord } from "./lexicon";
 import type { Project } from "./types";
 
 /** Mark or unmark words. Same project back when nothing changes. */
@@ -19,9 +20,8 @@ export function setEmphasis(p: Project, tokenIds: readonly string[], on: boolean
 
 export interface EmphasisSuggestion { tokenId: string; text: string; reason: "number" | "name" | "repeated" }
 
-const NUMBER_WORDS = new Set("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion".split(" "));
 /** Words too common to be worth highlighting because they come back. English and Swahili. */
-const COMMON = new Set("that this with have your just they them then than what when where which there here about from will would could should because really going know like want need make made more some very also into over only even much many been being were does doing done hapa sana kwamba lakini hiyo hizo yangu yako sasa kama kwa".split(" "));
+const COMMON = new Set("that this with have your just they them then than what when where which there here about from will would could should because really going know like want need make made more some very also into over only even much many been being were does doing done their theirs these those here your yours were such other another every each while after before should something anything everything nothing thing things because actually basically literally okay yeah right gonna wanna gotta hapa sana kwamba lakini hiyo hizo yangu yako sasa kama kwa".split(" "));
 /** "that's", "don't", "you're": grammar, not a keyword. A name's "'s" is not matched. */
 const CONTRACTION = /(n't|'(re|ve|ll|d|m)|^(it|that|there|here|what|he|she|let|who|where|how)'s)$/;
 /** Capitalised for their grammar, not because they are names. */
@@ -49,7 +49,8 @@ export function suggestEmphasis(p: Project): EmphasisSuggestion[] {
   said.forEach((t, i) => {
     if (open || t.assetId !== asset) starts.add(t.id);
     asset = t.assetId;
-    open = isSentenceEnd(t.text ?? "", said[i + 1]?.text);
+    // After "..." a capital says nothing about a name, so it counts as a start here.
+    open = endsSentence(t.text ?? "", said[i + 1]?.text) || /(\.\.\.|\u2026)["'\u201d\u2019)\]]*$/u.test(t.text ?? "");
     // A cut word at a start hands it to the next word that is heard.
     if (starts.has(t.id) && !used.has(t.id) && !open && said[i + 1]) starts.add(said[i + 1]!.id);
   });
@@ -58,7 +59,7 @@ export function suggestEmphasis(p: Project): EmphasisSuggestion[] {
     if (t.emphasis) continue;
     const text = t.text ?? "";
     const w = normWord(text);
-    const reason = /\p{N}/u.test(text) || NUMBER_WORDS.has(w) ? "number"
+    const reason = hasNumber(text) ? "number"
       : !starts.has(t.id) && /^[^\p{L}]*\p{Lu}\p{Ll}/u.test(text) && !/^I(['’]|$)/.test(text) && !TITLES.has(w) ? "name"
         : w.length >= 4 && !COMMON.has(w) && !CONTRACTION.test(w) && count.get(w)! >= REPEAT_AT ? "repeated" : null;
     if (reason) out.push({ tokenId: t.id, text, reason });

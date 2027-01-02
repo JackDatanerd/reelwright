@@ -2193,3 +2193,22 @@ is being made.
 
 Not verified: real recordings, Cloudflare, the Docker image itself (checked against FFmpeg 5.1.6 built from source
 and 6.1).
+
+## Automatic edits (audit of Section 11, round 3)
+
+No migration. No change to the saved format. Deploy the web app and the Worker together.
+
+Fixed: a hook or opening moved out of a line, and a moment opened from the transcript, began and ended flush on its
+words. It now keeps the half of a shortened pause that the split divided (125 ms), otherwise 40 ms, and never reaches
+into another word. Spelled-out and hyphenated numbers count for hooks, openings and keywords. A cough, a breath or
+background noise no longer holds a pause (newly transcribed videos only), and clean-up says how many long pauses are
+held. The Hook lab's first three seconds list whip-pans and triggered effects. Keyword suggestions no longer take the
+word after "I." or "..." for a name, or offer grammar words as repeated. A copy of the opening line is not offered as a
+hook. Rebuilding an object opening with the same B-roll is no change. Clean-up times are times in the video. Clean-up
+suggestions are quicker on long transcripts.
+
+Known limits: deleting or dragging a line on the timeline still joins split pieces flush (the timeline promises that
+nothing else moves). The sound labels are matched from general knowledge, not from a real transcript.
+
+Not verified: real audio (nobody has listened to the new edges), real ElevenLabs labels, a real browser, the Playwright
+tests, the whole media-worker suite (its opening and click tests were run).

@@ -83,7 +83,7 @@ const openLab = async () => {
 };
 const card = (kind: string) => screen.getByTestId(`hook-card-${kind}`);
 const button = (kind: string, name: string | RegExp) => within(card(kind)).getByRole("button", { name }) as HTMLButtonElement;
-const firstWord = (p: Project) => p.tokens.find((t) => t.start === createTimeMap(p).segments[0]!.srcStart)?.text;
+const firstWord = (p: Project) => p.tokens.find((t) => t.kind === "word" && t.start >= createTimeMap(p).segments[0]!.srcStart)?.text; // it may start a breath early
 
 describe("the Hook lab in the editor", () => {
   it("shows the current opening and three built from the person's own lines, with checks and no score", async () => {

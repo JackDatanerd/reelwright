@@ -1,7 +1,7 @@
 "use client";
 // Session 10: review suggested removals before anything changes, and the sound settings for the export.
 import { useMemo, useState } from "react";
-import { audioSettings, pickSuggestion, suggestCleanup, suggestionTicked, type AudioSettings, type CleanupSuggestion, type Project } from "@reelwright/core";
+import { audioSettings, createTimeMap, heldPauses, pickSuggestion, suggestCleanup, suggestionTicked, timelineOfSource, type AudioSettings, type CleanupSuggestion, type Project } from "@reelwright/core";
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)}s`;
 const describe = (s: CleanupSuggestion) => (s.kind === "filler" ? `Cut “${s.text}”` : `Shorten a pause, ${secs(s.fromMs)} → ${secs(s.toMs)}`);
@@ -40,19 +40,24 @@ export function CleanupPanel({ project, disabled, listening, listen, apply }: Cl
     return { list: found, unticked: new Set(found.filter(off).map((s) => s.id)) };
   }, [open, project, picked]);
   const chosen = list.filter((s) => !unticked.has(s.id));
+  // Where each one is in the video as it plays now, not in the file it was filmed into.
+  const tm = useMemo(() => (open ? createTimeMap(project) : null), [open, project]);
+  const when = (s: CleanupSuggestion) => at(tm ? timelineOfSource(tm, s.clipId, s.srcMs) : 0);
+  const held = useMemo(() => (open ? heldPauses(project) : 0), [open, project]);
   const tick = (s: CleanupSuggestion, on: boolean) => setPicked(pickSuggestion(picked, s, on));
   return (
     <div className="cleanup">
       <div className="row">
         <button className="secondary" disabled={disabled} aria-expanded={open} onClick={() => { listen(null); setOpen(!open); }}>{open ? "Close clean-up" : "Clean up fillers and pauses"}</button>
       </div>
+      {open && !disabled && held > 0 && <p className="muted">{held} long {held === 1 ? "pause is" : "pauses are"} held and {held === 1 ? "stays" : "stay"} at full length: you held {held === 1 ? "it" : "them"}, or a laugh or another sound was heard there. Click a held pause in the script to let it go.</p>}
       {open && !disabled && (list.length === 0 ? <p className="muted">No fillers or long pauses to remove.</p> : (
         <>
           <ul className="list" aria-label="Suggested removals">
             {list.map((s) => (
               <li key={s.id}>
-                <label><input type="checkbox" checked={!unticked.has(s.id)} onChange={(e) => tick(s, e.currentTarget.checked)} /> {describe(s)} <span className="muted">at {at(s.srcMs)} in its clip{s.estimated ? ", time estimated: listen first" : ""}</span></label>
-                <button className="secondary" aria-label={`${listening === s.id ? "Stop" : "Listen"}: ${describe(s)} at ${at(s.srcMs)}`} onClick={() => listen(listening === s.id ? null : s, chosen.filter((c) => c.kind === "filler"))}>{listening === s.id ? "Stop" : "Listen"}</button>
+                <label><input type="checkbox" checked={!unticked.has(s.id)} onChange={(e) => tick(s, e.currentTarget.checked)} /> {describe(s)} <span className="muted">at {when(s)}{s.estimated ? ", time estimated: listen first" : ""}</span></label>
+                <button className="secondary" aria-label={`${listening === s.id ? "Stop" : "Listen"}: ${describe(s)} at ${when(s)}`} onClick={() => listen(listening === s.id ? null : s, chosen.filter((c) => c.kind === "filler"))}>{listening === s.id ? "Stop" : "Listen"}</button>
               </li>
             ))}
           </ul>

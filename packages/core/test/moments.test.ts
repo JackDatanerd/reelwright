@@ -76,7 +76,10 @@ describe("opening a moment", () => {
   it("puts the stretch alone on the timeline, in a document that saves and loads", () => {
     const r = open(p, 10, 15);
     expect(r.changed).toBe(true);
-    expect(r.project.sequence).toEqual([{ id: "moment-1", assetId: "A", firstTokenId: lines[10]!.firstTokenId, lastTokenId: lines[15]!.lastTokenId, removed: [] }]);
+    // with the padding of a cut on both sides, as far as the silence there allows
+    expect(r.project.sequence).toEqual([{ id: "moment-1", assetId: "A", firstTokenId: lines[10]!.firstTokenId, lastTokenId: lines[15]!.lastTokenId, removed: [], spanStart: expect.any(Number), spanEnd: expect.any(Number) }]);
+    const c = r.project.sequence[0]!;
+    for (const pad of [lines[10]!.startMs - c.spanStart!, c.spanEnd! - lines[15]!.endMs]) { expect(pad).toBeGreaterThan(0); expect(pad).toBeLessThanOrEqual(40); }
     expect(r.project.tokens).toBe(p.tokens);
     expect(parseDocument(serializeDocument(r.project)).ok).toBe(true);
   });

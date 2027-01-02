@@ -70,9 +70,9 @@ describe("acceptHook", () => {
     expect(q.sequence[0]!.lastTokenId).toBe(h.lastTokenId);
     expect([...playedWords(q)].sort()).toEqual([...playedWords(p)].sort());
     expect(captionSyncProblems(q)).toEqual([]);
-    expect(createTimeMap(q).duration).toBe(createTimeMap(p).duration);
-    // the sentence itself plays as one piece, exactly as before
-    expect(words(q)[0]).toEqual([h.srcMs, h.srcMs + h.durationMs].map((x, i) => (i === 0 ? x : createTimeMap(q).segments[0]!.srcEnd)));
+    // 40 ms of the silence on each side comes with the line, so its first and last words are not cut flush
+    expect(createTimeMap(q).duration).toBe(createTimeMap(p).duration + 80);
+    expect(words(q)[0]).toEqual([h.srcMs - 40, h.srcMs + h.durationMs + 40]);
   });
   it("works on a drafted project: pauses shortened by clean-up are split exactly and shortened again at the new edges", () => {
     const raw = speech([...S("Hi everyone, welcome back."), 700, "um", 700, ...S("Today we talk about editing."), 1500, ...S("Why do videos lose people early?"), 1500, ...S("Never start with a long intro.")]);

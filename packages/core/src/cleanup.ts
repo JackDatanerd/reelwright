@@ -2,8 +2,8 @@ import { outputMs } from "./speed";
 import { removeTokens } from "./clips";
 import { CoreError } from "./errors";
 import { normWord } from "./lexicon";
-import { quietStretches } from "./quiet";
-import { createTimeMap, type TimeMap } from "./timemap";
+import { TIGHT_PAUSE_MS, quietStretches } from "./quiet";
+import { createTimeMap, type Segment, type TimeMap } from "./timemap";
 import type { AudioEvent } from "./transcriber";
 import type { AudioSettings, Clip, Project, Token } from "./types";
 
@@ -48,15 +48,30 @@ const rangeOfClip = (p: Project, clip: Clip): Token[] => {
 
 /** How long (output ms, so after the clip's speed) a source span of one clip is played. */
 export function playedMs(tm: TimeMap, clipId: string, from: number, to: number): number {
-  return tm.segments.reduce((n, s) => (s.clipId === clipId ? n + Math.max(0, outputMs(s.speed, Math.max(from, s.srcStart), Math.min(to, s.srcEnd))) : n), 0);
+  return playedIn(tm.segments.filter((s) => s.clipId === clipId), from, to);
+}
+
+const playedIn = (segments: readonly Segment[], from: number, to: number): number =>
+  segments.reduce((n, s) => (s.srcEnd <= from || s.srcStart >= to ? n : n + Math.max(0, outputMs(s.speed, Math.max(from, s.srcStart), Math.min(to, s.srcEnd)))), 0);
+
+/** The pieces of each clip, for asking about hundreds of moments without walking the whole timeline for each. */
+function byClipOf(tm: TimeMap): (clipId: string) => readonly Segment[] {
+  const map = new Map<string, Segment[]>();
+  for (const s of tm.segments) {
+    const list = map.get(s.clipId);
+    if (list) list.push(s);
+    else map.set(s.clipId, [s]);
+  }
+  return (clipId) => map.get(clipId) ?? [];
 }
 
 function fillers(p: Project, tm: TimeMap): CleanupSuggestion[] {
+  const of = byClipOf(tm);
   return p.sequence.flatMap((clip) => {
     const cut = new Set(clip.removed);
     return rangeOfClip(p, clip)
       .filter((t) => t.kind === "word" && !cut.has(t.id) && isFiller(t.text ?? ""))
-      .map((t) => ({ id: `f:${clip.id}:${t.id}`, kind: "filler" as const, clipId: clip.id, tokenIds: [t.id], text: t.text ?? "", srcMs: t.start, fromMs: playedMs(tm, clip.id, t.start, t.end), toMs: 0, ...(t.estimated ? { estimated: true as const } : {}) }));
+      .map((t) => ({ id: `f:${clip.id}:${t.id}`, kind: "filler" as const, clipId: clip.id, tokenIds: [t.id], text: t.text ?? "", srcMs: t.start, fromMs: playedIn(of(clip.id), t.start, t.end), toMs: 0, ...(t.estimated ? { estimated: true as const } : {}) }));
   });
 }
 
@@ -69,16 +84,20 @@ function pauses(p: Project): CleanupSuggestion[] {
   });
   if (found.length === 0) return [];
   const byClip = new Map<string, string[]>();
-  for (const f of found) byClip.set(f.clipId, [...(byClip.get(f.clipId) ?? []), ...f.q.gapIds]);
+  for (const f of found) {
+    const ids = byClip.get(f.clipId);
+    if (ids) ids.push(...f.q.gapIds);
+    else byClip.set(f.clipId, [...f.q.gapIds]);
+  }
   const all = [...byClip].reduce((acc, [clipId, ids]) => tightenPauses(acc, clipId, ids), p);
-  const before = createTimeMap(p);
-  const after = createTimeMap(all);
+  const before = byClipOf(createTimeMap(p));
+  const after = byClipOf(createTimeMap(all));
   const at = new Map(p.tokens.map((t, i) => [t.id, i]));
   // A pause is only as well known as the words around it.
   const guessed = (gapIds: readonly string[]) => gapIds.some((id) => p.tokens[at.get(id)! - 1]?.estimated === true || p.tokens[at.get(id)! + 1]?.estimated === true);
   return found.flatMap(({ clipId, q }) => {
-    const fromMs = playedMs(before, clipId, q.from, q.to);
-    const toMs = playedMs(after, clipId, q.from, q.to);
+    const fromMs = playedIn(before(clipId), q.from, q.to);
+    const toMs = playedIn(after(clipId), q.from, q.to);
     if (fromMs - toMs < MIN_SAVING_MS) return [];
     return [{ id: `p:${clipId}:${q.gapIds[0]}`, kind: "pause" as const, clipId, tokenIds: q.gapIds, text: "", srcMs: q.from, fromMs, toMs, ...(guessed(q.gapIds) ? { estimated: true as const } : {}) }];
   });
@@ -171,9 +190,24 @@ export function setHold(p: Project, gapId: string, hold: boolean): Project {
   return { ...p, tokens, version: p.version + 1 };
 }
 
+/** Noises nobody means to keep, as the transcriber may tag them. Anything else tagged stays held. */
+const INCIDENTAL_SOUND = /^(coughs?|coughing|(clears?|clearing) (his |her |their )?throat|throat[ -]?clear(s|ing)?|sniffs?|sniffing|sniffles?|lip[ -]?smacks?|(lip )?smacking|inhales?|inhaling|exhales?|exhaling|breath|breaths|breathing|breathes|swallows?|swallowing|gulps?|background (noise|music|chatter|sounds?)|noise|static|footsteps|typing|keyboard (typing|clicking|sounds?)|mouse clicks?|mouse clicking)$/;
+const incidental = (text: string): boolean => INCIDENTAL_SOUND.test(text.toLowerCase().replace(/[()[\]*.]/g, "").trim());
+
 /** A laugh or a demonstrated sound is not a word, so it looks like a pause. Hold the pauses that contain one. */
 export function holdSoundPauses(tokens: readonly Token[], events: readonly AudioEvent[]): Token[] {
-  return tokens.map((t) => (t.kind === "gap" && events.some((e) => Math.min(t.end, e.endMs) - Math.max(t.start, e.startMs) >= 100) ? { ...t, hold: true } : t));
+  const meant = events.filter((e) => !incidental(e.text));
+  return tokens.map((t) => (t.kind === "gap" && meant.some((e) => Math.min(t.end, e.endMs) - Math.max(t.start, e.startMs) >= 100) ? { ...t, hold: true } : t));
+}
+
+/** Long pauses in the video that clean-up leaves alone because they are held. */
+export function heldPauses(p: Project): number {
+  const held = new Set<string>();
+  for (const clip of p.sequence) {
+    const cut = new Set(clip.removed);
+    for (const t of rangeOfClip(p, clip)) if (t.kind === "gap" && t.hold === true && !cut.has(t.id) && t.end - t.start > TIGHT_PAUSE_MS) held.add(t.id);
+  }
+  return held.size;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = { loudness: true, denoise: false };

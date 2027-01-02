@@ -1,4 +1,4 @@
-import type { Token } from "./types";
+import type { Clip, Token } from "./types";
 
 // Session 10: the silence between two things that are kept (surviving words, or held pauses).
 // Cut fillers and several pause tokens inside it make ONE silence, so it is shortened as one.
@@ -47,4 +47,32 @@ export function tightHole(s: QuietStretch): [number, number] | null {
   const start = s.hasPrev || silent ? s.from + keep : s.from;
   const end = s.hasNext || silent ? s.to - keep : s.to;
   return end > start ? [Math.floor(start), Math.ceil(end)] : null;
+}
+
+/**
+ * A line that begins or ends right on a word, and is moved or taken out to stand alone, would start or stop flush
+ * against it: the silence beside it belongs to another line. It reaches `room` ms into that silence, and never into
+ * another word. Where the line beside it plays that stretch itself, the time map lets the reach give way.
+ */
+export function giveRoom(tokens: readonly Token[], clip: Clip, side: "start" | "end", room: number): Clip {
+  const id = side === "start" ? clip.firstTokenId : clip.lastTokenId;
+  const at = tokens.findIndex((t) => t.id === id);
+  const edge = tokens[at];
+  // A pause at the edge is the line's own silence; a cut word there is handled by the padding of a cut.
+  if (!edge || edge.kind !== "word" || clip.removed.includes(edge.id)) return clip;
+  const step = side === "start" ? -1 : 1;
+  let word: Token | undefined;
+  let last = edge;
+  for (let i = at + step; i >= 0 && i < tokens.length && tokens[i]!.assetId === clip.assetId; i += step) {
+    last = tokens[i]!;
+    if (last.kind === "word") { word = last; break; }
+  }
+  if (side === "start") {
+    if (clip.spanStart !== undefined) return clip;
+    const from = Math.max(edge.start - room, word?.end ?? 0, 0);
+    return from < edge.start ? { ...clip, spanStart: from } : clip;
+  }
+  if (clip.spanEnd !== undefined || clip.cutAt?.[edge.id] !== undefined) return clip; // already reaches, or nudged by hand
+  const to = Math.min(edge.end + room, word ? word.start : last.end);
+  return to > edge.end ? { ...clip, spanEnd: to } : clip;
 }

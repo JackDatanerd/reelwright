@@ -5,9 +5,9 @@
 import { addOverlay, overlaySpans, withOverlays } from "./broll";
 import { cutsOf } from "./beat-cuts";
 import type { Caption } from "./captions";
-import { setClipFx } from "./fx";
-import { HOOK_LIMITS, HOOK_MESSAGE, heardBefore, moveLineToStart, sentenceMs, sentencesOf, wordKey, type Sentence } from "./hook";
-import { normWord } from "./lexicon";
+import { fxSpans, setClipFx } from "./fx";
+import { HOOK_LIMITS, HOOK_MESSAGE, heardBefore, moveLineToStart, sameWords, sentenceMs, sentencesOf, wordKey, type Sentence } from "./hook";
+import { hasNumber, normWord } from "./lexicon";
 import { addSfx, placeSfx } from "./sfx";
 import { createTimeMap, type TimeMap } from "./timemap";
 import type { Project } from "./types";
@@ -65,7 +65,7 @@ function rank(kind: OpeningKind, s: Sentence): { rank: number; why: string } | n
   }
   if (kind === "result") {
     if (s.clip.label?.toLowerCase() === "payoff") return { rank: 0, why: "It is in your Payoff line." };
-    if (s.words.some((w) => /\d/.test(w.text ?? ""))) return { rank: 1, why: "It has a number." };
+    if (s.words.some((w) => hasNumber(w.text ?? ""))) return { rank: 1, why: "It has a number." };
     const word = words.findIndex((w) => RESULT_WORDS.has(w));
     return word < 0 ? null : { rank: 2, why: `It says “${spoken(word)}”, a word a result often has.` };
   }
@@ -89,7 +89,7 @@ export function suggestOpenings(p: Project): Record<OpeningKind, OpeningSuggesti
   for (const kind of ["result", "command", "object"] as const) {
     const minWords = kind === "command" ? 2 : HOOK_LIMITS.minWords;
     const found = sentences.flatMap((s, order) => {
-      if (order === 0 || !s.whole || s.words.length < minWords || s.words.length > HOOK_LIMITS.maxWords) return [];
+      if (!s.whole || sameWords(s, sentences[0]!) || s.words.length < minWords || s.words.length > HOOK_LIMITS.maxWords) return [];
       if (sentenceMs(tm, s) > HOOK_LIMITS.maxMs) return [];
       const r = rank(kind, s);
       return r ? [{ s, order, ...r }] : [];
@@ -135,7 +135,10 @@ export function buildOpening(p: Project, choice: OpeningChoice): OpeningResult {
       id: freeId(new Set((cleared.overlays ?? []).map((o) => o.id))), clipId: hookClipId,
       firstTokenId: clip.firstTokenId, lastTokenId: clip.lastTokenId, assetId: choice.brollAssetId,
     });
-    if (r.changed) {
+    // The very B-roll that is there already, under another id, is no change.
+    const onLine = (q: Project) => JSON.stringify((q.overlays ?? []).filter((o) => o.clipId === hookClipId).map(({ id: _i, ...o }) => o));
+    if (r.changed && onLine(r.project) === onLine(cur)) { /* nothing to do */ }
+    else if (r.changed) {
       if ((cur.overlays?.length ?? 0) > (cleared.overlays?.length ?? 0)) warnings.push("This replaces the B-roll already on the line.");
       cur = r.project; changes.push("Shows your other video over the line.");
     }
@@ -196,7 +199,17 @@ export function openingEvents(p: Project, captions: readonly Caption[]): Opening
   const out: OpeningEvent[] = [];
   const first = captions[0];
   if (first) out.push({ atMs: first.start, text: `Caption: “${first.words.map((w) => w.text).join(" ")}”` });
-  if (p.sequence[0]!.fx?.punch) out.push({ atMs: 0, text: "Punched in" });
+  let punched = false;
+  for (const s of fxSpans(p, tm)) {
+    if (s.end <= s.start) continue;
+    // A punch-in that carries on from the piece before is one punch-in.
+    if (s.punch && !punched) out.push({ atMs: s.start, text: "Punched in" });
+    punched = s.punch === true;
+    if (s.whip) out.push({ atMs: s.start, text: "Whip-pan" });
+    for (const [times, text] of [[s.punches, "Punch-in"], [s.shake, "Shake"], [s.flash, "Flash"]] as const) {
+      for (const atMs of times ?? []) out.push({ atMs, text });
+    }
+  }
   for (const c of cutsOf(tm, p)) out.push({ atMs: c.at, text: "Cut" });
   for (const x of placeSfx(p, tm).placed) {
     const name = x.sfx.builtin ?? "your sound";

@@ -42,6 +42,16 @@ const SPELLED = set(`
   zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen
   eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion
 `);
+/** A number written out, "ten" or "twenty-five". "one" and "zero" alone are mostly not counting anything. */
+export function isNumberWord(text: string): boolean {
+  const parts = normWord(text).split(/[-\u2010\u2011]/u);
+  if (parts.length === 1) return SPELLED.has(parts[0]!) && parts[0] !== "one" && parts[0] !== "zero";
+  return parts.every((w) => SPELLED.has(w));
+}
+
+/** Holds a number, in digits or in words. */
+export const hasNumber = (text: string): boolean => /\p{N}/u.test(text) || isNumberWord(text);
+
 const UNITS = set(`
   percent % k m bn dollars dollar shillings shilling bob kes usd pounds euros hours minutes seconds years months weeks days
 `);

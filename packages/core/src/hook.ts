@@ -1,9 +1,9 @@
 import { takenClipIds } from "./clips";
 import { playedMs, restorePause, tightenPauses } from "./cleanup";
 import { CoreError } from "./errors";
-import { isSentenceEnd, normWord } from "./lexicon";
-import { TIGHT_PAUSE_MS } from "./quiet";
-import { createTimeMap, type TimeMap } from "./timemap";
+import { hasNumber, isSentenceEnd, normWord } from "./lexicon";
+import { TIGHT_PAUSE_MS, giveRoom } from "./quiet";
+import { CUT_PADDING_MS, createTimeMap, type TimeMap } from "./timemap";
 import { TIMELINE_MESSAGE, reorderClip, splitClip, type TimelineNote } from "./timeline";
 import type { Clip, Project, Token } from "./types";
 
@@ -37,6 +37,9 @@ export const HOOK_WORDS: ReadonlySet<string> = new Set([
 ]);
 export const HOOK_LIMITS = { minWords: 3, maxWords: 18, maxMs: 7000 } as const;
 
+/** The same words of the transcript, whichever copy of the line they are in. */
+export const sameWords = (a: Sentence, b: Sentence): boolean => a.words[0]!.id === b.words[0]!.id && a.words[a.words.length - 1]!.id === b.words[b.words.length - 1]!.id;
+
 const KIND_RANK: Record<HookKind, number> = { question: 0, number: 1, claim: 2 };
 
 export interface Sentence {
@@ -49,7 +52,7 @@ export interface Sentence {
 }
 
 /** The same rule captions use, so "Dr." and "..." do not end one. "I." does: here it is far more often "So am I." than an initial. */
-const endsSentence = (text: string, next?: string): boolean => isSentenceEnd(text, next) || /^I\.["'”’)\]]*$/.test(text);
+export const endsSentence = (text: string, next?: string): boolean => isSentenceEnd(text, next) || /^I\.["'”’)\]]*$/.test(text);
 
 /** A word as the word lists spell it: no apostrophes, so "don't" and "here's" are found. */
 export const wordKey = (text: string): string => normWord(text).replace(/'/g, "");
@@ -108,7 +111,7 @@ export const sentenceMs = (tm: TimeMap, s: Sentence): number => playedMs(tm, s.c
 function classify(words: Token[]): { kind: HookKind; why: string } | null {
   const text = words.map((w) => w.text ?? "").join(" ");
   if (/\?["'”’)\]]*$/.test(text)) return { kind: "question", why: "It asks a question." };
-  const num = words.find((w) => /\d/.test(w.text ?? ""));
+  const num = words.find((w) => hasNumber(w.text ?? ""));
   if (num) return { kind: "number", why: `It has a number (“${(num.text ?? "").replace(/^[^\p{L}\p{N}$€£-]+|[^\p{L}\p{N}%]+$/gu, "")}”).` };
   const strong = words.find((w) => HOOK_WORDS.has(wordKey(w.text ?? "")));
   if (strong) return { kind: "claim", why: `It uses a strong word (“${normWord(strong.text ?? "")}”).` };
@@ -225,6 +228,13 @@ export function moveLineToStart(p: Project, c: Pick<HookCandidate, "clipId" | "f
       .map((t) => t.id);
     if (silent.length) { cur = tightenPauses(cur, hookId, silent); shortened = true; }
   }
+  // The line's own edges: the silence beside it went to the pieces it was split from.
+  if (cur !== p) {
+    // Where a shortened pause was divided, its half comes back; elsewhere, the usual padding of a cut.
+    const room = (i: number) => (tight.has(p.tokens[i]?.id ?? "") ? TIGHT_PAUSE_MS / 2 : CUT_PADDING_MS);
+    const sequence = cur.sequence.map((x) => (x.id !== hookId ? x : giveRoom(cur.tokens, giveRoom(cur.tokens, x, "start", room(f - 1)), "end", room(l + 1))));
+    if (sequence.some((x, i) => x !== cur.sequence[i])) cur = { ...cur, sequence };
+  }
   if (cur === p) return { project: p, changed: false, note: "no_change", hookClipId: hookId };
   return { project: cur, changed: true, hookClipId: hookId, ...(shortened ? { shortened: true } : {}) };
 }
@@ -242,7 +252,7 @@ export function suggestHooks(p: Project, skip: ReadonlySet<string> = new Set(), 
   const seen = new Set<string>(); // a reused line is the same words: offer it once
   const found: Array<HookCandidate & { order: number }> = [];
   sentences.forEach((s, order) => {
-    if (s === first || !s.whole) return; // the opening is already the opening, and half a sentence is not a line
+    if (!s.whole || sameWords(s, first!)) return; // the opening is already the opening, and half a sentence is not a line
     const n = s.words.length;
     if (n < HOOK_LIMITS.minWords || n > HOOK_LIMITS.maxWords) return;
     const startMs = s.words[0]!.start;
